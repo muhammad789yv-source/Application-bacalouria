@@ -127,7 +127,7 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Build signed APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: gradle :app:assembleDebug --no-daemon --stacktrace -PappVersionCode=${{ github.run_number }}
 
       - name: Prepare fixed-name APK
         shell: bash
@@ -157,6 +157,7 @@ jobs:
           tag_name: latest
           name: "متراكم البكالوريا (أحدث نسخة)"
           body: |
+            versionCode: ${{ github.run_number }}
             أحدث نسخة مبنية تلقائياً من تطبيق **متراكم البكالوريا**.
             ملاحظة: لتثبيت كل تحديث فوق نفس النسخة دون حذف البيانات يُفضّل إضافة المفتاح في GitHub Secret باسم `DEBUG_KEYSTORE_BASE64`.
             برعاية وتطوير: محمد رمضان الحرباوي
