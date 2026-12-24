@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Badge
@@ -79,6 +81,7 @@ import com.example.ui.screens.FocusTimerScreen
 import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.viewmodel.AiViewModel
 import com.example.ui.viewmodel.CommunityViewModel
@@ -97,6 +100,7 @@ enum class AppTab(
 ) {
     HOME("home", "الرئيسية", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     BACKLOG("backlog", "المتراكم", Icons.Filled.Book, Icons.Outlined.Book, "nav_backlog"),
+    LIBRARY("library", "المكتبة", Icons.Filled.MenuBook, Icons.Outlined.MenuBook, "nav_library"),
     SCHEDULE("schedule", "الجدول", Icons.Filled.Schedule, Icons.Outlined.Schedule, "nav_schedule"),
     FORUM("forum", "المنتدى", Icons.Filled.Groups, Icons.Outlined.Groups, "nav_forum"),
     AI("ai", "الذكي", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
@@ -242,6 +246,7 @@ fun AppRoot(
         listOf(
             AppTab.HOME,
             AppTab.BACKLOG,
+            AppTab.LIBRARY,
             AppTab.SCHEDULE,
             AppTab.FORUM,
             AppTab.AI,
@@ -304,6 +309,10 @@ fun AppRoot(
                     prefilledTopic = lesson.title
                     currentTab = AppTab.FOCUS
                 },
+            )
+
+            AppTab.LIBRARY -> LibraryScreen(
+                isOwner = isPrimaryOwner,
             )
 
             AppTab.SCHEDULE -> ScheduleScreen(
@@ -565,7 +574,7 @@ fun AppRoot(
                                 tonalElevation = 0.dp,
                             ) {
                                 // Show 5 crisp items on phone bar; Schedule & Focus are one tap from Home dock
-                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
+                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.LIBRARY, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
                                 compactTabs.forEach { tab ->
                                     val selected = currentTab == tab ||
                                         ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE) && tab == AppTab.HOME)
