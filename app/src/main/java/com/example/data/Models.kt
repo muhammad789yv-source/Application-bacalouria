@@ -49,12 +49,42 @@ enum class ScheduleStatus(val labelAr: String) {
     }
 }
 
+enum class AccountStatus(val labelAr: String) {
+    ACTIVE("نشط"),
+    MUTED("مكتوم"),
+    BANNED("محظور");
+
+    companion object {
+        fun fromRaw(raw: String): AccountStatus =
+            entries.firstOrNull { it.name == raw } ?: ACTIVE
+    }
+}
+
+enum class UserRole(val labelAr: String) {
+    STUDENT("طالب"),
+    MODERATOR("مشرف"),
+    OWNER("المالك الأساسي");
+
+    companion object {
+        fun fromRaw(raw: String): UserRole =
+            entries.firstOrNull { it.name == raw } ?: STUDENT
+    }
+}
+
+enum class ChatRoom(val id: String, val labelAr: String, val subtitleAr: String) {
+    GENERAL("general", "عام للجميع", "مناقشات ونصائح لكل الشعب"),
+    SCI_SCIENCE("sci_science", "علمي علوم", "أحياء • كيمياء • فيزياء • جيولوجيا"),
+    SCI_MATH("sci_math", "علمي رياضة", "رياضيات • فيزياء • كيمياء"),
+    LITERARY("literary", "أدبي", "تاريخ • جغرافيا • فلسفة • لغات"),
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "طالب بكالوريا",
+    val email: String? = null,
     val studentTrack: String = "علمي علوم",
     val dailyGoalMinutes: Long = 180L,
     val examDateEpochDays: Long = 0L,
@@ -62,9 +92,15 @@ data class UserProfile(
     val totalStudyMinutes: Long = 0L,
     val schoolName: String? = null,
     val preferredDarkMode: Boolean = false,
+    val accountStatus: String = AccountStatus.ACTIVE.name,
+    val role: String = UserRole.STUDENT.name,
+    val adminNote: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    val accountStatusEnum: AccountStatus get() = AccountStatus.fromRaw(accountStatus)
+    val roleEnum: UserRole get() = UserRole.fromRaw(role)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -127,7 +163,15 @@ data class LiveAppConfig(
     val changelogNote: String = "الإصدار السحابي الأول — جاهز للتحكم والتحديث المباشر.",
     val aiTutorEnabled: Boolean = true,
     val pomodoroEnabled: Boolean = true,
+    val forumEnabled: Boolean = true,
+    val chatLocked: Boolean = false,
+    val forumWelcomeMessage: String = "أهلاً بكم في منتدى ومحادثة طلاب البكالوريا! ساعدوا بعضكم باحترام وتركيز.",
     val maintenanceMode: Boolean = false,
+    val forceUpdateEnabled: Boolean = false,
+    val minRequiredVersionCode: Long = 1L,
+    val latestVersionName: String = "1.0",
+    val updateUrl: String = "",
+    val updateMessage: String = "يتوفر تحديث جديد يحتوي على تحسينات وميزات مهمة. يرجى التحديث الآن لمتابعة استخدام التطبيق.",
     val updatedBy: String = "محمد رمضان الحرباوي",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
@@ -147,11 +191,86 @@ data class PublicResource(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
+@Keep
+@IgnoreExtraProperties
+data class GroupChatMessage(
+    @DocumentId val id: String = "",
+    val roomId: String = ChatRoom.GENERAL.id,
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorTrack: String = "",
+    val authorRole: String = UserRole.STUDENT.name,
+    val text: String = "",
+    val replyToId: String? = null,
+    val replyToName: String? = null,
+    val replyToText: String? = null,
+    val pinned: Boolean = false,
+    val likedBy: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+) {
+    val authorRoleEnum: UserRole get() = UserRole.fromRaw(authorRole)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ForumPost(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorTrack: String = "",
+    val authorRole: String = UserRole.STUDENT.name,
+    val subject: String = "فيزياء",
+    val title: String = "",
+    val body: String = "",
+    val pinned: Boolean = false,
+    val solved: Boolean = false,
+    val replyCount: Long = 0L,
+    val upvotedBy: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val authorRoleEnum: UserRole get() = UserRole.fromRaw(authorRole)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ForumReply(
+    @DocumentId val id: String = "",
+    val postId: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorTrack: String = "",
+    val authorRole: String = UserRole.STUDENT.name,
+    val text: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+) {
+    val authorRoleEnum: UserRole get() = UserRole.fromRaw(authorRole)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ForumReport(
+    @DocumentId val id: String = "",
+    val reporterId: String = "",
+    val reporterName: String = "",
+    val targetType: String = "POST",
+    val targetId: String = "",
+    val parentPostId: String? = null,
+    val targetAuthorId: String = "",
+    val targetAuthorName: String = "",
+    val targetSnippet: String = "",
+    val reason: String = "",
+    val status: String = "OPEN",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
 // Domain helper constants
 object BaccalaureateDefaults {
     const val DEVELOPER_CREDIT = "محمد رمضان الحرباوي"
+    const val PRIMARY_OWNER_EMAIL = "mhmdrmdanalhrbawy03@gmail.com"
     const val BOOTSTRAPPED_ADMIN_EMAIL = "muhammad789yv@gmail.com"
-    const val APP_CLIENT_VERSION = "1.0"
+    const val APP_CLIENT_VERSION = "1.1"
     const val LIVE_CONFIG_DOC_ID = "live"
 
     val tracks = listOf(

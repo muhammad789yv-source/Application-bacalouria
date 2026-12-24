@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.AccountStatus
 import com.example.data.AiScheduleSuggestion
 import com.example.data.AppRepository
 import com.example.data.BacklogLesson
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -38,6 +40,9 @@ class MainViewModel(
     private val _isAdmin = MutableStateFlow(false)
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
 
+    private val _isPrimaryOwner = MutableStateFlow(repository.isPrimaryOwnerSession())
+    val isPrimaryOwner: StateFlow<Boolean> = _isPrimaryOwner.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -47,6 +52,7 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             repository.ensureProfileExists(currentUserId, defaultDisplayName)
+            _isPrimaryOwner.value = repository.isPrimaryOwnerSession()
             _isAdmin.value = repository.checkIsAdmin(currentUserId)
         }
     }
@@ -118,6 +124,20 @@ class MainViewModel(
             .catch { error ->
                 val root = error.unwrapFirestoreOrRethrow()
                 Log.w(TAG, "Error observing resources", root)
+                emit(UiState.Error(friendlyArabicFirestoreError(root)))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val allUsersState: StateFlow<UiState<List<UserProfile>>> =
+        isAdmin
+            .flatMapLatest { admin ->
+                if (admin) repository.observeAllUsers(currentUserId)
+                else flowOf(emptyList())
+            }
+            .map<List<UserProfile>, UiState<List<UserProfile>>> { UiState.Success(it) }
+            .catch { error ->
+                val root = error.unwrapFirestoreOrRethrow()
+                Log.w(TAG, "Error observing all users", root)
                 emit(UiState.Error(friendlyArabicFirestoreError(root)))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
@@ -266,6 +286,26 @@ class MainViewModel(
         }
     }
 
+    fun checkForUpdateNow(currentVersionCode: Int) {
+        viewModelScope.launch {
+            repository.refreshLiveConfig()
+                .onSuccess { cfg ->
+                    val needsUpdate = cfg.minRequiredVersionCode > currentVersionCode
+                    _snackbarMessage.value = when {
+                        cfg.forceUpdateEnabled && needsUpdate ->
+                            "يتوفر تحديث إجباري جديد (v${cfg.latestVersionName}) — يرجى التحديث الآن."
+                        needsUpdate ->
+                            "يتوفر تحديث جديد اختياري (v${cfg.latestVersionName})."
+                        else ->
+                            "أنت تستخدم أحدث إصدار من التطبيق حالياً."
+                    }
+                }
+                .onFailure { err ->
+                    _snackbarMessage.value = friendlyArabicFirestoreError(err)
+                }
+        }
+    }
+
     fun publishLiveConfig(
         bannerTitle: String,
         bannerMessage: String,
@@ -273,14 +313,60 @@ class MainViewModel(
         changelogNote: String,
         aiTutorEnabled: Boolean,
         pomodoroEnabled: Boolean,
+        forumEnabled: Boolean,
+        chatLocked: Boolean,
+        forumWelcomeMessage: String,
         maintenanceMode: Boolean,
+        forceUpdateEnabled: Boolean,
+        minRequiredVersionCode: Long,
+        latestVersionName: String,
+        updateUrl: String,
+        updateMessage: String,
         nextVersion: Long,
     ) {
         runMutation("تم نشر التحديث السحابي الفوري لجميع الطلاب!") {
             repository.publishLiveConfig(
                 bannerTitle, bannerMessage, dailyQuote, changelogNote,
-                aiTutorEnabled, pomodoroEnabled, maintenanceMode, nextVersion,
+                aiTutorEnabled, pomodoroEnabled, forumEnabled, chatLocked,
+                forumWelcomeMessage, maintenanceMode,
+                forceUpdateEnabled, minRequiredVersionCode, latestVersionName,
+                updateUrl, updateMessage, nextVersion,
             )
+        }
+    }
+
+    fun updateUserAccountStatus(targetUserId: String, status: AccountStatus) {
+        val msg = when (status) {
+            AccountStatus.ACTIVE -> "تم تفعيل الحساب وفك القيود"
+            AccountStatus.MUTED -> "تم كتم الحساب في المنتدى والمحادثة"
+            AccountStatus.BANNED -> "تم حظر الحساب من المجتمع"
+        }
+        runMutation(msg) {
+            repository.updateUserAccountStatus(targetUserId, status)
+        }
+    }
+
+    fun updateUserAdminNote(targetUserId: String, note: String) {
+        runMutation("تم حفظ الملاحظة الإدارية") {
+            repository.updateUserAdminNote(targetUserId, note)
+        }
+    }
+
+    fun setUserModeratorRole(
+        targetUserId: String,
+        targetEmail: String?,
+        targetName: String,
+        makeModerator: Boolean,
+    ) {
+        val msg = if (makeModerator) "تمت ترقية المستخدم إلى مشرف" else "تمت إعادة المستخدم إلى طالب"
+        runMutation(msg) {
+            repository.setUserModeratorRole(targetUserId, targetEmail, targetName, makeModerator)
+        }
+    }
+
+    fun deleteUserAccountRecord(targetUserId: String) {
+        runMutation("تم حذف سجل الحساب بنجاح") {
+            repository.deleteUserAccountRecord(targetUserId)
         }
     }
 

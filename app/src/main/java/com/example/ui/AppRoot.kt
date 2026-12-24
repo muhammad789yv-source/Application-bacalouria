@@ -16,15 +16,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,19 +63,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppRepository
+import com.example.data.CommunityRepository
 import com.example.data.LessonPriority
 import com.example.data.LiveAppConfig
 import com.example.data.UiState
+import com.example.data.UserRole
 import com.example.ui.auth.signOutFromGoogle
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.BacklogScreen
 import com.example.ui.screens.ControlPanelScreen
 import com.example.ui.screens.FocusTimerScreen
+import com.example.ui.screens.ForceUpdateScreen
+import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.viewmodel.AiViewModel
+import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.MainViewModel
 import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
@@ -88,6 +98,7 @@ enum class AppTab(
     HOME("home", "الرئيسية", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     BACKLOG("backlog", "المتراكم", Icons.Filled.Book, Icons.Outlined.Book, "nav_backlog"),
     SCHEDULE("schedule", "الجدول", Icons.Filled.Schedule, Icons.Outlined.Schedule, "nav_schedule"),
+    FORUM("forum", "المنتدى", Icons.Filled.Groups, Icons.Outlined.Groups, "nav_forum"),
     AI("ai", "الذكي", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
     FOCUS("focus", "التركيز", Icons.Filled.Timer, Icons.Outlined.Timer, "nav_focus"),
     CONTROL("control", "التحكم", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "nav_control"),
@@ -119,6 +130,22 @@ fun AppRoot(
         },
     )
 
+    val communityViewModel: CommunityViewModel = viewModel(
+        key = "comm_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = CommunityRepository(FirebaseFirestore.getInstance(databaseId))
+                CommunityViewModel(repo, currentUserId) { msg ->
+                    mainViewModel.showMessage(msg)
+                }
+            }
+        },
+    )
+
     val aiViewModel: AiViewModel = viewModel(
         key = "ai_$currentUserId",
         factory = viewModelFactory {
@@ -132,8 +159,21 @@ fun AppRoot(
     val sessionsState by mainViewModel.sessionsState.collectAsStateWithLifecycle()
     val liveConfigState by mainViewModel.liveConfigState.collectAsStateWithLifecycle()
     val resourcesState by mainViewModel.resourcesState.collectAsStateWithLifecycle()
+    val allUsersState by mainViewModel.allUsersState.collectAsStateWithLifecycle()
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
+    val isPrimaryOwner by mainViewModel.isPrimaryOwner.collectAsStateWithLifecycle()
     val snackbarMessage by mainViewModel.snackbarMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(isAdmin) {
+        communityViewModel.setAdminAccess(isAdmin)
+    }
+
+    val activeRoomId by communityViewModel.activeRoomId.collectAsStateWithLifecycle()
+    val chatMessagesState by communityViewModel.chatMessagesState.collectAsStateWithLifecycle()
+    val forumPostsState by communityViewModel.forumPostsState.collectAsStateWithLifecycle()
+    val activeRepliesState by communityViewModel.activeRepliesState.collectAsStateWithLifecycle()
+    val selectedPostId by communityViewModel.selectedPostId.collectAsStateWithLifecycle()
+    val reportsState by communityViewModel.reportsState.collectAsStateWithLifecycle()
 
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
     val isChatLoading by aiViewModel.isChatLoading.collectAsStateWithLifecycle()
@@ -150,6 +190,13 @@ fun AppRoot(
     val lessons = (lessonsState as? UiState.Success)?.data.orEmpty()
     val schedules = (schedulesState as? UiState.Success)?.data.orEmpty()
     val liveConfig = (liveConfigState as? UiState.Success)?.data ?: LiveAppConfig()
+    val openReportsCount = (reportsState as? UiState.Success)?.data?.count { it.status == "OPEN" } ?: 0
+
+    val callerRole = when {
+        isPrimaryOwner -> UserRole.OWNER
+        isAdmin -> UserRole.MODERATOR
+        else -> UserRole.STUDENT
+    }
 
     LaunchedEffect(profile?.preferredDarkMode) {
         profile?.preferredDarkMode?.let { savedDark ->
@@ -168,6 +215,21 @@ fun AppRoot(
         }
     }
 
+    val isUpdateMandatory = liveConfig.forceUpdateEnabled &&
+        BuildConfig.VERSION_CODE.toLong() < liveConfig.minRequiredVersionCode
+
+    // Block all non-owner users completely until they install the required update
+    if (isUpdateMandatory && !isPrimaryOwner) {
+        ForceUpdateScreen(
+            liveConfig = liveConfig,
+            statusMessage = snackbarMessage,
+            onRetryCheck = {
+                mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
+            },
+        )
+        return
+    }
+
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
@@ -176,11 +238,12 @@ fun AppRoot(
         currentTab = AppTab.HOME
     }
 
-    val visibleTabs = remember(liveConfig.aiTutorEnabled, liveConfig.pomodoroEnabled) {
+    val allTabs = remember {
         listOf(
             AppTab.HOME,
             AppTab.BACKLOG,
             AppTab.SCHEDULE,
+            AppTab.FORUM,
             AppTab.AI,
             AppTab.FOCUS,
             AppTab.CONTROL,
@@ -196,6 +259,7 @@ fun AppRoot(
                 liveConfigState = liveConfigState,
                 hasUsedAi = hasUsedAi,
                 dailyAdviceState = dailyAdviceState,
+                isPrimaryOwner = isPrimaryOwner,
                 onRefreshDailyAdvice = {
                     val todayEpoch = currentEpochDay()
                     val examDays = if ((profile?.examDateEpochDays ?: 0L) > 0L) {
@@ -214,6 +278,7 @@ fun AppRoot(
                 },
                 onGoToBacklog = { currentTab = AppTab.BACKLOG },
                 onGoToSchedule = { currentTab = AppTab.SCHEDULE },
+                onGoToForum = { currentTab = AppTab.FORUM },
                 onGoToAiTutor = { currentTab = AppTab.AI },
                 onGoToFocus = { currentTab = AppTab.FOCUS },
                 onGoToControlPanel = { currentTab = AppTab.CONTROL },
@@ -255,6 +320,74 @@ fun AppRoot(
                 onGenerateAiPlan = { pending, goal -> aiViewModel.generateRecoverySchedule(pending, goal) },
                 onImportAiPlan = { suggestions -> mainViewModel.importAiSchedule(suggestions) },
                 onClearAiPlan = { aiViewModel.clearSchedulePlan() },
+            )
+
+            AppTab.FORUM -> ForumScreen(
+                profile = profile,
+                liveConfig = liveConfig,
+                activeRoomId = activeRoomId,
+                messagesState = chatMessagesState,
+                postsState = forumPostsState,
+                repliesState = activeRepliesState,
+                resourcesState = resourcesState,
+                selectedPostId = selectedPostId,
+                currentUserId = currentUserId,
+                isAdmin = isAdmin,
+                onSelectRoom = { communityViewModel.selectRoom(it) },
+                onSelectPost = { communityViewModel.selectPost(it) },
+                onSendMessage = { roomId, text, replyTo ->
+                    communityViewModel.sendChatMessage(
+                        roomId = roomId,
+                        authorName = profile?.displayName ?: defaultDisplayName,
+                        authorTrack = profile?.studentTrack ?: "علمي علوم",
+                        authorRole = callerRole,
+                        text = text,
+                        replyTo = replyTo,
+                    )
+                },
+                onToggleChatLike = { communityViewModel.toggleChatLike(it) },
+                onToggleChatPin = { communityViewModel.toggleChatPin(it) },
+                onDeleteChatMessage = { communityViewModel.deleteChatMessage(it) },
+                onCreatePost = { subj, title, body ->
+                    communityViewModel.createForumPost(
+                        authorName = profile?.displayName ?: defaultDisplayName,
+                        authorTrack = profile?.studentTrack ?: "علمي علوم",
+                        authorRole = callerRole,
+                        subject = subj,
+                        title = title,
+                        body = body,
+                    )
+                },
+                onTogglePostUpvote = { communityViewModel.togglePostUpvote(it) },
+                onTogglePostSolved = { communityViewModel.togglePostSolved(it) },
+                onTogglePostPinned = { communityViewModel.togglePostPinned(it) },
+                onDeletePost = { communityViewModel.deleteForumPost(it) },
+                onAddReply = { postId, text ->
+                    communityViewModel.addForumReply(
+                        postId = postId,
+                        authorName = profile?.displayName ?: defaultDisplayName,
+                        authorTrack = profile?.studentTrack ?: "علمي علوم",
+                        authorRole = callerRole,
+                        text = text,
+                    )
+                },
+                onDeleteReply = { postId, replyId -> communityViewModel.deleteForumReply(postId, replyId) },
+                onSubmitReport = { type, id, parentPostId, authorId, authorName, snippet, reason ->
+                    communityViewModel.submitReport(
+                        reporterName = profile?.displayName ?: defaultDisplayName,
+                        targetType = type,
+                        targetId = id,
+                        parentPostId = parentPostId,
+                        targetAuthorId = authorId,
+                        targetAuthorName = authorName,
+                        targetSnippet = snippet,
+                        reason = reason,
+                    )
+                },
+                onModerateAuthor = { authorId, status ->
+                    mainViewModel.updateUserAccountStatus(authorId, status)
+                },
+                onNotify = { mainViewModel.showMessage(it) },
             )
 
             AppTab.AI -> AiTutorScreen(
@@ -302,7 +435,10 @@ fun AppRoot(
                 profileState = profileState,
                 liveConfigState = liveConfigState,
                 resourcesState = resourcesState,
+                allUsersState = allUsersState,
+                reportsState = reportsState,
                 isAdmin = isAdmin,
+                isPrimaryOwner = isPrimaryOwner,
                 isDarkMode = isDarkMode,
                 onToggleDarkMode = { dark ->
                     onDarkModeChanged(dark)
@@ -312,13 +448,36 @@ fun AppRoot(
                     onDarkModeChanged(dark)
                     mainViewModel.updateProfile(name, track, goal, examEpoch, school, dark)
                 },
-                onPublishLiveConfig = { title, msg, quote, log, ai, pomo, maint, ver ->
-                    mainViewModel.publishLiveConfig(title, msg, quote, log, ai, pomo, maint, ver)
+                onPublishLiveConfig = { title, msg, quote, log, ai, pomo, forum, chatLock, welcome, maint, forceUpd, minCode, latestName, updUrl, updMsg, ver ->
+                    mainViewModel.publishLiveConfig(
+                        title, msg, quote, log, ai, pomo, forum, chatLock, welcome, maint,
+                        forceUpd, minCode, latestName, updUrl, updMsg, ver,
+                    )
+                },
+                onCheckForUpdate = {
+                    mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
                 },
                 onPublishResource = { subj, title, summary, url, pub ->
                     mainViewModel.publishResource(subj, title, summary, url, pub)
                 },
                 onDeleteResource = { id -> mainViewModel.deletePublicResource(id) },
+                onUpdateUserStatus = { uid, status -> mainViewModel.updateUserAccountStatus(uid, status) },
+                onUpdateUserNote = { uid, note -> mainViewModel.updateUserAdminNote(uid, note) },
+                onSetUserModerator = { uid, email, name, makeMod ->
+                    mainViewModel.setUserModeratorRole(uid, email, name, makeMod)
+                },
+                onDeleteUserRecord = { uid -> mainViewModel.deleteUserAccountRecord(uid) },
+                onUpdateReportStatus = { id, status -> communityViewModel.updateReportStatus(id, status) },
+                onDeleteReport = { id -> communityViewModel.deleteReport(id) },
+                onDeleteReportedContent = { report ->
+                    when (report.targetType) {
+                        "MESSAGE" -> communityViewModel.deleteChatMessage(report.targetId)
+                        "REPLY" -> report.parentPostId?.let { parentId ->
+                            communityViewModel.deleteForumReply(parentId, report.targetId)
+                        }
+                        else -> communityViewModel.deleteForumPost(report.targetId)
+                    }
+                },
                 onShareReport = {
                     shareStudyReport(
                         context = context,
@@ -356,7 +515,7 @@ fun AppRoot(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ) {
                         Spacer(modifier = Modifier.weight(1f))
-                        visibleTabs.forEach { tab ->
+                        allTabs.forEach { tab ->
                             val selected = currentTab == tab
                             NavigationRailItem(
                                 selected = selected,
@@ -369,9 +528,10 @@ fun AppRoot(
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 ),
                                 icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = tab.labelAr,
+                                    NavTabIcon(
+                                        tab = tab,
+                                        selected = selected,
+                                        showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
                                     )
                                 },
                                 label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -404,10 +564,11 @@ fun AppRoot(
                                 containerColor = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 0.dp,
                             ) {
-                                // Show 5 primary items comfortably on phone bar; Focus accessible via Home & Backlog quick actions
-                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.SCHEDULE, AppTab.AI, AppTab.CONTROL)
+                                // Show 5 crisp items on phone bar; Schedule & Focus are one tap from Home dock
+                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
                                 compactTabs.forEach { tab ->
-                                    val selected = currentTab == tab || (currentTab == AppTab.FOCUS && tab == AppTab.HOME)
+                                    val selected = currentTab == tab ||
+                                        ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE) && tab == AppTab.HOME)
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { currentTab = tab },
@@ -419,9 +580,10 @@ fun AppRoot(
                                             unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                         ),
                                         icon = {
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = tab.labelAr,
+                                            NavTabIcon(
+                                                tab = tab,
+                                                selected = selected,
+                                                showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
                                             )
                                         },
                                         label = {
@@ -450,5 +612,26 @@ fun AppRoot(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NavTabIcon(
+    tab: AppTab,
+    selected: Boolean,
+    showBadge: Boolean,
+) {
+    if (showBadge) {
+        BadgedBox(badge = { Badge() }) {
+            Icon(
+                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                contentDescription = tab.labelAr,
+            )
+        }
+    } else {
+        Icon(
+            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+            contentDescription = tab.labelAr,
+        )
     }
 }

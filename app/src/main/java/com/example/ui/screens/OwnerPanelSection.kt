@@ -1,0 +1,844 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
+import com.example.data.AccountStatus
+import com.example.data.BaccalaureateDefaults
+import com.example.data.ForumReport
+import com.example.data.LiveAppConfig
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.data.UserRole
+import com.example.ui.theme.HeroGradientEnd
+import com.example.ui.theme.HeroGradientStart
+import com.example.ui.theme.PriorityHigh
+import com.example.ui.theme.PriorityHighBg
+import com.example.ui.theme.PriorityLow
+import com.example.ui.theme.PriorityLowBg
+import com.example.ui.theme.PriorityMedium
+import com.example.ui.theme.PriorityMediumBg
+
+@Composable
+fun OwnerPanelSection(
+    isPrimaryOwner: Boolean,
+    liveConfig: LiveAppConfig,
+    allUsersState: UiState<List<UserProfile>>,
+    reportsState: UiState<List<ForumReport>>,
+    onPublishLiveConfig: (
+        title: String,
+        msg: String,
+        quote: String,
+        changelog: String,
+        aiEnabled: Boolean,
+        pomoEnabled: Boolean,
+        forumEnabled: Boolean,
+        chatLocked: Boolean,
+        forumWelcome: String,
+        maintenance: Boolean,
+        forceUpdateEnabled: Boolean,
+        minRequiredVersionCode: Long,
+        latestVersionName: String,
+        updateUrl: String,
+        updateMessage: String,
+        nextVersion: Long,
+    ) -> Unit,
+    onPublishResource: (subject: String, title: String, summary: String, url: String?, published: Boolean) -> Unit,
+    onUpdateUserStatus: (userId: String, status: AccountStatus) -> Unit,
+    onUpdateUserNote: (userId: String, note: String) -> Unit,
+    onSetUserModerator: (userId: String, email: String?, name: String, makeModerator: Boolean) -> Unit,
+    onDeleteUserRecord: (userId: String) -> Unit,
+    onUpdateReportStatus: (reportId: String, status: String) -> Unit,
+    onDeleteReport: (reportId: String) -> Unit,
+    onDeleteReportedContent: (ForumReport) -> Unit,
+) {
+    var activeSection by remember { mutableIntStateOf(0) }
+
+    val users = (allUsersState as? UiState.Success)?.data.orEmpty()
+    val reports = (reportsState as? UiState.Success)?.data.orEmpty()
+    val openReportsCount = reports.count { it.status == "OPEN" }
+
+    var bannerTitle by remember(liveConfig.bannerTitle) { mutableStateOf(liveConfig.bannerTitle) }
+    var bannerMessage by remember(liveConfig.bannerMessage) { mutableStateOf(liveConfig.bannerMessage) }
+    var dailyQuote by remember(liveConfig.dailyQuote) { mutableStateOf(liveConfig.dailyQuote) }
+    var changelogNote by remember(liveConfig.changelogNote) { mutableStateOf(liveConfig.changelogNote) }
+    var aiTutorEnabled by remember(liveConfig.aiTutorEnabled) { mutableStateOf(liveConfig.aiTutorEnabled) }
+    var pomodoroEnabled by remember(liveConfig.pomodoroEnabled) { mutableStateOf(liveConfig.pomodoroEnabled) }
+    var forumEnabled by remember(liveConfig.forumEnabled) { mutableStateOf(liveConfig.forumEnabled) }
+    var chatLocked by remember(liveConfig.chatLocked) { mutableStateOf(liveConfig.chatLocked) }
+    var forumWelcome by remember(liveConfig.forumWelcomeMessage) { mutableStateOf(liveConfig.forumWelcomeMessage) }
+    var maintenanceMode by remember(liveConfig.maintenanceMode) { mutableStateOf(liveConfig.maintenanceMode) }
+    var forceUpdateEnabled by remember(liveConfig.forceUpdateEnabled) { mutableStateOf(liveConfig.forceUpdateEnabled) }
+    var minVersionCodeText by remember(liveConfig.minRequiredVersionCode) { mutableStateOf(liveConfig.minRequiredVersionCode.toString()) }
+    var latestVersionName by remember(liveConfig.latestVersionName) { mutableStateOf(liveConfig.latestVersionName) }
+    var updateUrl by remember(liveConfig.updateUrl) { mutableStateOf(liveConfig.updateUrl) }
+    var updateMessage by remember(liveConfig.updateMessage) { mutableStateOf(liveConfig.updateMessage) }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = 1.5.dp,
+            color = if (isPrimaryOwner) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+    ) {
+        Column {
+            // Premium Owner / Admin Header
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = if (isPrimaryOwner) {
+                                listOf(Color(0xFFB45309), Color(0xFFD97706), HeroGradientStart)
+                            } else {
+                                listOf(HeroGradientStart, HeroGradientEnd)
+                            },
+                        ),
+                    )
+                    .padding(16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.2f),
+                        modifier = Modifier.size(46.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPrimaryOwner) Icons.Filled.WorkspacePremium else Icons.Filled.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isPrimaryOwner) "لوحة المالك الأساسي الكاملة" else "لوحة تحكم المشرف",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (isPrimaryOwner) {
+                                BaccalaureateDefaults.PRIMARY_OWNER_EMAIL
+                            } else {
+                                "تحكم في التطبيق والمحتوى والمستخدمين"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Sub-tabs bar
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = activeSection == 0,
+                            onClick = { activeSection = 0 },
+                            label = { Text("التحكم العام") },
+                            leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("owner_tab_config"),
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = activeSection == 1,
+                            onClick = { activeSection = 1 },
+                            label = { Text("المستخدمون (${users.size})") },
+                            leadingIcon = { Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("owner_tab_users"),
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = activeSection == 2,
+                            onClick = { activeSection = 2 },
+                            label = { Text(if (openReportsCount > 0) "البلاغات ($openReportsCount)" else "البلاغات") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Flag,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (openReportsCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            modifier = Modifier.testTag("owner_tab_reports"),
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = activeSection == 3,
+                            onClick = { activeSection = 3 },
+                            label = { Text("المصادر") },
+                            leadingIcon = { Icon(Icons.Filled.LibraryBooks, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("owner_tab_resources"),
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
+                when (activeSection) {
+                    0 -> {
+                        OutlinedTextField(
+                            value = bannerTitle,
+                            onValueChange = { bannerTitle = it },
+                            label = { Text("عنوان الإعلان المباشر") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        OutlinedTextField(
+                            value = bannerMessage,
+                            onValueChange = { bannerMessage = it },
+                            label = { Text("نص الإعلان لجميع الطلاب") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        OutlinedTextField(
+                            value = forumWelcome,
+                            onValueChange = { forumWelcome = it },
+                            label = { Text("رسالة الترحيب في المنتدى") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        OutlinedTextField(
+                            value = dailyQuote,
+                            onValueChange = { dailyQuote = it },
+                            label = { Text("رسالة التحفيز اليومية") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        OutlinedTextField(
+                            value = changelogNote,
+                            onValueChange = { changelogNote = it },
+                            label = { Text("ملاحظات التحديث السحابي") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+
+                        ToggleRow("تفعيل المعلم الذكي AI", aiTutorEnabled) { aiTutorEnabled = it }
+                        ToggleRow("تفعيل مؤقت التركيز بومودورو", pomodoroEnabled) { pomodoroEnabled = it }
+                        ToggleRow("تفعيل منتدى الطلاب والمحادثة", forumEnabled) { forumEnabled = it }
+                        ToggleRow("قفل المحادثة الجماعية (قراءة فقط)", chatLocked) { chatLocked = it }
+                        ToggleRow("إظهار تنبيه الصيانة", maintenanceMode) { maintenanceMode = it }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "إعدادات التحديث الإجباري (إغلاق التطبيق حتى التحديث)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                )
+                                Text(
+                                    text = "النسخة المثبّتة حالياً: v${BuildConfig.VERSION_NAME} (رقم النسخة Build: ${BuildConfig.VERSION_CODE})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                ToggleRow("إجبار الطلاب على التحديث قبل الاستخدام", forceUpdateEnabled) { forceUpdateEnabled = it }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = minVersionCodeText,
+                                        onValueChange = { minVersionCodeText = it.filter(Char::isDigit).take(5) },
+                                        label = { Text("أقل رقم نسخة") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    OutlinedTextField(
+                                        value = latestVersionName,
+                                        onValueChange = { if (it.length <= 30) latestVersionName = it },
+                                        label = { Text("اسم الإصدار الجديد") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = updateUrl,
+                                    onValueChange = { if (it.length <= 400) updateUrl = it },
+                                    label = { Text("رابط تحميل التحديث (https://...)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                OutlinedTextField(
+                                    value = updateMessage,
+                                    onValueChange = { if (it.length <= 400) updateMessage = it },
+                                    label = { Text("رسالة التحديث للطلاب") },
+                                    minLines = 2,
+                                    maxLines = 3,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                )
+                                if (forceUpdateEnabled && updateUrl.trim().isEmpty()) {
+                                    Text(
+                                        text = "تنبيه: يرجى وضع رابط تحميل APK / GitHub Releases حتى يعمل زر التحديث لدى الطلاب.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val parsedMinCode = minVersionCodeText.toLongOrNull()?.coerceIn(1L, 100000L) ?: 1L
+                                onPublishLiveConfig(
+                                    bannerTitle, bannerMessage, dailyQuote, changelogNote,
+                                    aiTutorEnabled, pomodoroEnabled, forumEnabled, chatLocked,
+                                    forumWelcome, maintenanceMode,
+                                    forceUpdateEnabled, parsedMinCode, latestVersionName,
+                                    updateUrl, updateMessage, liveConfig.configVersion + 1L,
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("publish_live_config_button"),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("نشر التحديث المباشر (v${liveConfig.configVersion + 1})")
+                        }
+                    }
+
+                    1 -> OwnerUsersManager(
+                        isPrimaryOwner = isPrimaryOwner,
+                        allUsersState = allUsersState,
+                        onUpdateStatus = onUpdateUserStatus,
+                        onUpdateNote = onUpdateUserNote,
+                        onSetModerator = onSetUserModerator,
+                        onDeleteUser = onDeleteUserRecord,
+                    )
+
+                    2 -> OwnerReportsManager(
+                        reportsState = reportsState,
+                        onUpdateStatus = onUpdateReportStatus,
+                        onDeleteReport = onDeleteReport,
+                        onDeleteContent = onDeleteReportedContent,
+                        onModerateAuthor = onUpdateUserStatus,
+                    )
+
+                    3 -> OwnerPublishResourceForm(onPublishResource = onPublishResource)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun OwnerUsersManager(
+    isPrimaryOwner: Boolean,
+    allUsersState: UiState<List<UserProfile>>,
+    onUpdateStatus: (String, AccountStatus) -> Unit,
+    onUpdateNote: (String, String) -> Unit,
+    onSetModerator: (String, String?, String, Boolean) -> Unit,
+    onDeleteUser: (String) -> Unit,
+) {
+    var search by remember { mutableStateOf("") }
+    var filter by remember { mutableStateOf("ALL") }
+    var noteTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var deleteTarget by remember { mutableStateOf<UserProfile?>(null) }
+
+    when (allUsersState) {
+        UiState.Loading -> Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(strokeWidth = 2.dp)
+        }
+
+        is UiState.Error -> Text(allUsersState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+
+        is UiState.Success -> {
+            val all = allUsersState.data
+            val filtered = remember(all, search, filter) {
+                all.filter { user ->
+                    val matchesFilter = when (filter) {
+                        "ACTIVE" -> user.accountStatusEnum == AccountStatus.ACTIVE
+                        "MUTED" -> user.accountStatusEnum == AccountStatus.MUTED
+                        "BANNED" -> user.accountStatusEnum == AccountStatus.BANNED
+                        "MOD" -> user.roleEnum != UserRole.STUDENT
+                        else -> true
+                    }
+                    val q = search.trim()
+                    val matchesSearch = q.isEmpty() ||
+                        user.displayName.contains(q, ignoreCase = true) ||
+                        user.email.orEmpty().contains(q, ignoreCase = true) ||
+                        user.studentTrack.contains(q, ignoreCase = true)
+                    matchesFilter && matchesSearch
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Mini KPI bar
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MiniCountBadge("الكل", all.size.toString(), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                    MiniCountBadge("نشط", all.count { it.accountStatusEnum == AccountStatus.ACTIVE }.toString(), PriorityLow, Modifier.weight(1f))
+                    MiniCountBadge("مكتوم", all.count { it.accountStatusEnum == AccountStatus.MUTED }.toString(), PriorityMedium, Modifier.weight(1f))
+                    MiniCountBadge("محظور", all.count { it.accountStatusEnum == AccountStatus.BANNED }.toString(), PriorityHigh, Modifier.weight(1f))
+                }
+
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("ابحث بالاسم أو البريد أو الشعبة...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                )
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val chips = listOf("ALL" to "الكل", "ACTIVE" to "نشط", "MUTED" to "مكتوم", "BANNED" to "محظور", "MOD" to "إشراف")
+                    items(chips) { (key, label) ->
+                        FilterChip(selected = filter == key, onClick = { filter = key }, label = { Text(label) })
+                    }
+                }
+
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = "لا توجد حسابات مطابقة للبحث الحالي.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    filtered.forEach { user ->
+                        val isTargetPrimaryOwner = user.email == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL || user.roleEnum == UserRole.OWNER
+                        val statusColors = when (user.accountStatusEnum) {
+                            AccountStatus.ACTIVE -> PriorityLowBg to PriorityLow
+                            AccountStatus.MUTED -> PriorityMediumBg to PriorityMedium
+                            AccountStatus.BANNED -> PriorityHighBg to PriorityHigh
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(user.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            AuthorRoleBadge(role = user.roleEnum)
+                                        }
+                                        if (!user.email.isNullOrBlank()) {
+                                            Text(user.email, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Text(
+                                            text = "${user.studentTrack} • ${user.totalStudyMinutes} د تركيز • هدف ${user.dailyGoalMinutes} د",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Surface(shape = RoundedCornerShape(50), color = statusColors.first) {
+                                        Text(
+                                            text = user.accountStatusEnum.labelAr,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = statusColors.second,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+
+                                if (!user.adminNote.isNullOrBlank()) {
+                                    Text(
+                                        text = "ملاحظة: ${user.adminNote}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+
+                                if (!isTargetPrimaryOwner) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        item {
+                                            val muted = user.accountStatusEnum == AccountStatus.MUTED
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onUpdateStatus(
+                                                        user.userId,
+                                                        if (muted) AccountStatus.ACTIVE else AccountStatus.MUTED,
+                                                    )
+                                                },
+                                                modifier = Modifier.height(48.dp),
+                                            ) {
+                                                Icon(Icons.Filled.VolumeOff, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(if (muted) "فك الكتم" else "كتم", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        item {
+                                            val banned = user.accountStatusEnum == AccountStatus.BANNED
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onUpdateStatus(
+                                                        user.userId,
+                                                        if (banned) AccountStatus.ACTIVE else AccountStatus.BANNED,
+                                                    )
+                                                },
+                                                colors = ButtonDefaults.outlinedButtonColors(
+                                                    contentColor = if (banned) PriorityLow else MaterialTheme.colorScheme.error,
+                                                ),
+                                                modifier = Modifier.height(48.dp),
+                                            ) {
+                                                Icon(if (banned) Icons.Filled.CheckCircle else Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(if (banned) "فك الحظر" else "حظر", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                        if (isPrimaryOwner) {
+                                            item {
+                                                val isMod = user.roleEnum == UserRole.MODERATOR
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        onSetModerator(user.userId, user.email, user.displayName, !isMod)
+                                                    },
+                                                    modifier = Modifier.height(48.dp),
+                                                ) {
+                                                    Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(if (isMod) "إزالة إشراف" else "ترقية مشرف", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        item {
+                                            IconButton(onClick = { noteTarget = user }) {
+                                                Icon(Icons.Filled.EditNote, contentDescription = "ملاحظة إدارية")
+                                            }
+                                        }
+                                        if (isPrimaryOwner) {
+                                            item {
+                                                IconButton(onClick = { deleteTarget = user }) {
+                                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف سجل الحساب", tint = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    noteTarget?.let { user ->
+        var noteText by remember(user.userId) { mutableStateOf(user.adminNote ?: "") }
+        AlertDialog(
+            onDismissRequest = { noteTarget = null },
+            title = { Text("ملاحظة إدارية: ${user.displayName}", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { if (it.length <= 300) noteText = it },
+                    label = { Text("ملاحظة خاصة بالإدارة") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onUpdateNote(user.userId, noteText)
+                    noteTarget = null
+                }) { Text("حفظ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { noteTarget = null }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    deleteTarget?.let { user ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("حذف سجل المستخدم؟", fontWeight = FontWeight.Bold) },
+            text = { Text("سيتم حذف بيانات الملف الشخصي للحساب «${user.displayName}» وصلاحيات الإشراف إن وجدت. هل أنت متأكد؟") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        onDeleteUser(user.userId)
+                        deleteTarget = null
+                    },
+                ) { Text("حذف نهائي") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text("إلغاء") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun MiniCountBadge(label: String, count: String, accent: Color, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = accent.copy(alpha = 0.1f),
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(count, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = accent)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = accent)
+        }
+    }
+}
+
+@Composable
+private fun OwnerReportsManager(
+    reportsState: UiState<List<ForumReport>>,
+    onUpdateStatus: (String, String) -> Unit,
+    onDeleteReport: (String) -> Unit,
+    onDeleteContent: (ForumReport) -> Unit,
+    onModerateAuthor: (String, AccountStatus) -> Unit,
+) {
+    when (reportsState) {
+        UiState.Loading -> Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(strokeWidth = 2.dp)
+        }
+
+        is UiState.Error -> Text(reportsState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+
+        is UiState.Success -> {
+            val reports = reportsState.data
+            if (reports.isEmpty()) {
+                Text(
+                    text = "لا توجد بلاغات حالياً — مجتمع الطلاب آمن ومنظم!",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    reports.forEach { report ->
+                        val isOpen = report.status == "OPEN"
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isOpen) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, if (isOpen) MaterialTheme.colorScheme.error.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = when (report.targetType) {
+                                            "MESSAGE" -> "بلاغ رسالة محادثة"
+                                            "REPLY" -> "بلاغ رد في المنتدى"
+                                            else -> "بلاغ منشور"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isOpen) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(report.status, style = MaterialTheme.typography.labelSmall)
+                                }
+                                Text("المُبلَّغ عنه: ${report.targetAuthorName} • المُبلِّغ: ${report.reporterName}", style = MaterialTheme.typography.labelSmall)
+                                Text("السبب: ${report.reason}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                if (report.targetSnippet.isNotBlank()) {
+                                    Text("«${report.targetSnippet}»", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    item {
+                                        OutlinedButton(onClick = { onDeleteContent(report); onUpdateStatus(report.id, "RESOLVED") }, modifier = Modifier.height(48.dp)) {
+                                            Text("حذف المحتوى", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    item {
+                                        OutlinedButton(onClick = { onModerateAuthor(report.targetAuthorId, AccountStatus.MUTED); onUpdateStatus(report.id, "RESOLVED") }, modifier = Modifier.height(48.dp)) {
+                                            Text("كتم الكاتب", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    item {
+                                        OutlinedButton(onClick = { onUpdateStatus(report.id, "DISMISSED") }, modifier = Modifier.height(48.dp)) {
+                                            Text("تجاهل", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    item {
+                                        IconButton(onClick = { onDeleteReport(report.id) }) {
+                                            Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف البلاغ")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OwnerPublishResourceForm(
+    onPublishResource: (subject: String, title: String, summary: String, url: String?, published: Boolean) -> Unit,
+) {
+    var resSubject by remember { mutableStateOf(BaccalaureateDefaults.subjects.first()) }
+    var resTitle by remember { mutableStateOf("") }
+    var resSummary by remember { mutableStateOf("") }
+    var resUrl by remember { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("نشر نصيحة / مصدر جديد للطلاب", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(BaccalaureateDefaults.subjects) { subj ->
+                FilterChip(selected = resSubject == subj, onClick = { resSubject = subj }, label = { Text(subj) })
+            }
+        }
+        OutlinedTextField(
+            value = resTitle,
+            onValueChange = { resTitle = it },
+            label = { Text("عنوان المصدر أو الملخص") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+        )
+        OutlinedTextField(
+            value = resSummary,
+            onValueChange = { resSummary = it },
+            label = { Text("نص النصيحة أو الوصف") },
+            minLines = 2,
+            maxLines = 4,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+        )
+        OutlinedTextField(
+            value = resUrl,
+            onValueChange = { resUrl = it },
+            label = { Text("رابط خارجي (اختياري)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+        )
+        Button(
+            onClick = {
+                if (resTitle.isNotBlank() && resSummary.isNotBlank()) {
+                    onPublishResource(resSubject, resTitle, resSummary, resUrl.ifBlank { null }, true)
+                    resTitle = ""
+                    resSummary = ""
+                    resUrl = ""
+                }
+            },
+            enabled = resTitle.isNotBlank() && resSummary.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("publish_resource_button"),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text("نشر المصدر للطلاب")
+        }
+    }
+}

@@ -72,22 +72,39 @@ class AppRepository(
             check(uid == userId) { "Signed-in user mismatch" }
             val ref = db.collection("users").document(uid)
             val snap = ref.get().await()
+            val currentEmail = auth.currentUser?.email?.trim()?.take(120)
+            val emailVerified = auth.currentUser?.isEmailVerified == true
+            val initialRole = when {
+                emailVerified && currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL -> UserRole.OWNER.name
+                emailVerified && currentEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL -> UserRole.MODERATOR.name
+                else -> UserRole.STUDENT.name
+            }
             if (!snap.exists()) {
                 val safeName = defaultName.trim().ifBlank { "طالب بكالوريا" }.take(80)
                 val targetExamEpochDay = currentEpochDay() + 150L
                 val payload = mapOf(
                     "userId" to uid,
                     "displayName" to safeName,
+                    "email" to currentEmail?.ifBlank { null },
                     "studentTrack" to BaccalaureateDefaults.tracks.first(),
                     "dailyGoalMinutes" to 180L,
                     "examDateEpochDays" to targetExamEpochDay,
                     "streakDays" to 1L,
                     "totalStudyMinutes" to 0L,
                     "preferredDarkMode" to false,
+                    "accountStatus" to AccountStatus.ACTIVE.name,
+                    "role" to initialRole,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
-                )
+                ).filterValues { it != null }
                 ref.set(payload).await()
+            } else if (!currentEmail.isNullOrBlank() && snap.getString("email").isNullOrBlank()) {
+                ref.update(
+                    mapOf(
+                        "email" to currentEmail,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -520,6 +537,23 @@ class AppRepository(
         )
     }
 
+    suspend fun refreshLiveConfig(): Result<LiveAppConfig> {
+        val path = "app_config/${BaccalaureateDefaults.LIVE_CONFIG_DOC_ID}"
+        return try {
+            requireUserId()
+            val snap = db.collection("app_config").document(BaccalaureateDefaults.LIVE_CONFIG_DOC_ID).get().await()
+            val config = if (!snap.exists()) LiveAppConfig()
+            else snap.toObject(LiveAppConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: LiveAppConfig()
+            Result.success(config)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun publishLiveConfig(
         bannerTitle: String,
         bannerMessage: String,
@@ -527,7 +561,15 @@ class AppRepository(
         changelogNote: String,
         aiTutorEnabled: Boolean,
         pomodoroEnabled: Boolean,
+        forumEnabled: Boolean,
+        chatLocked: Boolean,
+        forumWelcomeMessage: String,
         maintenanceMode: Boolean,
+        forceUpdateEnabled: Boolean,
+        minRequiredVersionCode: Long,
+        latestVersionName: String,
+        updateUrl: String,
+        updateMessage: String,
         nextVersion: Long,
     ): Result<Unit> {
         val path = "app_config/${BaccalaureateDefaults.LIVE_CONFIG_DOC_ID}"
@@ -536,37 +578,31 @@ class AppRepository(
             val ref = db.collection("app_config").document(BaccalaureateDefaults.LIVE_CONFIG_DOC_ID)
             val snap = ref.get().await()
             val cleanVersion = nextVersion.coerceIn(1L, 100000L)
+            val cleanMinVersionCode = minRequiredVersionCode.coerceIn(1L, 100000L)
+            val common = mapOf(
+                "configVersion" to cleanVersion,
+                "bannerTitle" to bannerTitle.trim().take(120),
+                "bannerMessage" to bannerMessage.trim().take(500),
+                "dailyQuote" to dailyQuote.trim().take(300),
+                "changelogNote" to changelogNote.trim().take(500),
+                "aiTutorEnabled" to aiTutorEnabled,
+                "pomodoroEnabled" to pomodoroEnabled,
+                "forumEnabled" to forumEnabled,
+                "chatLocked" to chatLocked,
+                "forumWelcomeMessage" to forumWelcomeMessage.trim().take(300),
+                "maintenanceMode" to maintenanceMode,
+                "forceUpdateEnabled" to forceUpdateEnabled,
+                "minRequiredVersionCode" to cleanMinVersionCode,
+                "latestVersionName" to latestVersionName.trim().ifBlank { "1.0" }.take(30),
+                "updateUrl" to updateUrl.trim().take(400),
+                "updateMessage" to updateMessage.trim().take(400),
+                "updatedBy" to BaccalaureateDefaults.DEVELOPER_CREDIT,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
             if (snap.exists()) {
-                ref.update(
-                    mapOf(
-                        "configVersion" to cleanVersion,
-                        "bannerTitle" to bannerTitle.trim().take(120),
-                        "bannerMessage" to bannerMessage.trim().take(500),
-                        "dailyQuote" to dailyQuote.trim().take(300),
-                        "changelogNote" to changelogNote.trim().take(500),
-                        "aiTutorEnabled" to aiTutorEnabled,
-                        "pomodoroEnabled" to pomodoroEnabled,
-                        "maintenanceMode" to maintenanceMode,
-                        "updatedBy" to BaccalaureateDefaults.DEVELOPER_CREDIT,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+                ref.update(common).await()
             } else {
-                ref.set(
-                    mapOf(
-                        "configVersion" to cleanVersion,
-                        "bannerTitle" to bannerTitle.trim().take(120),
-                        "bannerMessage" to bannerMessage.trim().take(500),
-                        "dailyQuote" to dailyQuote.trim().take(300),
-                        "changelogNote" to changelogNote.trim().take(500),
-                        "aiTutorEnabled" to aiTutorEnabled,
-                        "pomodoroEnabled" to pomodoroEnabled,
-                        "maintenanceMode" to maintenanceMode,
-                        "updatedBy" to BaccalaureateDefaults.DEVELOPER_CREDIT,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+                ref.set(common + ("createdAt" to FieldValue.serverTimestamp())).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -577,11 +613,21 @@ class AppRepository(
         }
     }
 
-    // --- Admin check ---
+    // --- Owner & Admin checks ---
+    fun isPrimaryOwnerSession(): Boolean {
+        val currentEmail = auth.currentUser?.email
+        val emailVerified = auth.currentUser?.isEmailVerified == true
+        return emailVerified && currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL
+    }
+
     suspend fun checkIsAdmin(userId: String): Boolean {
         val currentEmail = auth.currentUser?.email
         val emailVerified = auth.currentUser?.isEmailVerified == true
-        if (emailVerified && currentEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL) {
+        if (emailVerified && (
+                currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL ||
+                currentEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL
+            )
+        ) {
             return true
         }
         return try {
@@ -590,6 +636,130 @@ class AppRepository(
             throw e
         } catch (_: Exception) {
             false
+        }
+    }
+
+    // --- Owner / Admin User Account Management ---
+    fun observeAllUsers(adminUid: String): Flow<List<UserProfile>> = flow {
+        val path = "users"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserProfile::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).sortedWith(
+                        compareBy<UserProfile> {
+                            when (it.roleEnum) {
+                                UserRole.OWNER -> 0
+                                UserRole.MODERATOR -> 1
+                                UserRole.STUDENT -> 2
+                            }
+                        }.thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) },
+                    )
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, adminUid)
+                    throw error
+                },
+        )
+    }
+
+    suspend fun updateUserAccountStatus(targetUserId: String, status: AccountStatus): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUserId)
+                .update(
+                    mapOf(
+                        "accountStatus" to status.name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserAdminNote(targetUserId: String, note: String): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUserId)
+                .update(
+                    mapOf(
+                        "adminNote" to note.trim().take(300),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setUserModeratorRole(
+        targetUserId: String,
+        targetEmail: String?,
+        targetName: String,
+        makeModerator: Boolean,
+    ): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            val newRole = if (makeModerator) UserRole.MODERATOR else UserRole.STUDENT
+            db.collection("users").document(targetUserId)
+                .update(
+                    mapOf(
+                        "role" to newRole.name,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                .await()
+            val adminRef = db.collection("admins").document(targetUserId)
+            if (makeModerator) {
+                val adminPayload = mapOf(
+                    "uid" to targetUserId,
+                    "email" to targetEmail?.trim()?.take(120)?.ifBlank { null },
+                    "displayName" to targetName.trim().take(80),
+                    "addedBy" to (auth.currentUser?.email ?: BaccalaureateDefaults.PRIMARY_OWNER_EMAIL),
+                    "addedAt" to FieldValue.serverTimestamp(),
+                ).filterValues { it != null }
+                adminRef.set(adminPayload).await()
+            } else {
+                adminRef.delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUserAccountRecord(targetUserId: String): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUserId).delete().await()
+            runCatching { db.collection("admins").document(targetUserId).delete().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
         }
     }
 

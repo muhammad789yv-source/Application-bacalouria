@@ -28,10 +28,20 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isBootstrappedAdmin() {
+    // Primary Owner account with full control over app, admins, forum & user accounts
+    function isPrimaryOwner() {
       return isSignedIn() &&
         request.auth.token.get('email_verified', false) == true &&
-        request.auth.token.get('email', '') == 'muhammad789yv@gmail.com';
+        request.auth.token.get('email', '') == 'mhmdrmdanalhrbawy03@gmail.com';
+    }
+
+    // Secondary bootstrapped admin (dev/sponsor account)
+    function isBootstrappedAdmin() {
+      return isPrimaryOwner() || (
+        isSignedIn() &&
+        request.auth.token.get('email_verified', false) == true &&
+        request.auth.token.get('email', '') == 'muhammad789yv@gmail.com'
+      );
     }
 
     function isAdmin() {
@@ -39,10 +49,33 @@ service cloud.firestore {
         (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
+    function isUserActiveForCommunity() {
+      return isAdmin() || (
+        isSignedIn() && (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('accountStatus', 'ACTIVE') == 'ACTIVE'
+        )
+      );
+    }
+
+    function isChatUnlocked() {
+      return isAdmin() || (
+        !exists(/databases/$(database)/documents/app_config/live) ||
+        get(/databases/$(database)/documents/app_config/live).data.get('chatLocked', false) == false
+      );
+    }
+
+    function isValidAuthorRoleForCaller(role) {
+      return role == 'STUDENT' ||
+        (role == 'MODERATOR' && isAdmin()) ||
+        (role == 'OWNER' && isPrimaryOwner());
+    }
+
     // --- Validation Helpers ---
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
         data.studentTrack is string && data.studentTrack.size() >= 1 && data.studentTrack.size() <= 40 &&
         data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 15 && data.dailyGoalMinutes <= 720 &&
         data.examDateEpochDays is int && data.examDateEpochDays >= 0 && data.examDateEpochDays <= 50000 &&
@@ -50,6 +83,9 @@ service cloud.firestore {
         data.totalStudyMinutes is int && data.totalStudyMinutes >= 0 && data.totalStudyMinutes <= 1000000 &&
         (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 100)) &&
         (!('preferredDarkMode' in data) || data.preferredDarkMode is bool) &&
+        (!('accountStatus' in data) || data.accountStatus in ['ACTIVE', 'MUTED', 'BANNED']) &&
+        (!('role' in data) || data.role in ['STUDENT', 'MODERATOR', 'OWNER']) &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -98,7 +134,15 @@ service cloud.firestore {
         data.changelogNote is string && data.changelogNote.size() <= 500 &&
         data.aiTutorEnabled is bool &&
         data.pomodoroEnabled is bool &&
+        (!('forumEnabled' in data) || data.forumEnabled is bool) &&
+        (!('chatLocked' in data) || data.chatLocked is bool) &&
+        (!('forumWelcomeMessage' in data) || (data.forumWelcomeMessage is string && data.forumWelcomeMessage.size() <= 300)) &&
         data.maintenanceMode is bool &&
+        (!('forceUpdateEnabled' in data) || data.forceUpdateEnabled is bool) &&
+        (!('minRequiredVersionCode' in data) || (data.minRequiredVersionCode is int && data.minRequiredVersionCode >= 1 && data.minRequiredVersionCode <= 100000)) &&
+        (!('latestVersionName' in data) || (data.latestVersionName is string && data.latestVersionName.size() <= 30)) &&
+        (!('updateUrl' in data) || (data.updateUrl is string && data.updateUrl.size() <= 400)) &&
+        (!('updateMessage' in data) || (data.updateMessage is string && data.updateMessage.size() <= 400)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 100 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -115,37 +159,109 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    // --- Admin Registry (read own doc only; managed server-side / console) ---
+    function isValidChatMessage(data) {
+      return data.roomId in ['general', 'sci_science', 'sci_math', 'literary'] &&
+        data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorTrack is string && data.authorTrack.size() >= 1 && data.authorTrack.size() <= 40 &&
+        data.authorRole in ['STUDENT', 'MODERATOR', 'OWNER'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 800 &&
+        (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+        (!('replyToName' in data) || (data.replyToName is string && data.replyToName.size() <= 80)) &&
+        (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 200)) &&
+        data.pinned is bool &&
+        data.likedBy is list && data.likedBy.size() <= 500 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidForumPost(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorTrack is string && data.authorTrack.size() >= 1 && data.authorTrack.size() <= 40 &&
+        data.authorRole in ['STUDENT', 'MODERATOR', 'OWNER'] &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
+        data.body is string && data.body.size() >= 3 && data.body.size() <= 2000 &&
+        data.pinned is bool &&
+        data.solved is bool &&
+        data.replyCount is int && data.replyCount >= 0 && data.replyCount <= 10000 &&
+        data.upvotedBy is list && data.upvotedBy.size() <= 500 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidForumReply(data) {
+      return data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
+        data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorTrack is string && data.authorTrack.size() >= 1 && data.authorTrack.size() <= 40 &&
+        data.authorRole in ['STUDENT', 'MODERATOR', 'OWNER'] &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1200 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidForumReport(data) {
+      return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+        data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80 &&
+        data.targetType in ['POST', 'REPLY', 'MESSAGE'] &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        (!('parentPostId' in data) || (data.parentPostId is string && data.parentPostId.size() <= 128)) &&
+        data.targetAuthorId is string && data.targetAuthorId.size() >= 1 && data.targetAuthorId.size() <= 128 &&
+        data.targetAuthorName is string && data.targetAuthorName.size() >= 1 && data.targetAuthorName.size() <= 80 &&
+        data.targetSnippet is string && data.targetSnippet.size() <= 240 &&
+        data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300 &&
+        data.status in ['OPEN', 'RESOLVED', 'DISMISSED'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Admin Registry (managed exclusively by Primary Owner) ---
     match /admins/{adminUid} {
-      allow get: if isSignedIn() && request.auth.uid == adminUid;
-      allow list, create, update, delete: if false;
+      allow get: if isSignedIn() && (request.auth.uid == adminUid || isPrimaryOwner());
+      allow list: if isPrimaryOwner();
+      allow create, update: if isPrimaryOwner() && isValidId(adminUid) &&
+        incoming().keys().hasAll(['uid', 'addedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'addedBy', 'addedAt']) &&
+        incoming().uid == adminUid &&
+        incoming().addedAt is timestamp && incoming().addedAt <= request.time;
+      allow delete: if isPrimaryOwner() && isValidId(adminUid);
     }
 
     // --- User Profiles & Owned Subcollections ---
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
 
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'accountStatus', 'role', 'createdAt', 'updatedAt']) &&
+        (!('accountStatus' in incoming()) || incoming().accountStatus == 'ACTIVE') &&
+        (!('role' in incoming()) || incoming().role == 'STUDENT' || (incoming().role == 'OWNER' && isPrimaryOwner()) || (incoming().role == 'MODERATOR' && isAdmin())) &&
         isValidUserProfile(incoming());
 
-      allow update: if isOwner(userId) &&
-        isValidId(userId) &&
+      allow update: if isValidId(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'updatedAt']);
+        incoming().createdAt == existing().createdAt && (
+          // Profile owner can edit their own study fields (never status/role/adminNote)
+          (isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'updatedAt'])) ||
+          // Admin / Owner can moderate account status and admin notes
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'updatedAt'])) ||
+          // Primary owner can additionally assign/revoke roles
+          (isPrimaryOwner() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'role', 'adminNote', 'updatedAt']))
+        );
 
-      allow delete: if isOwner(userId) && isValidId(userId);
+      allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(userId);
 
       // Backlog Lessons
       match /lessons/{lessonId} {
-        allow list: if isOwner(userId);
-        allow get: if isOwner(userId) && isValidId(lessonId);
+        allow list: if isOwner(userId) || isPrimaryOwner();
+        allow get: if (isOwner(userId) || isPrimaryOwner()) && isValidId(lessonId);
 
         allow create: if isOwner(userId) &&
           isValidId(lessonId) &&
@@ -161,13 +277,13 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'title', 'unitName', 'priority', 'status', 'estimatedMinutes', 'notes', 'resourceUrl', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(lessonId);
+        allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(lessonId);
       }
 
       // Study Schedules
       match /schedules/{scheduleId} {
-        allow list: if isOwner(userId);
-        allow get: if isOwner(userId) && isValidId(scheduleId);
+        allow list: if isOwner(userId) || isPrimaryOwner();
+        allow get: if (isOwner(userId) || isPrimaryOwner()) && isValidId(scheduleId);
 
         allow create: if isOwner(userId) &&
           isValidId(scheduleId) &&
@@ -183,13 +299,13 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['dayOfWeek', 'startTime', 'durationMinutes', 'subject', 'title', 'status', 'lessonId', 'notes', 'updatedAt']);
 
-        allow delete: if isOwner(userId) && isValidId(scheduleId);
+        allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(scheduleId);
       }
 
       // Study Sessions (Pomodoro Focus Logs)
       match /study_sessions/{sessionId} {
-        allow list: if isOwner(userId);
-        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId) || isPrimaryOwner();
+        allow get: if (isOwner(userId) || isPrimaryOwner()) && isValidId(sessionId);
 
         allow create: if isOwner(userId) &&
           isValidId(sessionId) &&
@@ -199,7 +315,7 @@ service cloud.firestore {
           isValidStudySession(incoming());
 
         allow update: if false;
-        allow delete: if isOwner(userId) && isValidId(sessionId);
+        allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(sessionId);
       }
     }
 
@@ -211,14 +327,14 @@ service cloud.firestore {
       allow create: if isAdmin() &&
         isValidId(configId) &&
         incoming().keys().hasAll(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'maintenanceMode', 'updatedBy', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'maintenanceMode', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'forumEnabled', 'chatLocked', 'forumWelcomeMessage', 'maintenanceMode', 'forceUpdateEnabled', 'minRequiredVersionCode', 'latestVersionName', 'updateUrl', 'updateMessage', 'updatedBy', 'createdAt', 'updatedAt']) &&
         isValidAppConfig(incoming());
 
       allow update: if isAdmin() &&
         isValidId(configId) &&
         isValidAppConfig(incoming()) &&
         incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'maintenanceMode', 'updatedBy', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'forumEnabled', 'chatLocked', 'forumWelcomeMessage', 'maintenanceMode', 'forceUpdateEnabled', 'minRequiredVersionCode', 'latestVersionName', 'updateUrl', 'updateMessage', 'updatedBy', 'updatedAt']);
 
       allow delete: if false;
     }
@@ -243,6 +359,118 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'title', 'summary', 'url', 'published', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(resourceId);
+    }
+
+    // --- Student Group Chat Messages ---
+    match /chat_messages/{messageId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidId(messageId) &&
+        isUserActiveForCommunity() &&
+        isChatUnlocked() &&
+        incoming().authorId == request.auth.uid &&
+        isValidAuthorRoleForCaller(incoming().authorRole) &&
+        (incoming().pinned == false || isAdmin()) &&
+        incoming().likedBy.size() == 0 &&
+        incoming().keys().hasAll(['roomId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'pinned', 'likedBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['roomId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'replyToId', 'replyToName', 'replyToText', 'pinned', 'likedBy', 'createdAt']) &&
+        isValidChatMessage(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(messageId) &&
+        isValidChatMessage(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().roomId == existing().roomId && (
+          // Admin can pin/unpin or update text
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'likedBy'])) ||
+          // Any active signed-in student can like/unlike
+          (isUserActiveForCommunity() && incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(messageId) &&
+        (existing().authorId == request.auth.uid || isAdmin());
+    }
+
+    // --- Student Q&A Forum Posts ---
+    match /forum_posts/{postId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isValidId(postId) &&
+        isUserActiveForCommunity() &&
+        incoming().authorId == request.auth.uid &&
+        isValidAuthorRoleForCaller(incoming().authorRole) &&
+        (incoming().pinned == false || isAdmin()) &&
+        incoming().solved == false &&
+        incoming().replyCount == 0 &&
+        incoming().upvotedBy.size() == 0 &&
+        incoming().keys().hasAll(['authorId', 'authorName', 'authorTrack', 'authorRole', 'subject', 'title', 'body', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorTrack', 'authorRole', 'subject', 'title', 'body', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'createdAt', 'updatedAt']) &&
+        isValidForumPost(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(postId) &&
+        isValidForumPost(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt && (
+          // Author can edit title/body/solved
+          (existing().authorId == request.auth.uid && isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'solved', 'updatedAt'])) ||
+          // Active students can upvote or bump replyCount when adding a reply
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['upvotedBy', 'replyCount', 'updatedAt'])) ||
+          // Admins can pin, mark solved, moderate content
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(postId) &&
+        (existing().authorId == request.auth.uid || isAdmin());
+
+      // Replies subcollection
+      match /replies/{replyId} {
+        allow get, list: if isSignedIn();
+
+        allow create: if isSignedIn() &&
+          isValidId(postId) &&
+          isValidId(replyId) &&
+          isUserActiveForCommunity() &&
+          incoming().postId == postId &&
+          incoming().authorId == request.auth.uid &&
+          isValidAuthorRoleForCaller(incoming().authorRole) &&
+          incoming().keys().hasAll(['postId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'createdAt']) &&
+          incoming().keys().hasOnly(['postId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'createdAt']) &&
+          isValidForumReply(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() && isValidId(replyId) &&
+          (existing().authorId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // --- UGC Moderation Reports (visible to Owner/Admins only) ---
+    match /forum_reports/{reportId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(reportId) &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().status == 'OPEN' &&
+        incoming().keys().hasAll(['reporterId', 'reporterName', 'targetType', 'targetId', 'targetAuthorId', 'targetAuthorName', 'targetSnippet', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['reporterId', 'reporterName', 'targetType', 'targetId', 'parentPostId', 'targetAuthorId', 'targetAuthorName', 'targetSnippet', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+        isValidForumReport(incoming());
+
+      allow update: if isAdmin() &&
+        isValidId(reportId) &&
+        isValidForumReport(incoming()) &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(reportId);
     }
   }
 }

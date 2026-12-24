@@ -20,8 +20,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LibraryBooks
@@ -32,7 +30,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,7 +48,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.ui.platform.LocalContext
+import com.example.BuildConfig
+import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
+import com.example.data.ForumReport
 import com.example.data.LiveAppConfig
 import com.example.data.PublicResource
 import com.example.data.UiState
@@ -67,19 +71,49 @@ fun ControlPanelScreen(
     profileState: UiState<UserProfile?>,
     liveConfigState: UiState<LiveAppConfig>,
     resourcesState: UiState<List<PublicResource>>,
+    allUsersState: UiState<List<UserProfile>>,
+    reportsState: UiState<List<ForumReport>>,
     isAdmin: Boolean,
+    isPrimaryOwner: Boolean,
     isDarkMode: Boolean,
     onToggleDarkMode: (Boolean) -> Unit,
     onSaveProfile: (name: String, track: String, goalMinutes: Long, examEpochDays: Long, school: String?, darkMode: Boolean) -> Unit,
-    onPublishLiveConfig: (title: String, msg: String, quote: String, changelog: String, aiEnabled: Boolean, pomoEnabled: Boolean, maintenance: Boolean, nextVersion: Long) -> Unit,
+    onPublishLiveConfig: (
+        title: String,
+        msg: String,
+        quote: String,
+        changelog: String,
+        aiEnabled: Boolean,
+        pomoEnabled: Boolean,
+        forumEnabled: Boolean,
+        chatLocked: Boolean,
+        forumWelcome: String,
+        maintenance: Boolean,
+        forceUpdateEnabled: Boolean,
+        minRequiredVersionCode: Long,
+        latestVersionName: String,
+        updateUrl: String,
+        updateMessage: String,
+        nextVersion: Long,
+    ) -> Unit,
+    onCheckForUpdate: () -> Unit = {},
     onPublishResource: (subject: String, title: String, summary: String, url: String?, published: Boolean) -> Unit,
     onDeleteResource: (String) -> Unit,
+    onUpdateUserStatus: (userId: String, status: AccountStatus) -> Unit,
+    onUpdateUserNote: (userId: String, note: String) -> Unit,
+    onSetUserModerator: (userId: String, email: String?, name: String, makeModerator: Boolean) -> Unit,
+    onDeleteUserRecord: (userId: String) -> Unit,
+    onUpdateReportStatus: (reportId: String, status: String) -> Unit,
+    onDeleteReport: (reportId: String) -> Unit,
+    onDeleteReportedContent: (ForumReport) -> Unit,
     onShareReport: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
+    val context = LocalContext.current
     val profile = (profileState as? UiState.Success)?.data
     val liveConfig = (liveConfigState as? UiState.Success)?.data ?: LiveAppConfig()
     val resources = (resourcesState as? UiState.Success)?.data.orEmpty()
+    val hasNewerVersion = liveConfig.minRequiredVersionCode > BuildConfig.VERSION_CODE.toLong()
 
     var displayName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "طالب بكالوريا") }
     var track by remember(profile?.studentTrack) { mutableStateOf(profile?.studentTrack ?: BaccalaureateDefaults.tracks.first()) }
@@ -95,26 +129,11 @@ fun ControlPanelScreen(
     }
     var daysUntilExamText by remember(initialDaysLeft) { mutableStateOf(initialDaysLeft.toString()) }
 
-    // Admin live OTA config editor state
-    var bannerTitle by remember(liveConfig.bannerTitle) { mutableStateOf(liveConfig.bannerTitle) }
-    var bannerMessage by remember(liveConfig.bannerMessage) { mutableStateOf(liveConfig.bannerMessage) }
-    var dailyQuote by remember(liveConfig.dailyQuote) { mutableStateOf(liveConfig.dailyQuote) }
-    var changelogNote by remember(liveConfig.changelogNote) { mutableStateOf(liveConfig.changelogNote) }
-    var aiTutorEnabled by remember(liveConfig.aiTutorEnabled) { mutableStateOf(liveConfig.aiTutorEnabled) }
-    var pomodoroEnabled by remember(liveConfig.pomodoroEnabled) { mutableStateOf(liveConfig.pomodoroEnabled) }
-    var maintenanceMode by remember(liveConfig.maintenanceMode) { mutableStateOf(liveConfig.maintenanceMode) }
-
-    // Admin new resource state
-    var resSubject by remember { mutableStateOf(BaccalaureateDefaults.subjects.first()) }
-    var resTitle by remember { mutableStateOf("") }
-    var resSummary by remember { mutableStateOf("") }
-    var resUrl by remember { mutableStateOf("") }
-
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp)
+                .widthIn(max = 740.dp)
                 .align(Alignment.TopCenter),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -125,9 +144,9 @@ fun ControlPanelScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "لوحة التحكم والإعدادات",
+                            text = if (isPrimaryOwner) "مركز تحكم المالك" else "لوحة التحكم والإعدادات",
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -138,6 +157,27 @@ fun ControlPanelScreen(
                         )
                     }
                     LiveCloudBadge(configVersion = liveConfig.configVersion)
+                }
+            }
+
+            // Show Primary Owner / Admin full panel right at the top when authorized
+            if (isAdmin) {
+                item {
+                    OwnerPanelSection(
+                        isPrimaryOwner = isPrimaryOwner,
+                        liveConfig = liveConfig,
+                        allUsersState = allUsersState,
+                        reportsState = reportsState,
+                        onPublishLiveConfig = onPublishLiveConfig,
+                        onPublishResource = onPublishResource,
+                        onUpdateUserStatus = onUpdateUserStatus,
+                        onUpdateUserNote = onUpdateUserNote,
+                        onSetUserModerator = onSetUserModerator,
+                        onDeleteUserRecord = onDeleteUserRecord,
+                        onUpdateReportStatus = onUpdateReportStatus,
+                        onDeleteReport = onDeleteReport,
+                        onDeleteReportedContent = onDeleteReportedContent,
+                    )
                 }
             }
 
@@ -154,22 +194,59 @@ fun ControlPanelScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text(
-                                text = "نسخة التطبيق ${BaccalaureateDefaults.APP_CLIENT_VERSION} • التحديث السحابي v${liveConfig.configVersion}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                            )
+                        Text(
+                            text = "نسخة التطبيق ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • السحابة v${liveConfig.configVersion}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
                         }
                         Text(
                             text = liveConfig.changelogNote,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-                        Text(
-                            text = "تحديثات المحتوى والإعلانات والميزات تصل تلقائياً على نفس النسخة. وعند ترقية التطبيق مستقبلاً يتم التثبيت فوق نفس النسخة دون حذف بياناتك.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (hasNewerVersion && isPrimaryOwner && liveConfig.forceUpdateEnabled) {
+                            Text(
+                                text = "تنبيه المالك: وضع التحديث الإجباري مفعّل الآن للطلاب (أنت تتخطاه كمالك أساسي).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCheckForUpdate,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("check_update_button"),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("التحقق من التحديث")
+                            }
+                            if (hasNewerVersion && liveConfig.updateUrl.trim().startsWith("http")) {
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(liveConfig.updateUrl.trim())).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.height(48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Text("تحديث")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -272,171 +349,6 @@ fun ControlPanelScreen(
                 }
             }
 
-            // Admin Live Remote Control Panel (Push updates to all students with ZERO APK reinstall!)
-            if (isAdmin) {
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary),
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                                Column {
-                                    Text(
-                                        text = "لوحة تحكم المشرف (التحديث الفوري)",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.secondary,
-                                    )
-                                    Text(
-                                        text = "أي تغيير هنا ينعكس فوراً لدى جميع الطلاب على نفس النسخة",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = bannerTitle,
-                                onValueChange = { bannerTitle = it },
-                                label = { Text("عنوان الإعلان المباشر") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            OutlinedTextField(
-                                value = bannerMessage,
-                                onValueChange = { bannerMessage = it },
-                                label = { Text("نص الإعلان لجميع الطلاب") },
-                                minLines = 2,
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            OutlinedTextField(
-                                value = dailyQuote,
-                                onValueChange = { dailyQuote = it },
-                                label = { Text("رسالة التحفيز اليومية") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            OutlinedTextField(
-                                value = changelogNote,
-                                onValueChange = { changelogNote = it },
-                                label = { Text("ملاحظات التحديث السحابي") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("تفعيل المعلم الذكي AI", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = aiTutorEnabled, onCheckedChange = { aiTutorEnabled = it })
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("تفعيل مؤقت التركيز بومودورو", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = pomodoroEnabled, onCheckedChange = { pomodoroEnabled = it })
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text("إظهار تنبيه الصيانة", style = MaterialTheme.typography.bodyMedium)
-                                Switch(checked = maintenanceMode, onCheckedChange = { maintenanceMode = it })
-                            }
-
-                            Button(
-                                onClick = {
-                                    onPublishLiveConfig(
-                                        bannerTitle,
-                                        bannerMessage,
-                                        dailyQuote,
-                                        changelogNote,
-                                        aiTutorEnabled,
-                                        pomodoroEnabled,
-                                        maintenanceMode,
-                                        liveConfig.configVersion + 1L,
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("publish_live_config_button"),
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("نشر التحديث المباشر (v${liveConfig.configVersion + 1})")
-                            }
-
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-
-                            Text("نشر نصيحة / مصدر جديد للطلاب", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(BaccalaureateDefaults.subjects) { subj ->
-                                    FilterChip(selected = resSubject == subj, onClick = { resSubject = subj }, label = { Text(subj) })
-                                }
-                            }
-                            OutlinedTextField(
-                                value = resTitle,
-                                onValueChange = { resTitle = it },
-                                label = { Text("عنوان المصدر أو الملخص") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            OutlinedTextField(
-                                value = resSummary,
-                                onValueChange = { resSummary = it },
-                                label = { Text("نص النصيحة أو الوصف") },
-                                minLines = 2,
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            OutlinedTextField(
-                                value = resUrl,
-                                onValueChange = { resUrl = it },
-                                label = { Text("رابط خارجي (اختياري)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    if (resTitle.isNotBlank() && resSummary.isNotBlank()) {
-                                        onPublishResource(resSubject, resTitle, resSummary, resUrl.ifBlank { null }, true)
-                                        resTitle = ""
-                                        resSummary = ""
-                                        resUrl = ""
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("publish_resource_button"),
-                                shape = RoundedCornerShape(14.dp),
-                            ) {
-                                Text("نشر المصدر للطلاب")
-                            }
-                        }
-                    }
-                }
-            }
-
             // Live Curated Resources Feed (visible to all signed-in students)
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -501,7 +413,7 @@ fun ControlPanelScreen(
                 }
             }
 
-            // Share Report, Sponsor Card & Sign Out / Switch to Cloud
+            // Share Report, Sponsor Card & Sign Out
             item {
                 OutlinedButton(
                     onClick = onShareReport,

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -92,9 +94,11 @@ fun HomeDashboardScreen(
     liveConfigState: UiState<LiveAppConfig>,
     hasUsedAi: Boolean = false,
     dailyAdviceState: UiState<String>? = null,
+    isPrimaryOwner: Boolean = false,
     onRefreshDailyAdvice: () -> Unit = {},
     onGoToBacklog: () -> Unit,
     onGoToSchedule: () -> Unit,
+    onGoToForum: () -> Unit = {},
     onGoToAiTutor: () -> Unit,
     onGoToFocus: () -> Unit,
     onGoToControlPanel: () -> Unit,
@@ -206,9 +210,9 @@ fun HomeDashboardScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = profile?.studentTrack ?: "علمي علوم",
+                                        text = if (isPrimaryOwner) "المالك الأساسي • لوحة التحكم كاملة" else (profile?.studentTrack ?: "علمي علوم"),
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.84f),
+                                        color = Color.White.copy(alpha = 0.88f),
                                     )
                                 }
                                 LiveCloudBadge(
@@ -349,7 +353,7 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // Maintenance Banner (only if enabled by Admin)
+            // Maintenance / Account Restriction Banner
             item {
                 AnimatedVisibility(visible = liveConfig.maintenanceMode) {
                     Surface(
@@ -369,6 +373,74 @@ fun HomeDashboardScreen(
                                 text = "وضع الصيانة مفعّل حالياً من لوحة التحكم.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Sleek Primary Owner Shortcut & Student Forum Entry Card
+            if (isPrimaryOwner) {
+                item {
+                    Surface(
+                        onClick = onGoToControlPanel,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("home_owner_panel_card"),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(28.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("مركز تحكم المالك الأساسي", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text("إدارة المستخدمين والبلاغات والمنتدى والتحديثات الفورية", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    onClick = onGoToForum,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_forum_banner"),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Groups, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "منتدى الطلاب والمحادثة الجماعية",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            Text(
+                                text = "غرف حسب الشعبة • اسأل زملاءك وشارك الملخصات الآن",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
                             )
                         }
                     }

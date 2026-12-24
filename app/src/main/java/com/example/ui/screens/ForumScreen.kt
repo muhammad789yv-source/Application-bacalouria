@@ -1,0 +1,440 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.QuestionAnswer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.AccountStatus
+import com.example.data.ForumPost
+import com.example.data.ForumReply
+import com.example.data.GroupChatMessage
+import com.example.data.LiveAppConfig
+import com.example.data.PublicResource
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.ui.components.SubjectChipBadge
+import com.example.ui.theme.HeroAccentGlow
+import com.example.ui.theme.HeroGradientEnd
+import com.example.ui.theme.HeroGradientMid
+import com.example.ui.theme.HeroGradientStart
+
+private data class PendingReport(
+    val targetType: String,
+    val targetId: String,
+    val parentPostId: String?,
+    val targetAuthorId: String,
+    val targetAuthorName: String,
+    val targetSnippet: String,
+)
+
+@Composable
+fun ForumScreen(
+    profile: UserProfile?,
+    liveConfig: LiveAppConfig,
+    activeRoomId: String,
+    messagesState: UiState<List<GroupChatMessage>>,
+    postsState: UiState<List<ForumPost>>,
+    repliesState: UiState<List<ForumReply>>,
+    resourcesState: UiState<List<PublicResource>>,
+    selectedPostId: String?,
+    currentUserId: String,
+    isAdmin: Boolean,
+    onSelectRoom: (String) -> Unit,
+    onSelectPost: (String?) -> Unit,
+    onSendMessage: (roomId: String, text: String, replyTo: GroupChatMessage?) -> Unit,
+    onToggleChatLike: (GroupChatMessage) -> Unit,
+    onToggleChatPin: (GroupChatMessage) -> Unit,
+    onDeleteChatMessage: (String) -> Unit,
+    onCreatePost: (subject: String, title: String, body: String) -> Unit,
+    onTogglePostUpvote: (ForumPost) -> Unit,
+    onTogglePostSolved: (ForumPost) -> Unit,
+    onTogglePostPinned: (ForumPost) -> Unit,
+    onDeletePost: (String) -> Unit,
+    onAddReply: (postId: String, text: String) -> Unit,
+    onDeleteReply: (postId: String, replyId: String) -> Unit,
+    onSubmitReport: (targetType: String, targetId: String, parentPostId: String?, authorId: String, authorName: String, snippet: String, reason: String) -> Unit,
+    onModerateAuthor: (authorId: String, status: AccountStatus) -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var pendingReport by remember { mutableStateOf<PendingReport?>(null) }
+
+    val currentStatus = profile?.accountStatusEnum ?: AccountStatus.ACTIVE
+    val resources = (resourcesState as? UiState.Success)?.data.orEmpty()
+    val pinnedPosts = (postsState as? UiState.Success)?.data.orEmpty().filter { it.pinned }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 760.dp)
+                .align(Alignment.TopCenter),
+        ) {
+            // Gradient Header matching Royal Indigo redesign
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(HeroGradientStart, HeroGradientMid, HeroGradientEnd),
+                        ),
+                    )
+                    .drawBehind {
+                        drawCircle(
+                            color = HeroAccentGlow.copy(alpha = 0.2f),
+                            radius = size.width * 0.35f,
+                            center = Offset(size.width * 0.1f, size.height * 0.2f),
+                        )
+                    }
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.Groups, contentDescription = null, tint = Color.White)
+                        Text(
+                            text = "منتدى الطلاب والمحادثة الجماعية",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        text = liveConfig.forumWelcomeMessage.ifBlank { "تعاون مع زملائك في البكالوريا وحلّوا الأسئلة معاً" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.86f),
+                    )
+                }
+            }
+
+            if (!liveConfig.forumEnabled && !isAdmin) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(52.dp),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "المنتدى متوقف مؤقتاً",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "تم إيقاف المنتدى والمحادثة الجماعية مؤقتاً من لوحة تحكم المالك.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                return@Column
+            }
+
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = MaterialTheme.colorScheme.surface,
+            ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("المحادثة") },
+                    icon = { Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("الأسئلة") },
+                    icon = { Icon(Icons.Filled.QuestionAnswer, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("المثبّتات") },
+                    icon = { Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (selectedTab) {
+                    0 -> ForumGroupChatTab(
+                        activeRoomId = activeRoomId,
+                        messagesState = messagesState,
+                        currentUserId = currentUserId,
+                        currentStatus = currentStatus,
+                        isAdmin = isAdmin,
+                        chatLocked = liveConfig.chatLocked,
+                        onSelectRoom = onSelectRoom,
+                        onSendMessage = { text, replyTo -> onSendMessage(activeRoomId, text, replyTo) },
+                        onToggleLike = onToggleChatLike,
+                        onTogglePin = onToggleChatPin,
+                        onDeleteMessage = onDeleteChatMessage,
+                        onReportMessage = { msg ->
+                            pendingReport = PendingReport(
+                                targetType = "MESSAGE",
+                                targetId = msg.id,
+                                parentPostId = null,
+                                targetAuthorId = msg.authorId,
+                                targetAuthorName = msg.authorName,
+                                targetSnippet = msg.text.take(200),
+                            )
+                        },
+                        onModerateAuthor = onModerateAuthor,
+                        onNotify = onNotify,
+                    )
+
+                    1 -> ForumPostsTab(
+                        postsState = postsState,
+                        repliesState = repliesState,
+                        currentUserId = currentUserId,
+                        currentStatus = currentStatus,
+                        isAdmin = isAdmin,
+                        selectedPostId = selectedPostId,
+                        onSelectPost = onSelectPost,
+                        onCreatePost = onCreatePost,
+                        onToggleUpvote = onTogglePostUpvote,
+                        onToggleSolved = onTogglePostSolved,
+                        onTogglePin = onTogglePostPinned,
+                        onDeletePost = onDeletePost,
+                        onAddReply = onAddReply,
+                        onDeleteReply = onDeleteReply,
+                        onReportPost = { post ->
+                            pendingReport = PendingReport(
+                                targetType = "POST",
+                                targetId = post.id,
+                                parentPostId = null,
+                                targetAuthorId = post.authorId,
+                                targetAuthorName = post.authorName,
+                                targetSnippet = post.title.take(200),
+                            )
+                        },
+                        onReportReply = { reply ->
+                            pendingReport = PendingReport(
+                                targetType = "REPLY",
+                                targetId = reply.id,
+                                parentPostId = reply.postId,
+                                targetAuthorId = reply.authorId,
+                                targetAuthorName = reply.authorName,
+                                targetSnippet = reply.text.take(200),
+                            )
+                        },
+                    )
+
+                    else -> ForumHighlightsTab(
+                        liveConfig = liveConfig,
+                        pinnedPosts = pinnedPosts,
+                        resources = resources,
+                        onOpenPost = { postId ->
+                            onSelectPost(postId)
+                            selectedTab = 1
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    pendingReport?.let { target ->
+        ReportReasonDialog(
+            target = target,
+            onDismiss = { pendingReport = null },
+            onSubmit = { reason ->
+                onSubmitReport(
+                    target.targetType,
+                    target.targetId,
+                    target.parentPostId,
+                    target.targetAuthorId,
+                    target.targetAuthorName,
+                    target.targetSnippet,
+                    reason,
+                )
+                pendingReport = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun ForumHighlightsTab(
+    liveConfig: LiveAppConfig,
+    pinnedPosts: List<ForumPost>,
+    resources: List<PublicResource>,
+    onOpenPost: (String) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.Campaign, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = liveConfig.bannerTitle.ifBlank { "بث المالك المباشر" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = liveConfig.bannerMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (pinnedPosts.isNotEmpty()) {
+            item {
+                Text("منشورات مثبّتة من الإدارة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+            items(pinnedPosts, key = { it.id }) { post ->
+                Card(
+                    onClick = { onOpenPost(post.id) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SubjectChipBadge(subject = post.subject)
+                        Text(post.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(post.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("نصائح وملخصات المالك السحابية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        }
+        if (resources.isEmpty()) {
+            item {
+                Text(
+                    text = "لا توجد ملخصات منشورة حالياً. ستظهر هنا فور نشرها من لوحة التحكم.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            items(resources, key = { it.id }) { res ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SubjectChipBadge(subject = res.subject)
+                        Text(res.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        Text(res.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReportReasonDialog(
+    target: PendingReport,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit,
+) {
+    var reason by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("الإبلاغ عن محتوى مخالف", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "الكاتب: ${target.targetAuthorName}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = { if (it.length <= 300) reason = it },
+                    label = { Text("سبب الإبلاغ") },
+                    placeholder = { Text("مثال: محتوى غير لائق أو سبام") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSubmit(reason) },
+                enabled = reason.trim().length >= 3,
+            ) {
+                Text("إرسال البلاغ")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        },
+    )
+}
