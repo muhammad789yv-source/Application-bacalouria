@@ -27,7 +27,43 @@ jobs:
           set -uo pipefail
           changed=0
 
-          # The app module build file is sometimes uploaded to the repo root.
+          # Root file name at the repo root | where it really lives in the project.
+          # Add one line per new file; missing or identical root copies are skipped.
+          FILES="
+          AppUpdater.kt|app/src/main/java/com/example/update/AppUpdater.kt
+          LibraryRepository.kt|app/src/main/java/com/example/data/LibraryRepository.kt
+          LibraryScreen.kt|app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+          AdminWebScreen.kt|app/src/main/java/com/example/ui/screens/AdminWebScreen.kt
+          MarkdownText.kt|app/src/main/java/com/example/ui/components/MarkdownText.kt
+          AiRepository.kt|app/src/main/java/com/example/data/AiRepository.kt
+          AiViewModel.kt|app/src/main/java/com/example/ui/viewmodel/AiViewModel.kt
+          AiTutorScreen.kt|app/src/main/java/com/example/ui/screens/AiTutorScreen.kt
+          ChatHistoryRepository.kt|app/src/main/java/com/example/data/ChatHistoryRepository.kt
+          AppRoot.kt|app/src/main/java/com/example/ui/AppRoot.kt
+          MainActivity.kt|app/src/main/java/com/example/MainActivity.kt
+          AndroidManifest.xml|app/src/main/AndroidManifest.xml
+          file_paths.xml|app/src/main/res/xml/file_paths.xml
+          strings.xml|app/src/main/res/values/strings.xml
+          "
+
+          while IFS='|' read -r source destination; do
+            source="$(printf '%s' "$source" | tr -d '[:space:]')"
+            destination="$(printf '%s' "$destination" | tr -d '[:space:]')"
+            [ -z "$source" ] && continue
+            [ -z "$destination" ] && continue
+            [ -f "$source" ] || continue
+            if [ -f "$destination" ] && cmp -s "$source" "$destination"; then
+              continue
+            fi
+            mkdir -p "$(dirname "$destination")"
+            cp "$source" "$destination"
+            git rm -q --cached "$source" > /dev/null 2>&1 || true
+            rm -f "$source"
+            echo "Moved $source to $destination"
+            changed=1
+          done <<< "$FILES"
+
+          # The app module build file also has to put the project-level file back at the root.
           if [ -f build.gradle.kts ] && grep -q "appVersionCode" build.gradle.kts; then
             cp build.gradle.kts app/build.gradle.kts
             printf '%s\n' \
@@ -39,25 +75,7 @@ jobs:
               '  alias(libs.plugins.secrets) apply false' \
               '  alias(libs.plugins.google.services) apply false' \
               '}' > build.gradle.kts
-            echo "Moved build.gradle.kts into app/"
-            changed=1
-          fi
-
-          # AndroidManifest.xml
-          if [ -f AndroidManifest.xml ] && ! cmp -s AndroidManifest.xml app/src/main/AndroidManifest.xml; then
-            cp AndroidManifest.xml app/src/main/AndroidManifest.xml
-            git rm -q --cached AndroidManifest.xml > /dev/null 2>&1 || true
-            rm -f AndroidManifest.xml
-            echo "Moved AndroidManifest.xml into app/src/main/"
-            changed=1
-          fi
-
-          # MainActivity.kt
-          if [ -f MainActivity.kt ] && ! cmp -s MainActivity.kt app/src/main/java/com/example/MainActivity.kt; then
-            cp MainActivity.kt app/src/main/java/com/example/MainActivity.kt
-            git rm -q --cached MainActivity.kt > /dev/null 2>&1 || true
-            rm -f MainActivity.kt
-            echo "Moved MainActivity.kt into app/src/main/java/com/example/"
+            echo "Moved build.gradle.kts into app/ and restored the project file"
             changed=1
           fi
 
@@ -70,7 +88,7 @@ jobs:
           set -uo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u
+          git add -A
           if git diff --cached --quiet; then
             echo "Nothing to commit."
             exit 0
