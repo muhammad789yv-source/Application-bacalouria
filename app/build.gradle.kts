@@ -8,6 +8,10 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+// The CI build number becomes the version code, so every published release is newer
+// than the one before it and the in-app updater can compare numbers.
+val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -16,8 +20,8 @@ android {
     applicationId = "com.aistudio.baccalaureate.hrbwqm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = appVersionCode
+    versionName = "1.0.$appVersionCode"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
