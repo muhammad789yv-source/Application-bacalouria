@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -70,7 +69,6 @@ fun ControlPanelScreen(
     resourcesState: UiState<List<PublicResource>>,
     isAdmin: Boolean,
     isDarkMode: Boolean,
-    isDemoMode: Boolean = false,
     onToggleDarkMode: (Boolean) -> Unit,
     onSaveProfile: (name: String, track: String, goalMinutes: Long, examEpochDays: Long, school: String?, darkMode: Boolean) -> Unit,
     onPublishLiveConfig: (title: String, msg: String, quote: String, changelog: String, aiEnabled: Boolean, pomoEnabled: Boolean, maintenance: Boolean, nextVersion: Long) -> Unit,
@@ -288,21 +286,13 @@ fun ControlPanelScreen(
                                 Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                                 Column {
                                     Text(
-                                        text = if (isDemoMode) {
-                                            "معاينة محلية للوحة تحكم المشرف"
-                                        } else {
-                                            "لوحة تحكم المشرف (التحديث الفوري)"
-                                        },
+                                        text = "لوحة تحكم المشرف (التحديث الفوري)",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.secondary,
                                     )
                                     Text(
-                                        text = if (isDemoMode) {
-                                            "التغييرات هنا تظهر فوراً في الحساب التجريبي فقط"
-                                        } else {
-                                            "أي تغيير هنا ينعكس فوراً لدى جميع الطلاب على نفس النسخة"
-                                        },
+                                        text = "أي تغيير هنا ينعكس فوراً لدى جميع الطلاب على نفس النسخة",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -537,18 +527,12 @@ fun ControlPanelScreen(
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Icon(
-                        imageVector = if (isDemoMode) Icons.Filled.CloudDone else Icons.AutoMirrored.Filled.Logout,
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isDemoMode) {
-                            "تسجيل الدخول بحساب Google للمزامنة السحابية"
-                        } else {
-                            "تسجيل الخروج من الحساب"
-                        },
-                    )
+                    Text("تسجيل الخروج من الحساب")
                 }
                 Spacer(modifier = Modifier.height(20.dp))
             }

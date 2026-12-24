@@ -98,7 +98,6 @@ fun AppRoot(
     currentUserId: String,
     defaultDisplayName: String,
     isDarkMode: Boolean,
-    isDemoMode: Boolean = false,
     onDarkModeChanged: (Boolean) -> Unit,
     onSignedOut: () -> Unit,
 ) {
@@ -107,19 +106,15 @@ fun AppRoot(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val mainViewModel: MainViewModel = viewModel(
-        key = "$currentUserId-$isDemoMode",
+        key = currentUserId,
         factory = viewModelFactory {
             initializer {
-                val repo = if (isDemoMode) {
-                    null
-                } else {
-                    val app = checkNotNull(this[APPLICATION_KEY]) {
-                        "APPLICATION_KEY missing from CreationExtras"
-                    }
-                    val databaseId = app.getString(R.string.firestore_database_id)
-                    AppRepository(FirebaseFirestore.getInstance(databaseId))
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
                 }
-                MainViewModel(repo, currentUserId, defaultDisplayName, isDemoMode = isDemoMode)
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = AppRepository(FirebaseFirestore.getInstance(databaseId))
+                MainViewModel(repo, currentUserId, defaultDisplayName)
             }
         },
     )
@@ -199,7 +194,6 @@ fun AppRoot(
                 lessonsState = lessonsState,
                 schedulesState = schedulesState,
                 liveConfigState = liveConfigState,
-                isDemoMode = isDemoMode,
                 hasUsedAi = hasUsedAi,
                 dailyAdviceState = dailyAdviceState,
                 onRefreshDailyAdvice = {
@@ -218,7 +212,6 @@ fun AppRoot(
                         track = profile?.studentTrack ?: "علمي علوم",
                     )
                 },
-                onEnterSignInFromDemo = { onSignedOut() },
                 onGoToBacklog = { currentTab = AppTab.BACKLOG },
                 onGoToSchedule = { currentTab = AppTab.SCHEDULE },
                 onGoToAiTutor = { currentTab = AppTab.AI },
@@ -311,7 +304,6 @@ fun AppRoot(
                 resourcesState = resourcesState,
                 isAdmin = isAdmin,
                 isDarkMode = isDarkMode,
-                isDemoMode = isDemoMode,
                 onToggleDarkMode = { dark ->
                     onDarkModeChanged(dark)
                     mainViewModel.toggleDarkMode(dark)
@@ -337,12 +329,8 @@ fun AppRoot(
                     )
                 },
                 onSignOut = {
-                    if (isDemoMode) {
+                    signOutFromGoogle(credentialManager, scope) {
                         onSignedOut()
-                    } else {
-                        signOutFromGoogle(credentialManager, scope) {
-                            onSignedOut()
-                        }
                     }
                 },
             )

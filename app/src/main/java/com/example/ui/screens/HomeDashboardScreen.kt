@@ -90,11 +90,9 @@ fun HomeDashboardScreen(
     lessonsState: UiState<List<BacklogLesson>>,
     schedulesState: UiState<List<ScheduleItem>>,
     liveConfigState: UiState<LiveAppConfig>,
-    isDemoMode: Boolean = false,
     hasUsedAi: Boolean = false,
     dailyAdviceState: UiState<String>? = null,
     onRefreshDailyAdvice: () -> Unit = {},
-    onEnterSignInFromDemo: () -> Unit = {},
     onGoToBacklog: () -> Unit,
     onGoToSchedule: () -> Unit,
     onGoToAiTutor: () -> Unit,
@@ -207,33 +205,11 @@ fun HomeDashboardScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            text = profile?.studentTrack ?: "علمي علوم",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.84f),
-                                        )
-                                        if (isDemoMode) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = Color(0xFFFBBF24).copy(alpha = 0.22f),
-                                                modifier = Modifier
-                                                    .clickable(onClick = onEnterSignInFromDemo)
-                                                    .testTag("trial_banner_sign_in_button"),
-                                            ) {
-                                                Text(
-                                                    text = "وضع تجريبي • احفظ بسحابة",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color(0xFFFDE68A),
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
+                                    Text(
+                                        text = profile?.studentTrack ?: "علمي علوم",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.84f),
+                                    )
                                 }
                                 LiveCloudBadge(
                                     configVersion = liveConfig.configVersion,
