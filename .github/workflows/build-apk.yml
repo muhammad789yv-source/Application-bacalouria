@@ -52,19 +52,83 @@ jobs:
             "$SDKMANAGER" "platform-tools" > /dev/null 2>&1 || true
             "$SDKMANAGER" "platforms;android-37.0" || "$SDKMANAGER" "platforms;android-37" || true
           else
-            echo "sdkmanager not found; relying on pre-installed SDK licenses/components."
+            echo "sdkmanager not found; relying on pre-installed SDK components."
             mkdir -p "$SDK_ROOT/licenses"
           fi
 
       - name: Restore project signing keystore (same app signature)
         shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            tr -d '\n\r ' < debug.keystore.base64 | base64 -d > debug.keystore
-            ls -lh debug.keystore
+          set -euo pipefail
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
+          KEYSTORE_B64_FILE="$GITHUB_WORKSPACE/debug.keystore.base64"
+
+          decode_b64_to_keystore() {
+            local src_type="$1"
+            if [ "$src_type" = "secret" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
+            else
+              tr -d '\n\r ' < "$KEYSTORE_B64_FILE" | base64 -d > "$KEYSTORE_PATH"
+            fi
+          }
+
+          KEYSTORE_SOURCE=""
+
+          # 1) Prefer GitHub Secret DEBUG_KEYSTORE_BASE64 (safest for consistent signing)
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "Restoring debug.keystore from GitHub Secret DEBUG_KEYSTORE_BASE64..."
+            decode_b64_to_keystore "secret"
+            KEYSTORE_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
+
+          # 2) Otherwise restore from repository file debug.keystore.base64 if present
+          elif [ -f "$KEYSTORE_B64_FILE" ] && [ -s "$KEYSTORE_B64_FILE" ]; then
+            echo "Restoring debug.keystore from repository file debug.keystore.base64..."
+            decode_b64_to_keystore "file"
+            KEYSTORE_SOURCE="Repository file (debug.keystore.base64)"
+
+          # 3) Otherwise reuse existing debug.keystore file if already present
+          elif [ -f "$KEYSTORE_PATH" ] && [ -s "$KEYSTORE_PATH" ]; then
+            echo "Using existing debug.keystore found at repository root."
+            KEYSTORE_SOURCE="Repository file (debug.keystore)"
+
+          # 4) Safe fallback: generate a standard Android debug keystore matching debugConfig
           else
-            echo "ERROR: debug.keystore.base64 not found."
+            echo "::warning::No debug.keystore.base64 file or DEBUG_KEYSTORE_BASE64 secret found. Generating a temporary debug keystore for this build. To keep the exact same signature across updates (and preserve Google Sign-In SHA-1), add DEBUG_KEYSTORE_BASE64 as a GitHub Repository Secret."
+            rm -f "$KEYSTORE_PATH"
+            keytool -genkeypair \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            KEYSTORE_SOURCE="Generated temporary debug keystore"
+          fi
+
+          # Verify the restored/generated keystore is valid and contains the expected alias
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /tmp/keystore_info.txt 2>&1; then
+            echo "::error::debug.keystore validation failed for source: $KEYSTORE_SOURCE"
+            cat /tmp/keystore_info.txt
+            rm -f /tmp/keystore_info.txt
             exit 1
+          fi
+
+          echo "Keystore ready from: $KEYSTORE_SOURCE"
+          grep -E "SHA1|SHA256|Alias|Entry" /tmp/keystore_info.txt || true
+          rm -f /tmp/keystore_info.txt
+
+      - name: Check Firebase configuration
+        shell: bash
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/app/google-services.json" ]; then
+            echo "Found app/google-services.json"
+          else
+            echo "::warning::app/google-services.json is not in the repository. Build will proceed using googleServices.missing.passthrough, but Firebase/Google Sign-In requires google-services.json."
           fi
 
       - name: Setup Gradle cache
@@ -77,16 +141,24 @@ jobs:
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Prepare fixed-name APK
+        shell: bash
         run: |
-          mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/BaccalaureateTracker.apk
-          ls -lh dist/BaccalaureateTracker.apk
+          set -euo pipefail
+          APK_SOURCE="$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Expected APK not found at $APK_SOURCE"
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$APK_SOURCE" "$GITHUB_WORKSPACE/dist/BaccalaureateTracker.apk"
+          ls -lh "$GITHUB_WORKSPACE/dist/BaccalaureateTracker.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: BaccalaureateTracker-APK
           path: dist/BaccalaureateTracker.apk
+          if-no-files-found: error
           retention-days: 30
 
       - name: Update single latest release on GitHub
@@ -96,7 +168,8 @@ jobs:
           tag_name: latest
           name: "متراكم البكالوريا (أحدث نسخة)"
           body: |
-            أحدث نسخة مبنية تلقائياً من تطبيق **متراكم البكالوريا** (بنفس التوقيع لتتثبت فوق النسخة السابقة دون حذف بياناتك).
+            أحدث نسخة مبنية تلقائياً من تطبيق **متراكم البكالوريا**.
+            ملاحظة: لتثبيت كل تحديث فوق نفس النسخة دون حذف البيانات (ولضمان عمل تسجيل Google)، يُفضّل إضافة المفتاح في GitHub Secret باسم `DEBUG_KEYSTORE_BASE64`.
             برعاية وتطوير: محمد رمضان الحرباوي
           files: dist/BaccalaureateTracker.apk
           make_latest: "true"
