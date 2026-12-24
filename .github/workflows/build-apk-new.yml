@@ -29,13 +29,14 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          PREV="$(cat version_code.txt 2>/dev/null | tr -dc '0-9')"
-          [ -z "$PREV" ] && PREV=0
+          PREV=""
+          if [ -f version_code.txt ]; then PREV="$(tr -dc '0-9' < version_code.txt || true)"; fi
+          if [ -z "$PREV" ]; then PREV=0; fi
           NEXT=$((PREV + 1))
           # 29 is the last build installed on the phone: never go below it.
-          [ "$NEXT" -lt 30 ] && NEXT=30
+          if [ "$NEXT" -lt 30 ]; then NEXT=30; fi
           RUN=${{ github.run_number }}
-          [ "$RUN" -gt "$NEXT" ] && NEXT=$RUN
+          if [ "$RUN" -gt "$NEXT" ]; then NEXT=$RUN; fi
           echo "$NEXT" > version_code.txt
           echo "code=$NEXT" >> "$GITHUB_OUTPUT"
           echo "versionCode will be $NEXT (file had $PREV, run number $RUN)"
