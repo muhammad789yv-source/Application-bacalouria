@@ -1,0 +1,56 @@
+name: Create app signing key (run once)
+
+# Run this once from the Actions tab. It creates the app signing key and commits it
+# to the repository, so every build from then on is signed with the same key and
+# updates install over each other. If the key already exists it does nothing.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  create-key:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check whether a key already exists
+        id: check
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            echo "A signing key already exists in the repository. Nothing to do."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate the key
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          keytool -genkeypair \
+            -keystore debug.keystore \
+            -storetype PKCS12 \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          base64 -w0 debug.keystore > debug.keystore.base64
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA256" || true
+
+      - name: Commit the key
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add debug.keystore.base64
+          git commit -m "Add app signing key so updates install over each other"
+          git push
