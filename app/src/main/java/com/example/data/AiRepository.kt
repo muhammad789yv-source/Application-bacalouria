@@ -26,6 +26,10 @@ import org.json.JSONObject
 private const val TAG = "AiRepository"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+// Chat answers go to the fast model first: a student waiting on a reply cares more
+// about the first words arriving quickly than about the last word being perfect.
+private const val CHAT_MODEL = "gemini-3.5-flash-lite"
+private const val CHAT_FALLBACK_MODEL = "gemini-4-hydrogen"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
@@ -62,11 +66,11 @@ class AiRepository {
         )
 
     private val primaryTutorModel by lazy {
-        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, TUTOR_SYSTEM_PROMPT)
+        buildTextModel(CHAT_MODEL, ThinkingLevel.MINIMAL, TUTOR_SYSTEM_PROMPT)
     }
 
     private val fallbackTutorModel by lazy {
-        buildTextModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, TUTOR_SYSTEM_PROMPT)
+        buildTextModel(CHAT_FALLBACK_MODEL, ThinkingLevel.LOW, TUTOR_SYSTEM_PROMPT)
     }
 
     private val quizSchema by lazy {

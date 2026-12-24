@@ -8,12 +8,14 @@ import com.example.data.AiRepository
 import com.example.data.AiScheduleSuggestion
 import com.example.data.AiStudyMode
 import com.example.data.BacklogLesson
+import com.example.data.ChatHistoryRepository
 import com.example.data.ChatMessage
 import com.example.data.Flashcard
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
 import com.example.data.UiState
 import com.google.firebase.ai.type.Content
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -25,9 +27,16 @@ import java.util.UUID
 
 class AiViewModel(
     private val aiRepository: AiRepository = AiRepository(),
+    private val userId: String = "",
+    private val databaseId: String = "",
 ) : ViewModel() {
 
     private val chatHistory = mutableListOf<Content>()
+
+    private val firestore: FirebaseFirestore? =
+        if (databaseId.isBlank()) null else FirebaseFirestore.getInstance(databaseId)
+    private var currentChatId: String = UUID.randomUUID().toString()
+    private var currentTitle: String = ""
 
     private val _messages = MutableStateFlow(
         listOf(
@@ -95,7 +104,7 @@ class AiViewModel(
             var finalReply = ""
             try {
                 aiRepository.streamChatReply(
-                    history = chatHistory.toList(),
+                    history = chatHistory.takeLast(8),
                     userMessage = cleanText,
                     studyMode = currentMode,
                     imageBitmap = imageBitmap,
@@ -112,6 +121,24 @@ class AiViewModel(
                     }
                     _messages.value = _messages.value.map { msg ->
                         if (msg.id == assistantMsgId) msg.copy(text = finalReply, isStreaming = false) else msg
+                    }
+                    val db = firestore
+                    if (db != null && userId.isNotBlank()) {
+                        if (currentTitle.isBlank()) currentTitle = displayUserText.take(60)
+                        val chatId = currentChatId
+                        val title = currentTitle
+                        viewModelScope.launch {
+                            ChatHistoryRepository.saveTurn(
+                                db = db,
+                                uid = userId,
+                                chatId = chatId,
+                                title = title,
+                                userMessageId = userMsg.id,
+                                userText = displayUserText,
+                                replyMessageId = assistantMsgId,
+                                replyText = finalReply,
+                            )
+                        }
                     }
                 } else {
                     _messages.value = _messages.value.filterNot { it.id == assistantMsgId }
@@ -133,8 +160,27 @@ class AiViewModel(
         }
     }
 
+    fun openConversation(chatId: String) {
+        val db = firestore ?: return
+        if (userId.isBlank()) return
+        viewModelScope.launch {
+            val loaded = ChatHistoryRepository.loadMessages(db, chatId)
+            if (loaded.isEmpty()) return@launch
+            currentChatId = chatId
+            currentTitle = loaded.firstOrNull { it.isUser }?.text?.take(60) ?: "محادثة"
+            chatHistory.clear()
+            loaded.takeLast(8).forEach { message ->
+                chatHistory.add(content(if (message.isUser) "user" else "model") { text(message.text) })
+            }
+            _chatError.value = null
+            _messages.value = loaded
+        }
+    }
+
     fun clearChat() {
         chatHistory.clear()
+        currentChatId = UUID.randomUUID().toString()
+        currentTitle = ""
         _chatError.value = null
         _messages.value = listOf(
             ChatMessage(
