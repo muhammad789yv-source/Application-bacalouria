@@ -21,6 +21,39 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # The build number used to come from the run counter. When the workflow file was
+      # replaced, the counter started again and the new APK could not install over the
+      # old one. The version code now comes from a file in the repo and only ever grows.
+      - name: Work out the next version code
+        id: vc
+        shell: bash
+        run: |
+          set -uo pipefail
+          PREV="$(cat version_code.txt 2>/dev/null | tr -dc '0-9')"
+          [ -z "$PREV" ] && PREV=0
+          NEXT=$((PREV + 1))
+          # 29 is the last build installed on the phone: never go below it.
+          [ "$NEXT" -lt 30 ] && NEXT=30
+          RUN=${{ github.run_number }}
+          [ "$RUN" -gt "$NEXT" ] && NEXT=$RUN
+          echo "$NEXT" > version_code.txt
+          echo "code=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "versionCode will be $NEXT (file had $PREV, run number $RUN)"
+
+      - name: Commit the new version code
+        shell: bash
+        run: |
+          set -uo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version_code.txt
+          if git diff --cached --quiet -- version_code.txt; then
+            echo "Version code unchanged."
+            exit 0
+          fi
+          git commit -m "ci: version code [skip ci]"
+          git push || echo "::warning::Could not push version_code.txt. This run still uses it."
+
       - name: Move uploaded files into their real folders
         shell: bash
         run: |
@@ -202,7 +235,7 @@ jobs:
           gradle-version: "9.3.1"
 
       - name: Build signed APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace -PappVersionCode=${{ github.run_number }}
+        run: gradle :app:assembleDebug --no-daemon --stacktrace -PappVersionCode=${{ steps.vc.outputs.code }}
 
       - name: Prepare fixed-name APK
         shell: bash
@@ -232,7 +265,7 @@ jobs:
           tag_name: latest
           name: "متراكم البكالوريا (أحدث نسخة)"
           body: |
-            versionCode: ${{ github.run_number }}
+            versionCode: ${{ steps.vc.outputs.code }}
             أحدث نسخة مبنية تلقائياً من تطبيق **متراكم البكالوريا**.
             ملاحظة: لتثبيت كل تحديث فوق نفس النسخة دون حذف البيانات يُفضّل إضافة المفتاح في GitHub Secret باسم `DEBUG_KEYSTORE_BASE64`.
             برعاية وتطوير: محمد رمضان الحرباوي
