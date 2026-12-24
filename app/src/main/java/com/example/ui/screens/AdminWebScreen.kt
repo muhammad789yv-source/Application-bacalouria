@@ -89,7 +89,7 @@ fun AdminWebScreen(onClose: () -> Unit) {
         val data = result.data
         val clip = data?.clipData
         val uris: Array<Uri>? = when {
-            clip != null && clip.count > 0 -> Array(clip.count) { index -> clip.getItemAt(index).uri }
+            clip != null && clip.itemCount > 0 -> Array(clip.itemCount) { index -> clip.getItemAt(index).uri }
             data?.data != null -> arrayOf(data.data!!)
             else -> null
         }
