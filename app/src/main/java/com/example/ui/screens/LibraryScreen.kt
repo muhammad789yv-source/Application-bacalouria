@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import android.app.DownloadManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,7 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -55,8 +53,6 @@ import com.example.data.LibraryRepository
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val ADMIN_URL = "https://bacalouria-books-bot.vercel.app/admin"
-
 private data class DownloadState(
     val id: Long,
     val downloaded: Long = 0L,
@@ -69,7 +65,11 @@ private data class DownloadState(
 }
 
 @Composable
-fun LibraryScreen(isOwner: Boolean) {
+fun LibraryScreen(
+    isOwner: Boolean,
+    onOpenAdmin: () -> Unit,
+    refreshKey: Int = 0,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -103,6 +103,11 @@ fun LibraryScreen(isOwner: Boolean) {
         if (loaded == null) {
             error = "تعذر تحميل المكتبة. اتأكد من الاتصال وجرّب تاني."
         }
+    }
+
+    // Coming back from the management panel: pull the catalog again so a new book shows up.
+    LaunchedEffect(refreshKey) {
+        if (refreshKey > 0) load(force = true)
     }
 
     // Watches every download that is still running, once a second.
@@ -200,19 +205,14 @@ fun LibraryScreen(isOwner: Boolean) {
                 modifier = Modifier.weight(1f),
             )
             if (isOwner) {
-                IconButton(
-                    onClick = {
-                        try {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(ADMIN_URL))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        } catch (_: Exception) {
-                            // No browser available.
-                        }
-                    },
-                ) {
-                    Icon(Icons.Filled.OpenInNew, contentDescription = "إدارة الكتب")
+                TextButton(onClick = onOpenAdmin) {
+                    Icon(
+                        Icons.Filled.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("إدارة", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

@@ -74,6 +74,7 @@ import com.example.data.LiveAppConfig
 import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.ui.auth.signOutFromGoogle
+import com.example.ui.screens.AdminWebScreen
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.BacklogScreen
 import com.example.ui.screens.ControlPanelScreen
@@ -153,7 +154,15 @@ fun AppRoot(
     val aiViewModel: AiViewModel = viewModel(
         key = "ai_$currentUserId",
         factory = viewModelFactory {
-            initializer { AiViewModel() }
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                AiViewModel(
+                    userId = currentUserId,
+                    databaseId = app.getString(R.string.firestore_database_id),
+                )
+            }
         },
     )
 
@@ -237,6 +246,9 @@ fun AppRoot(
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
+    // The site's admin panel, opened as a full screen over everything else.
+    var showAdminPanel by remember { mutableStateOf(false) }
+    var libraryRefreshKey by remember { mutableStateOf(0) }
 
     BackHandler(enabled = currentTab != AppTab.HOME) {
         currentTab = AppTab.HOME
@@ -312,7 +324,9 @@ fun AppRoot(
             )
 
             AppTab.LIBRARY -> LibraryScreen(
-                isOwner = isPrimaryOwner,
+                isOwner = isAdmin,
+                onOpenAdmin = { showAdminPanel = true },
+                refreshKey = libraryRefreshKey,
             )
 
             AppTab.SCHEDULE -> ScheduleScreen(
@@ -428,6 +442,9 @@ fun AppRoot(
                     )
                 },
                 onNotify = { msg -> mainViewModel.showMessage(msg) },
+                currentUserId = currentUserId,
+                databaseId = context.getString(R.string.firestore_database_id),
+                onOpenConversation = { chatId -> aiViewModel.openConversation(chatId) },
             )
 
             AppTab.FOCUS -> FocusTimerScreen(
@@ -505,121 +522,133 @@ fun AppRoot(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
 
-        if (useRail) {
-            Scaffold(
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets.safeDrawing,
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                ) {
-                    NavigationRail(
-                        modifier = Modifier.fillMaxHeight(),
-                        containerColor = MaterialTheme.colorScheme.surface,
+            if (useRail) {
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
                     ) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        allTabs.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                                icon = {
-                                    NavTabIcon(
-                                        tab = tab,
-                                        selected = selected,
-                                        showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
-                                    )
-                                },
-                                label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                modifier = Modifier.testTag(tab.testTag),
-                            )
+                        NavigationRail(
+                            modifier = Modifier.fillMaxHeight(),
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Spacer(modifier = Modifier.weight(1f))
+                            allTabs.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    icon = {
+                                        NavTabIcon(
+                                            tab = tab,
+                                            selected = selected,
+                                            showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                        )
+                                    },
+                                    label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag(tab.testTag),
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
                         }
-                        Spacer(modifier = Modifier.weight(1f))
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                            screenContent()
+                        }
                     }
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                }
+            } else {
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    bottomBar = {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shadowElevation = 8.dp,
+                        ) {
+                            Column {
+                                HorizontalDivider(
+                                    thickness = 0.7.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                )
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface,
+                                    tonalElevation = 0.dp,
+                                ) {
+                                    // Show 5 crisp items on phone bar; Schedule & Focus are one tap from Home dock
+                                    val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.LIBRARY, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
+                                    compactTabs.forEach { tab ->
+                                        val selected = currentTab == tab ||
+                                            ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE) && tab == AppTab.HOME)
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { currentTab = tab },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            ),
+                                            icon = {
+                                                NavTabIcon(
+                                                    tab = tab,
+                                                    selected = selected,
+                                                    showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                                )
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = tab.labelAr,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag(tab.testTag),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .windowInsetsPadding(WindowInsets(0, 0, 0, 0)),
+                    ) {
                         screenContent()
                     }
                 }
             }
-        } else {
-            Scaffold(
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets.safeDrawing,
-                bottomBar = {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = 8.dp,
-                    ) {
-                        Column {
-                            HorizontalDivider(
-                                thickness = 0.7.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                            )
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                tonalElevation = 0.dp,
-                            ) {
-                                // Show 5 crisp items on phone bar; Schedule & Focus are one tap from Home dock
-                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.LIBRARY, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
-                                compactTabs.forEach { tab ->
-                                    val selected = currentTab == tab ||
-                                        ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE) && tab == AppTab.HOME)
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { currentTab = tab },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        ),
-                                        icon = {
-                                            NavTabIcon(
-                                                tab = tab,
-                                                selected = selected,
-                                                showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = tab.labelAr,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        },
-                                        modifier = Modifier.testTag(tab.testTag),
-                                    )
-                                }
-                            }
-                        }
-                    }
+        }
+
+        // Admin panel, drawn over the whole app so the panel owns the screen while it is open.
+        if (showAdminPanel) {
+            AdminWebScreen(
+                onClose = {
+                    showAdminPanel = false
+                    libraryRefreshKey += 1
                 },
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .windowInsetsPadding(WindowInsets(0, 0, 0, 0)),
-                ) {
-                    screenContent()
-                }
-            }
+            )
         }
     }
 }

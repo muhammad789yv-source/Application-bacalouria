@@ -64,6 +64,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // Finishes an install the student already asked for, without asking again.
+        AppUpdater.resumePendingInstall(this)
+    }
 }
 
 /** A newer release published on GitHub. */
@@ -79,6 +85,9 @@ private object AppUpdater {
         "https://api.github.com/repos/muhammad789yv-source/Application-bacalouria/releases/latest"
     private const val USER_AGENT = "BaccalaureateTracker"
     private const val APK_FILE_NAME = "baccalaureate-update.apk"
+    private const val PREFS = "updater"
+    private const val KEY_PENDING_ID = "pending_download_id"
+    private const val KEY_PENDING_CODE = "pending_version_code"
 
     private val VERSION_CODE_REGEX = Regex("versionCode\\s*:\\s*(\\d+)")
 
@@ -199,6 +208,51 @@ private object AppUpdater {
         }
     }
 
+    /** Remembers an update the student already agreed to, so it can finish after a permission trip. */
+    fun rememberPending(context: Context, downloadId: Long, versionCode: Int) {
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putLong(KEY_PENDING_ID, downloadId)
+                .putInt(KEY_PENDING_CODE, versionCode)
+                .apply()
+        } catch (_: Exception) {
+            // Ignored on purpose.
+        }
+    }
+
+    fun clearPending(context: Context) {
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .remove(KEY_PENDING_ID)
+                .remove(KEY_PENDING_CODE)
+                .apply()
+        } catch (_: Exception) {
+            // Ignored on purpose.
+        }
+    }
+
+    /**
+     * Called on every resume. If the student tapped تحديث and the download is waiting,
+     * open the installer as soon as the permission allows it, without another tap.
+     */
+    fun resumePendingInstall(activity: Activity) {
+        try {
+            val prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val downloadId = prefs.getLong(KEY_PENDING_ID, -1L)
+            val pendingCode = prefs.getInt(KEY_PENDING_CODE, 0)
+            if (downloadId <= 0L || pendingCode <= 0) return
+            if (pendingCode <= BuildConfig.VERSION_CODE) {
+                clearPending(activity)
+                return
+            }
+            if (!canInstall(activity)) return
+            clearPending(activity)
+            install(activity, downloadId)
+        } catch (_: Exception) {
+            // Ignored on purpose.
+        }
+    }
+
     /** Hands the downloaded APK to the system installer. */
     fun install(context: Context, downloadId: Long) {
         try {
@@ -260,10 +314,12 @@ private fun UpdateCheckHost(activity: Activity) {
                             return@launch
                         }
                         if (!AppUpdater.canInstall(activity)) {
-                            message = "اسمح للتطبيق بتثبيت التطبيقات، وبعدين دوس «تحديث» تاني."
+                            AppUpdater.rememberPending(activity, downloadId, update.versionCode)
+                            message = "افتح الإعدادات واسمح للتطبيق بتثبيت التطبيقات، وهنكمّل لوحدنا أول ما ترجع."
                             AppUpdater.openInstallPermissionSettings(activity)
                             return@launch
                         }
+                        AppUpdater.clearPending(activity)
                         dismissed = true
                         AppUpdater.install(activity, downloadId)
                     }
