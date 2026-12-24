@@ -1,0 +1,874 @@
+package com.example.ui.screens
+
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.filled.Summarize
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.AiStudyMode
+import com.example.data.BaccalaureateDefaults
+import com.example.data.ChatMessage
+import com.example.data.Flashcard
+import com.example.data.QuizDifficulty
+import com.example.data.QuizQuestion
+import com.example.data.UiState
+import com.example.ui.theme.PriorityHigh
+import com.example.ui.theme.PriorityHighBg
+import com.example.ui.theme.PriorityLow
+import com.example.ui.theme.PriorityLowBg
+import com.example.utils.ArabicSpeechHelper
+import com.example.utils.decodeScaledBitmap
+
+@Composable
+fun AiTutorScreen(
+    messages: List<ChatMessage>,
+    isChatLoading: Boolean,
+    chatError: String?,
+    studyMode: AiStudyMode,
+    quizState: UiState<List<QuizQuestion>>?,
+    flashcardsState: UiState<List<Flashcard>>?,
+    summaryState: UiState<String>?,
+    prefilledSubject: String?,
+    prefilledTopic: String?,
+    aiEnabled: Boolean,
+    onSelectStudyMode: (AiStudyMode) -> Unit,
+    onSendMessage: (String, Bitmap?) -> Unit,
+    onClearChat: () -> Unit,
+    onGenerateQuiz: (subject: String, topic: String, count: Int, difficulty: QuizDifficulty) -> Unit,
+    onGenerateFlashcards: (subject: String, topic: String, count: Int) -> Unit,
+    onSummarizeLesson: (subject: String, title: String, notes: String) -> Unit,
+    onAddWeakLessonToBacklog: (subject: String, topic: String) -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val speechHelper = remember(context) { ArabicSpeechHelper(context) }
+    DisposableEffect(speechHelper) {
+        onDispose { speechHelper.release() }
+    }
+
+    var selectedTab by remember { mutableIntStateOf(if (!prefilledTopic.isNullOrBlank()) 3 else 0) }
+    val emblemPainter = if (LocalInspectionMode.current) {
+        painterResource(R.drawable.img_ai_tutor_emblem_1798133470366)
+    } else {
+        null
+    }
+
+    if (!aiEnabled) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Card(shape = RoundedCornerShape(20.dp)) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(36.dp),
+                    )
+                    Text("المساعد الذكي متوقف مؤقتاً", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "تم إيقاف ميزة الذكاء الاصطناعي مؤقتاً من لوحة التحكم السحابية.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 760.dp),
+    ) {
+        // Sleek Modern Indigo Gradient AI Header
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            com.example.ui.theme.HeroGradientStart,
+                            com.example.ui.theme.HeroGradientMid,
+                            com.example.ui.theme.HeroGradientEnd,
+                        ),
+                    ),
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.White.copy(alpha = 0.18f),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "المعلم الذكي AI",
+                            tint = Color(0xFF5EEAD4),
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "المعلم الذكي المطوّر",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "صور المسائل • بطاقات • اختبارات • ملخصات صوتية",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (selectedTab == 0) {
+                    IconButton(onClick = onClearChat) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteSweep,
+                            contentDescription = "مسح المحادثة",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+
+        PrimaryTabRow(selectedTabIndex = selectedTab) {
+            Tab(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                text = { Text("الدردشة", maxLines = 1) },
+                icon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            )
+            Tab(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                text = { Text("بطاقات", maxLines = 1) },
+                icon = { Icon(Icons.Filled.Style, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            )
+            Tab(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                text = { Text("اختبار", maxLines = 1) },
+                icon = { Icon(Icons.Filled.Quiz, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            )
+            Tab(
+                selected = selectedTab == 3,
+                onClick = { selectedTab = 3 },
+                text = { Text("ملخص", maxLines = 1) },
+                icon = { Icon(Icons.Filled.Summarize, contentDescription = null, modifier = Modifier.size(16.dp)) },
+            )
+        }
+
+        when (selectedTab) {
+            0 -> AiChatTab(
+                messages = messages,
+                isLoading = isChatLoading,
+                error = chatError,
+                studyMode = studyMode,
+                onSelectStudyMode = onSelectStudyMode,
+                onSend = onSendMessage,
+                onSpeak = {
+                    speechHelper.speak(it)
+                    onNotify("جاري قراءة الرد صوتياً...")
+                },
+                onCopied = { onNotify("تم نسخ الرد") },
+            )
+            1 -> AiFlashcardsTab(
+                initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
+                initialTopic = prefilledTopic.orEmpty(),
+                flashcardsState = flashcardsState,
+                onGenerate = onGenerateFlashcards,
+            )
+            2 -> AiQuizTab(
+                initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
+                initialTopic = prefilledTopic.orEmpty(),
+                quizState = quizState,
+                onGenerate = onGenerateQuiz,
+                onAddWeakLesson = onAddWeakLessonToBacklog,
+            )
+            else -> AiSummaryTab(
+                initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
+                initialTitle = prefilledTopic.orEmpty(),
+                summaryState = summaryState,
+                onSummarize = onSummarizeLesson,
+                onSpeak = {
+                    speechHelper.speak(it)
+                    onNotify("جاري قراءة الملخص صوتياً...")
+                },
+                onCopied = { onNotify("تم نسخ الملخص الذهبي") },
+            )
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun AiChatTab(
+    messages: List<ChatMessage>,
+    isLoading: Boolean,
+    error: String?,
+    studyMode: AiStudyMode,
+    onSelectStudyMode: (AiStudyMode) -> Unit,
+    onSend: (String, Bitmap?) -> Unit,
+    onSpeak: (String) -> Unit,
+    onCopied: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var input by remember { mutableStateOf("") }
+    var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    val listState = rememberLazyListState()
+
+    // Zero-permission Android Photo Picker (Play Policy compliant)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1024)
+        }
+    }
+
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    val quickPrompts = listOf(
+        "أزاي أصفّي 5 دروس متراكمة في أسبوع؟",
+        "اشرح قوانين كيرشوف بمثال بسيط",
+        "أهم تركات امتحان التفاضل والتكامل",
+    )
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Study Mode Selector Strip
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(AiStudyMode.entries) { mode ->
+                FilterChip(
+                    selected = studyMode == mode,
+                    onClick = { onSelectStudyMode(mode) },
+                    label = { Text(mode.labelAr, style = MaterialTheme.typography.labelSmall) },
+                )
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(messages, key = { it.id }) { msg ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(
+                            topStart = 18.dp,
+                            topEnd = 18.dp,
+                            bottomStart = if (msg.isUser) 18.dp else 4.dp,
+                            bottomEnd = if (msg.isUser) 4.dp else 18.dp,
+                        ),
+                        color = if (msg.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                        border = if (msg.isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.widthIn(max = 318.dp),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            if (msg.hasImage) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Image,
+                                        contentDescription = null,
+                                        tint = Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = "صورة مرفقة للتحليل",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                    )
+                                }
+                            }
+                            if (msg.isStreaming && msg.text.isBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    Text("يفكر الآن...", style = MaterialTheme.typography.bodySmall)
+                                }
+                            } else {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (msg.isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+
+                            if (!msg.isUser && !msg.isStreaming && msg.text.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(msg.text))
+                                            onCopied()
+                                        },
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.ContentCopy,
+                                            contentDescription = "نسخ الرد",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(onClick = { onSpeak(msg.text) }) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = "قراءة صوتية",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (error != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (messages.size <= 2) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(quickPrompts) { prompt ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.clickable { onSend(prompt, null) },
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Attached photo preview
+        attachedBitmap?.let { bmp ->
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "صورة السؤال المرفقة",
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                            contentScale = ContentScale.Crop,
+                        )
+                        Text(
+                            text = "تم إرفاق صورة المسألة — اضغط إرسال لحلها",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    IconButton(onClick = { attachedBitmap = null }) {
+                        Icon(Icons.Filled.Close, contentDescription = "إزالة الصورة")
+                    }
+                }
+            }
+        }
+
+        // Input Composer with Zero-Permission Photo Picker
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            IconButton(
+                onClick = {
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+                modifier = Modifier.testTag("ai_attach_photo_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AddPhotoAlternate,
+                    contentDescription = "إرفاق صورة سؤال أو مسألة",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ai_chat_input"),
+                placeholder = { Text("اكتب سؤالك أو أرفق صورة مسألة...") },
+                maxLines = 3,
+                shape = RoundedCornerShape(22.dp),
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable(enabled = !isLoading && (input.isNotBlank() || attachedBitmap != null)) {
+                        val toSend = input
+                        val bmp = attachedBitmap
+                        input = ""
+                        attachedBitmap = null
+                        onSend(toSend, bmp)
+                    }
+                    .testTag("ai_send_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "إرسال الرسالة",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiQuizTab(
+    initialSubject: String,
+    initialTopic: String,
+    quizState: UiState<List<QuizQuestion>>?,
+    onGenerate: (String, String, Int, QuizDifficulty) -> Unit,
+    onAddWeakLesson: (String, String) -> Unit,
+) {
+    var subject by remember(initialSubject) { mutableStateOf(initialSubject) }
+    var topic by remember(initialTopic) { mutableStateOf(initialTopic) }
+    var difficulty by remember { mutableStateOf(QuizDifficulty.MEDIUM) }
+    var questionCount by remember { mutableIntStateOf(4) }
+    val selectedAnswers = remember(quizState) { mutableStateMapOf<Int, Int>() }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("اختبر نفسك بمستوى امتحان البكالوريا", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(BaccalaureateDefaults.subjects) { subj ->
+                            FilterChip(selected = subject == subj, onClick = { subject = subj }, label = { Text(subj) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = topic,
+                        onValueChange = { topic = it },
+                        label = { Text("عنوان الدرس أو الوحدة") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    Text("مستوى الصعوبة", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        QuizDifficulty.entries.forEach { d ->
+                            FilterChip(selected = difficulty == d, onClick = { difficulty = d }, label = { Text(d.labelAr) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("العدد:", style = MaterialTheme.typography.labelLarge)
+                        listOf(4, 6, 8).forEach { c ->
+                            FilterChip(selected = questionCount == c, onClick = { questionCount = c }, label = { Text("$c أسئلة") })
+                        }
+                    }
+                    Button(
+                        onClick = { onGenerate(subject, topic, questionCount, difficulty) },
+                        enabled = quizState !is UiState.Loading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("generate_quiz_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        if (quizState is UiState.Loading) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("جاري إعداد الأسئلة...")
+                        } else {
+                            Text("توليد اختبار تفاعلي ($questionCount أسئلة)")
+                        }
+                    }
+                }
+            }
+        }
+
+        when (quizState) {
+            is UiState.Error -> {
+                item {
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                        Text(quizState.message, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+            is UiState.Success -> {
+                val score = quizState.data.indices.count { i -> selectedAnswers[i] == quizState.data[i].correctIndex }
+                if (selectedAnswers.size == quizState.data.size) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        text = "نتيجتك: $score من ${quizState.data.size}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                                if (score < quizState.data.size && topic.isNotBlank()) {
+                                    OutlinedButton(
+                                        onClick = { onAddWeakLesson(subject, topic) },
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                    ) {
+                                        Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("إضافة «$topic» للمتراكم للمراجعة")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                items(quizState.data.indices.toList()) { qIdx ->
+                    val q = quizState.data[qIdx]
+                    val chosen = selectedAnswers[qIdx]
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("س${qIdx + 1}: ${q.question}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            q.options.forEachIndexed { oIdx, option ->
+                                val isChosen = chosen == oIdx
+                                val isCorrect = oIdx == q.correctIndex
+                                val bg = when {
+                                    chosen == null -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                    isCorrect -> PriorityLowBg
+                                    isChosen && !isCorrect -> PriorityHighBg
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                }
+                                val fg = when {
+                                    chosen == null -> MaterialTheme.colorScheme.onSurface
+                                    isCorrect -> PriorityLow
+                                    isChosen && !isCorrect -> PriorityHigh
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = bg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = chosen == null) { selectedAnswers[qIdx] = oIdx },
+                                ) {
+                                    Text(
+                                        text = option,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = fg,
+                                        fontWeight = if (isChosen || (chosen != null && isCorrect)) FontWeight.Bold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    )
+                                }
+                            }
+                            if (chosen != null && q.explanation.isNotBlank()) {
+                                Text("الشرح: ${q.explanation}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun AiSummaryTab(
+    initialSubject: String,
+    initialTitle: String,
+    summaryState: UiState<String>?,
+    onSummarize: (String, String, String) -> Unit,
+    onSpeak: (String) -> Unit,
+    onCopied: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    var subject by remember(initialSubject) { mutableStateOf(initialSubject) }
+    var title by remember(initialTitle) { mutableStateOf(initialTitle) }
+    var notes by remember { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("الورقة الذهبية وملخص الدرس", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(BaccalaureateDefaults.subjects) { subj ->
+                            FilterChip(selected = subject == subj, onClick = { subject = subj }, label = { Text(subj) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("اسم الدرس *") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    OutlinedTextField(
+                        value = notes,
+                        onValueChange = { notes = it },
+                        label = { Text("أضف فقرة أو نقاط من الدرس (اختياري)") },
+                        minLines = 3,
+                        maxLines = 5,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    )
+                    Button(
+                        onClick = { onSummarize(subject, title, notes) },
+                        enabled = summaryState !is UiState.Loading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("summarize_lesson_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        if (summaryState is UiState.Loading) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("جاري إعداد الورقة الذهبية...")
+                        } else {
+                            Text("توليد الملخص والورقة الذهبية")
+                        }
+                    }
+                }
+            }
+        }
+
+        when (summaryState) {
+            is UiState.Error -> {
+                item {
+                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                        Text(summaryState.message, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+            is UiState.Success -> {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "الورقة الذهبية: $title",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row {
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(summaryState.data))
+                                            onCopied()
+                                        },
+                                    ) {
+                                        Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ الملخص")
+                                    }
+                                    IconButton(onClick = { onSpeak(summaryState.data) }) {
+                                        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "قراءة صوتية", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = summaryState.data,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+            else -> Unit
+        }
+    }
+}

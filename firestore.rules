@@ -1,0 +1,248 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+        request.auth.token.get('email_verified', false) == true &&
+        request.auth.token.get('email', '') == 'muhammad789yv@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // --- Validation Helpers ---
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.studentTrack is string && data.studentTrack.size() >= 1 && data.studentTrack.size() <= 40 &&
+        data.dailyGoalMinutes is int && data.dailyGoalMinutes >= 15 && data.dailyGoalMinutes <= 720 &&
+        data.examDateEpochDays is int && data.examDateEpochDays >= 0 && data.examDateEpochDays <= 50000 &&
+        data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 5000 &&
+        data.totalStudyMinutes is int && data.totalStudyMinutes >= 0 && data.totalStudyMinutes <= 1000000 &&
+        (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 100)) &&
+        (!('preferredDarkMode' in data) || data.preferredDarkMode is bool) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBacklogLesson(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.unitName is string && data.unitName.size() <= 80 &&
+        data.priority in ['HIGH', 'MEDIUM', 'LOW'] &&
+        data.status in ['PENDING', 'IN_PROGRESS', 'COMPLETED'] &&
+        data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 600 &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('resourceUrl' in data) || (data.resourceUrl is string && data.resourceUrl.size() <= 300)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidScheduleItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.dayOfWeek is int && data.dayOfWeek >= 1 && data.dayOfWeek <= 7 &&
+        data.startTime is string && data.startTime.size() >= 4 && data.startTime.size() <= 10 &&
+        data.durationMinutes is int && data.durationMinutes >= 10 && data.durationMinutes <= 360 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.status in ['PLANNED', 'DONE'] &&
+        (!('lessonId' in data) || (data.lessonId is string && data.lessonId.size() <= 128)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStudySession(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300 &&
+        (!('lessonTitle' in data) || (data.lessonTitle is string && data.lessonTitle.size() <= 120)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAppConfig(data) {
+      return data.configVersion is int && data.configVersion >= 1 && data.configVersion <= 100000 &&
+        data.bannerTitle is string && data.bannerTitle.size() <= 120 &&
+        data.bannerMessage is string && data.bannerMessage.size() <= 500 &&
+        data.dailyQuote is string && data.dailyQuote.size() <= 300 &&
+        data.changelogNote is string && data.changelogNote.size() <= 500 &&
+        data.aiTutorEnabled is bool &&
+        data.pomodoroEnabled is bool &&
+        data.maintenanceMode is bool &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 100 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPublicResource(data) {
+      return data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
+        (!('url' in data) || (data.url is string && data.url.size() <= 300)) &&
+        data.published is bool &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Admin Registry (read own doc only; managed server-side / console) ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && request.auth.uid == adminUid;
+      allow list, create, update, delete: if false;
+    }
+
+    // --- User Profiles & Owned Subcollections ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Backlog Lessons
+      match /lessons/{lessonId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(lessonId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(lessonId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'subject', 'title', 'unitName', 'priority', 'status', 'estimatedMinutes', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'subject', 'title', 'unitName', 'priority', 'status', 'estimatedMinutes', 'notes', 'resourceUrl', 'createdAt', 'updatedAt']) &&
+          isValidBacklogLesson(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(lessonId) &&
+          isValidBacklogLesson(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'title', 'unitName', 'priority', 'status', 'estimatedMinutes', 'notes', 'resourceUrl', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(lessonId);
+      }
+
+      // Study Schedules
+      match /schedules/{scheduleId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(scheduleId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(scheduleId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'dayOfWeek', 'startTime', 'durationMinutes', 'subject', 'title', 'status', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'dayOfWeek', 'startTime', 'durationMinutes', 'subject', 'title', 'status', 'lessonId', 'notes', 'createdAt', 'updatedAt']) &&
+          isValidScheduleItem(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(scheduleId) &&
+          isValidScheduleItem(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['dayOfWeek', 'startTime', 'durationMinutes', 'subject', 'title', 'status', 'lessonId', 'notes', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(scheduleId);
+      }
+
+      // Study Sessions (Pomodoro Focus Logs)
+      match /study_sessions/{sessionId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(sessionId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(sessionId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'subject', 'durationMinutes', 'createdAt']) &&
+          incoming().keys().hasOnly(['userId', 'subject', 'durationMinutes', 'lessonTitle', 'createdAt']) &&
+          isValidStudySession(incoming());
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+      }
+    }
+
+    // --- Live Over-The-Air App Config (Control Panel -> All Students) ---
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+        isValidId(configId) &&
+        incoming().keys().hasAll(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'maintenanceMode', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'maintenanceMode', 'updatedBy', 'createdAt', 'updatedAt']) &&
+        isValidAppConfig(incoming());
+
+      allow update: if isAdmin() &&
+        isValidId(configId) &&
+        isValidAppConfig(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['configVersion', 'bannerTitle', 'bannerMessage', 'dailyQuote', 'changelogNote', 'aiTutorEnabled', 'pomodoroEnabled', 'maintenanceMode', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- Live Published Study Resources (Control Panel -> All Students) ---
+    match /public_resources/{resourceId} {
+      allow get: if isSignedIn() && isValidId(resourceId) && (existing().published == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(resourceId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['subject', 'title', 'summary', 'published', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['subject', 'title', 'summary', 'url', 'published', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidPublicResource(incoming());
+
+      allow update: if isAdmin() &&
+        isValidId(resourceId) &&
+        isValidPublicResource(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'title', 'summary', 'url', 'published', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(resourceId);
+    }
+  }
+}

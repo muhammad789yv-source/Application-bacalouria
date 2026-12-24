@@ -1,0 +1,135 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Student profile and personal Baccalaureate study preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID owning this profile" },
+        "displayName": { "type": "string", "description": "Student display name" },
+        "studentTrack": { "type": "string", "description": "Baccalaureate track (e.g., علمي علوم, علمي رياضة, أدبي)" },
+        "dailyGoalMinutes": { "type": "integer", "description": "Daily target study minutes" },
+        "examDateEpochDays": { "type": "integer", "description": "Target exam date as epoch day" },
+        "streakDays": { "type": "integer", "description": "Consecutive study days streak" },
+        "totalStudyMinutes": { "type": "integer", "description": "Accumulated focused study minutes" },
+        "schoolName": { "type": "string", "description": "Optional school or academy name" },
+        "preferredDarkMode": { "type": "boolean", "description": "Optional dark theme preference" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "displayName", "studentTrack", "dailyGoalMinutes", "examDateEpochDays", "streakDays", "totalStudyMinutes", "createdAt", "updatedAt"]
+    },
+    "BacklogLesson": {
+      "title": "BacklogLesson",
+      "description": "An accumulated Baccalaureate lesson tracked by a student",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "subject": { "type": "string", "description": "Subject name" },
+        "title": { "type": "string", "description": "Lesson title" },
+        "unitName": { "type": "string", "description": "Unit or chapter name" },
+        "priority": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW"], "description": "Lesson urgency" },
+        "status": { "type": "string", "enum": ["PENDING", "IN_PROGRESS", "COMPLETED"], "description": "Progress state" },
+        "estimatedMinutes": { "type": "integer", "description": "Estimated study duration in minutes" },
+        "notes": { "type": "string", "description": "Optional student notes" },
+        "resourceUrl": { "type": "string", "description": "Optional external study link" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "subject", "title", "unitName", "priority", "status", "estimatedMinutes", "createdAt", "updatedAt"]
+    },
+    "ScheduleItem": {
+      "title": "ScheduleItem",
+      "description": "A scheduled study block for a specific day of the week",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "dayOfWeek": { "type": "integer", "description": "1 (Saturday) through 7 (Friday)" },
+        "startTime": { "type": "string", "description": "Start time label such as 16:00" },
+        "durationMinutes": { "type": "integer", "description": "Block duration in minutes" },
+        "subject": { "type": "string", "description": "Subject name" },
+        "title": { "type": "string", "description": "Session title" },
+        "status": { "type": "string", "enum": ["PLANNED", "DONE"], "description": "Completion state" },
+        "lessonId": { "type": "string", "description": "Optional linked backlog lesson document ID" },
+        "notes": { "type": "string", "description": "Optional block note" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "dayOfWeek", "startTime", "durationMinutes", "subject", "title", "status", "createdAt", "updatedAt"]
+    },
+    "StudySession": {
+      "title": "StudySession",
+      "description": "Completed Pomodoro or focus session log entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "subject": { "type": "string", "description": "Studied subject" },
+        "durationMinutes": { "type": "integer", "description": "Completed minutes" },
+        "lessonTitle": { "type": "string", "description": "Optional lesson title" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" }
+      },
+      "required": ["userId", "subject", "durationMinutes", "createdAt"]
+    },
+    "LiveAppConfig": {
+      "title": "LiveAppConfig",
+      "description": "Remote live config and announcements updated without APK reinstall",
+      "type": "object",
+      "properties": {
+        "configVersion": { "type": "integer", "description": "Incrementing cloud content version" },
+        "bannerTitle": { "type": "string", "description": "Announcement banner headline" },
+        "bannerMessage": { "type": "string", "description": "Announcement body text" },
+        "dailyQuote": { "type": "string", "description": "Daily motivational message" },
+        "changelogNote": { "type": "string", "description": "Latest live update notes" },
+        "aiTutorEnabled": { "type": "boolean", "description": "Remote toggle for AI features" },
+        "pomodoroEnabled": { "type": "boolean", "description": "Remote toggle for Pomodoro timer" },
+        "maintenanceMode": { "type": "boolean", "description": "Optional maintenance banner toggle" },
+        "updatedBy": { "type": "string", "description": "Admin display label" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["configVersion", "bannerTitle", "bannerMessage", "dailyQuote", "changelogNote", "aiTutorEnabled", "pomodoroEnabled", "maintenanceMode", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "PublicResource": {
+      "title": "PublicResource",
+      "description": "Curated Baccalaureate resource or tip published live from the admin control panel",
+      "type": "object",
+      "properties": {
+        "subject": { "type": "string", "description": "Subject category" },
+        "title": { "type": "string", "description": "Resource title" },
+        "summary": { "type": "string", "description": "Concise study tip or description" },
+        "url": { "type": "string", "description": "Optional reference URL" },
+        "published": { "type": "boolean", "description": "Whether visible to all students" },
+        "createdBy": { "type": "string", "description": "Admin UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["subject", "title", "summary", "published", "createdBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and study preferences"
+    },
+    "/users/{userId}/lessons/{lessonId}": {
+      "schema": { "$ref": "#/entities/BacklogLesson" },
+      "description": "User's accumulated Baccalaureate lessons"
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduleItem" },
+      "description": "User's weekly study schedule blocks"
+    },
+    "/users/{userId}/study_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/StudySession" },
+      "description": "User's completed focus sessions"
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/LiveAppConfig" },
+      "description": "Remote live config and announcements pushed from the control panel"
+    },
+    "/public_resources/{resourceId}": {
+      "schema": { "$ref": "#/entities/PublicResource" },
+      "description": "Curated live study tips and resources pushed from the control panel"
+    }
+  }
+}
