@@ -73,9 +73,9 @@ import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.viewmodel.AiViewModel
 import com.example.ui.viewmodel.MainViewModel
+import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
 import com.google.firebase.firestore.FirebaseFirestore
-import java.time.LocalDate
 import kotlin.math.max
 
 enum class AppTab(
@@ -197,7 +197,7 @@ fun AppRoot(
                 hasUsedAi = hasUsedAi,
                 dailyAdviceState = dailyAdviceState,
                 onRefreshDailyAdvice = {
-                    val todayEpoch = LocalDate.now().toEpochDay()
+                    val todayEpoch = currentEpochDay()
                     val examDays = if ((profile?.examDateEpochDays ?: 0L) > 0L) {
                         max(0L, (profile?.examDateEpochDays ?: todayEpoch) - todayEpoch)
                     } else {

@@ -81,7 +81,7 @@ import com.example.ui.theme.PriorityLow
 import com.example.ui.theme.PriorityLowBg
 import com.example.ui.theme.PriorityMedium
 import com.example.ui.theme.PriorityMediumBg
-import java.time.LocalDate
+import com.example.utils.currentEpochDay
 import kotlin.math.max
 
 @Composable
@@ -111,7 +111,7 @@ fun HomeDashboardScreen(
     val pendingMinutes = lessons.filter { it.statusEnum != LessonStatus.COMPLETED }.sumOf { it.estimatedMinutes }
     val completionFraction = if (totalLessons == 0) 0f else completedLessons.toFloat() / totalLessons.toFloat()
 
-    val todayEpoch = LocalDate.now().toEpochDay()
+    val todayEpoch = currentEpochDay()
     val examDaysLeft = if ((profile?.examDateEpochDays ?: 0L) > 0L) {
         max(0L, (profile?.examDateEpochDays ?: todayEpoch) - todayEpoch)
     } else {

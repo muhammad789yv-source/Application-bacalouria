@@ -59,7 +59,7 @@ import com.example.data.UserProfile
 import com.example.ui.components.DeveloperSponsorCard
 import com.example.ui.components.LiveCloudBadge
 import com.example.ui.components.SubjectChipBadge
-import java.time.LocalDate
+import com.example.utils.currentEpochDay
 import kotlin.math.max
 
 @Composable
@@ -85,7 +85,7 @@ fun ControlPanelScreen(
     var track by remember(profile?.studentTrack) { mutableStateOf(profile?.studentTrack ?: BaccalaureateDefaults.tracks.first()) }
     var dailyGoalText by remember(profile?.dailyGoalMinutes) { mutableStateOf((profile?.dailyGoalMinutes ?: 180L).toString()) }
     var schoolName by remember(profile?.schoolName) { mutableStateOf(profile?.schoolName ?: "") }
-    val todayEpoch = remember { LocalDate.now().toEpochDay() }
+    val todayEpoch = remember { currentEpochDay() }
     val initialDaysLeft = remember(profile?.examDateEpochDays) {
         if ((profile?.examDateEpochDays ?: 0L) > 0L) {
             max(1L, (profile?.examDateEpochDays ?: todayEpoch) - todayEpoch)

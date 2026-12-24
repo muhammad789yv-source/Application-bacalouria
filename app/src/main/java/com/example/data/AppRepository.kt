@@ -17,8 +17,8 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import com.example.utils.currentEpochDay
 import kotlinx.coroutines.tasks.await
-import java.time.LocalDate
 
 class AppRepository(
     private val db: FirebaseFirestore,
@@ -74,7 +74,7 @@ class AppRepository(
             val snap = ref.get().await()
             if (!snap.exists()) {
                 val safeName = defaultName.trim().ifBlank { "طالب بكالوريا" }.take(80)
-                val targetExamEpochDay = LocalDate.now().plusDays(150).toEpochDay()
+                val targetExamEpochDay = currentEpochDay() + 150L
                 val payload = mapOf(
                     "userId" to uid,
                     "displayName" to safeName,

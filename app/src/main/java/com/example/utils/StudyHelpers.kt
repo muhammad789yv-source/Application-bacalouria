@@ -12,8 +12,16 @@ import com.example.data.BacklogLesson
 import com.example.data.LessonStatus
 import com.example.data.ScheduleItem
 import com.example.data.ScheduleStatus
+import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
+
+fun currentEpochDay(): Long {
+    val cal = Calendar.getInstance()
+    val localMillis = cal.timeInMillis + cal.timeZone.getOffset(cal.timeInMillis)
+    return TimeUnit.MILLISECONDS.toDays(localMillis)
+}
 
 fun decodeScaledBitmap(context: Context, uri: Uri, maxDimension: Int = 1024): Bitmap? {
     return try {
