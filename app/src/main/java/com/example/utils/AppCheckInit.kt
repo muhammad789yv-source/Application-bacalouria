@@ -23,7 +23,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
-            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
+            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA) ?: "fe50c239-3141-4701-b83b-8fbbab760fdd"
 
             if (!debugToken.isNullOrEmpty()) {
                 val persistenceKey = FirebaseApp.getInstance().persistenceKey
