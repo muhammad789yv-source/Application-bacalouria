@@ -143,6 +143,9 @@ private val PEN_COLORS = listOf(
     Color(0xFF0F766E), // أخضر مزرق
 )
 
+/** أقصى تكبير للصفحة. فوق كده الرندر بيستهلك ذاكرة أكتر من فايدته. */
+private const val MAX_PDF_ZOOM = 6f
+
 private val HIGHLIGHTER_COLORS = listOf(
     Color(0xFFFACC15), // أصفر
     Color(0xFF4ADE80), // أخضر نعناعي
@@ -167,12 +170,12 @@ private val NIGHT_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
 )
 
 /** يرسم صفحة من الملف بالدقة المناسبة لدرجة التكبير المطلوبة. */
-private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int, renderStep: Float): Bitmap? = runCatching {
+private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int, targetWidthPx: Float): Bitmap? = runCatching {
     synchronized(renderer) {
         renderer.openPage(pageIndex).use { page ->
-            val scale = ((1440f * renderStep) / page.width.coerceAtLeast(1)).coerceIn(1f, 4.5f)
-            val width = (page.width * scale).toInt().coerceIn(300, 3000)
-            val height = (page.height * scale).toInt().coerceIn(400, 4200)
+            val scale = (targetWidthPx / page.width.coerceAtLeast(1)).coerceIn(1f, 6f)
+            val width = (page.width * scale).toInt().coerceIn(300, 3500)
+            val height = (page.height * scale).toInt().coerceIn(400, 5000)
             // RGB_565 نصّ الذاكرة: صفحات PDF نص أبيض على أبيض، مش محتاجة قناة شفافية.
             val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
             bmp.eraseColor(android.graphics.Color.WHITE)
@@ -370,14 +373,17 @@ fun PdfViewerDialog(
     // بنعيد رندر الصفحة على درجات محددة من التكبير بدل كل حركة، عشان التكبير يبان حاد.
     val renderStep = when {
         zoomScale <= 1.05f -> 1f
-        zoomScale <= 1.6f -> 1.6f
-        zoomScale <= 2.2f -> 2.2f
-        zoomScale <= 2.8f -> 2.8f
-        else -> 3.5f
+        zoomScale <= 1.5f -> 1.5f
+        zoomScale <= 2f -> 2f
+        zoomScale <= 2.6f -> 2.6f
+        zoomScale <= 3.2f -> 3.2f
+        zoomScale <= 4f -> 4f
+        zoomScale <= 5f -> 5f
+        else -> MAX_PDF_ZOOM
     }
 
     // Load PDF page + persisted annotations for that page
-    LaunchedEffect(rendererHolder, currentPage, docKey, renderStep) {
+    LaunchedEffect(rendererHolder, currentPage, docKey, renderStep, containerSize.width) {
         val renderer = rendererHolder.second ?: return@LaunchedEffect
         if (renderer.pageCount <= 0) {
             errorMessage = "الملف لا يحتوي على صفحات قابلة للعرض."
@@ -389,12 +395,15 @@ fun PdfViewerDialog(
         inProgressStroke = null
         val targetIndex = currentPage.coerceIn(0, renderer.pageCount - 1)
         val baseRender = renderStep <= 1.05f
+        // بنرندر بعرض البكسل اللي الصفحة هتتعرض بيه فعلاً (عرض المساحة × التكبير)،
+        // بس بحد أقصى 3500 بكسل عشان الذاكرة ما تنفجرش على الأجهزة الضعيفة.
+        val targetWidthPx = (containerSize.width.toFloat() * zoomScale).coerceIn(720f, 3500f)
         val bitmap = withContext(Dispatchers.IO) {
             val cached = if (baseRender) PdfPageCache.get(targetIndex) else null
             if (cached != null) {
                 cached
             } else {
-                val fresh = renderPdfPage(renderer, targetIndex, renderStep)
+                val fresh = renderPdfPage(renderer, targetIndex, targetWidthPx)
                 if (fresh != null && baseRender) PdfPageCache.put(targetIndex, fresh)
                 fresh
             }
@@ -415,7 +424,7 @@ fun PdfViewerDialog(
             val nextIndex = targetIndex + 1
             if (nextIndex < renderer.pageCount && PdfPageCache.get(nextIndex) == null) {
                 scope.launch(Dispatchers.IO) {
-                    renderPdfPage(renderer, nextIndex, 1f)?.let { PdfPageCache.put(nextIndex, it) }
+                    renderPdfPage(renderer, nextIndex, 1440f)?.let { PdfPageCache.put(nextIndex, it) }
                 }
             }
         }
@@ -425,7 +434,7 @@ fun PdfViewerDialog(
         val cw = containerSize.width.toFloat()
         val ch = containerSize.height.toFloat()
         if (cw <= 0f || ch <= 0f || pageAspect <= 0f) return
-        val baseWidth = minOf(cw, ch / pageAspect)
+        val baseWidth = cw
         val maxX = ((baseWidth * zoom) - cw).coerceAtLeast(0f) / 2f
         val maxY = (((baseWidth / pageAspect) * zoom) - ch).coerceAtLeast(0f) / 2f
         panOffset = Offset(
@@ -711,8 +720,10 @@ fun PdfViewerDialog(
                         renderedBitmap != null -> {
                             val bmp = renderedBitmap!!
                             val aspect = if (pageAspect > 0f) pageAspect else bmp.height.toFloat() / bmp.width.toFloat()
+                            // 100% معناها إن الصفحة بعرض الشاشة بالكامل، والطول بيتبع نسبة الصفحة،
+                            // مش «الصفحة كلها جوه الشاشة» اللي كانت بتخلي العرض صغير حتى مع التكبير.
                             val baseWidth = if (containerSize.width > 0 && containerSize.height > 0) {
-                                minOf(containerSize.width.toFloat(), containerSize.height / aspect)
+                                containerSize.width.toFloat()
                             } else {
                                 1f
                             }
@@ -756,7 +767,7 @@ fun PdfViewerDialog(
                                         if (activeTool == PdfTool.PAN) {
                                             Modifier.pointerInput(currentPage, uri) {
                                                 detectTransformGestures { _, pan, zoom, _ ->
-                                                    val nextZoom = (zoomScale * zoom).coerceIn(1f, 3.5f)
+                                                    val nextZoom = (zoomScale * zoom).coerceIn(1f, MAX_PDF_ZOOM)
                                                     zoomScale = nextZoom
                                                     if (nextZoom <= 1.01f) {
                                                         panOffset = Offset.Zero
@@ -764,7 +775,7 @@ fun PdfViewerDialog(
                                                         val cw = containerSize.width.toFloat()
                                                         val ch = containerSize.height.toFloat()
                                                         val a = if (pageAspect > 0f) pageAspect else 1f
-                                                        val bw = if (cw > 0f && ch > 0f) minOf(cw, ch / a) else 1f
+                                                        val bw = if (cw > 0f && ch > 0f) cw else 1f
                                                         val maxPanX = ((bw * nextZoom) - cw).coerceAtLeast(0f) / 2f
                                                         val maxPanY = (((bw / a) * nextZoom) - ch).coerceAtLeast(0f) / 2f
                                                         panOffset = Offset(
@@ -914,68 +925,60 @@ fun PdfViewerDialog(
                                 }
                             }
 
-                            // Floating compact zoom + quick Ask AI pill
-                            Row(
+                            // شريط الأدوات على حرف الصفحة، بعيد عن نص الصفحة، وبيتلمس بإيد واحدة.
+                            Surface(
                                 modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 6.dp),
+                                shape = RoundedCornerShape(26.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                shadowElevation = 3.dp,
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                    shadowElevation = 3.dp,
-                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                                Column(
+                                    modifier = Modifier.padding(vertical = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(
-                                            onClick = {
-                                                val page = currentPage
-                                                val updated = if (page in bookmarkedPages) {
-                                                    bookmarkedPages - page
-                                                } else {
-                                                    bookmarkedPages + page
-                                                }
-                                                bookmarkedPages = updated
-                                                PdfReaderPrefs.setBookmarks(context, docKey, updated)
-                                            },
-                                            modifier = Modifier.testTag("pdf_bookmark_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = if (currentPage in bookmarkedPages) {
-                                                    Icons.Filled.Bookmark
-                                                } else {
-                                                    Icons.Filled.BookmarkBorder
-                                                },
-                                                contentDescription = "حفظ الصفحة في المراجع",
-                                                tint = if (currentPage in bookmarkedPages) {
-                                                    MaterialTheme.colorScheme.primary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                },
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { showBookmarks = true },
-                                            modifier = Modifier.testTag("pdf_bookmarks_list_button"),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.List,
-                                                contentDescription = "المراجع والانتقال لصفحة",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
+                                    IconButton(
+                                        enabled = zoomScale < MAX_PDF_ZOOM,
+                                        onClick = {
+                                            zoomScale = (zoomScale + 0.5f).coerceAtMost(MAX_PDF_ZOOM)
+                                            clampPanToZoom(zoomScale)
+                                        },
+                                    ) {
+                                        Icon(Icons.Filled.ZoomIn, "تكبير الصفحة", Modifier.size(18.dp))
                                     }
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                    shadowElevation = 3.dp,
-                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
-                                ) {
+
+                                    Text(
+                                        text = "${(zoomScale * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clickable {
+                                                zoomScale = 1f
+                                                panOffset = Offset.Zero
+                                            }
+                                            .padding(vertical = 2.dp),
+                                    )
+
+                                    IconButton(
+                                        enabled = zoomScale > 1.01f,
+                                        onClick = {
+                                            zoomScale = (zoomScale - 0.5f).coerceAtLeast(1f)
+                                            if (zoomScale <= 1.01f) panOffset = Offset.Zero else clampPanToZoom(zoomScale)
+                                        },
+                                    ) {
+                                        Icon(Icons.Filled.ZoomOut, "تصغير الصفحة", Modifier.size(18.dp))
+                                    }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier
+                                            .width(24.dp)
+                                            .padding(vertical = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                    )
+
                                     IconButton(
                                         onClick = {
                                             nightMode = !nightMode
@@ -994,74 +997,58 @@ fun PdfViewerDialog(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                }
-                                if (activeTool == PdfTool.PAN) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                                        shadowElevation = 3.dp,
-                                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+
+                                    IconButton(
+                                        onClick = {
+                                            val page = currentPage
+                                            val updated = if (page in bookmarkedPages) {
+                                                bookmarkedPages - page
+                                            } else {
+                                                bookmarkedPages + page
+                                            }
+                                            bookmarkedPages = updated
+                                            PdfReaderPrefs.setBookmarks(context, docKey, updated)
+                                        },
+                                        modifier = Modifier.testTag("pdf_bookmark_button"),
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                enabled = zoomScale > 1.01f,
-                                                onClick = {
-                                                    zoomScale = (zoomScale - 0.4f).coerceAtLeast(1f)
-                                                    if (zoomScale <= 1.01f) panOffset = Offset.Zero else clampPanToZoom(zoomScale)
-                                                },
-                                            ) {
-                                                Icon(Icons.Filled.ZoomOut, contentDescription = "تصغير الصفحة", modifier = Modifier.size(18.dp))
-                                            }
-                                            Text(
-                                                text = "${(zoomScale * 100).toInt()}%",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier
-                                                    .clickable {
-                                                        zoomScale = 1f
-                                                        panOffset = Offset.Zero
-                                                    }
-                                                    .padding(horizontal = 4.dp),
-                                            )
-                                            IconButton(
-                                                enabled = zoomScale < 3.4f,
-                                                onClick = {
-                                                    zoomScale = (zoomScale + 0.4f).coerceAtMost(3.5f)
-                                                    clampPanToZoom(zoomScale)
-                                                },
-                                            ) {
-                                                Icon(Icons.Filled.ZoomIn, contentDescription = "تكبير الصفحة", modifier = Modifier.size(18.dp))
-                                            }
-                                        }
+                                        Icon(
+                                            imageVector = if (currentPage in bookmarkedPages) {
+                                                Icons.Filled.Bookmark
+                                            } else {
+                                                Icons.Filled.BookmarkBorder
+                                            },
+                                            contentDescription = "حفظ الصفحة في المراجع",
+                                            tint = if (currentPage in bookmarkedPages) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
-                                }
-                                if (aiRepository != null && !showAnnotationBar) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shadowElevation = 4.dp,
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(50))
-                                            .clickable { showAiSheet = true }
-                                            .testTag("pdf_ai_fab_pill"),
+
+                                    IconButton(
+                                        onClick = { showBookmarks = true },
+                                        modifier = Modifier.testTag("pdf_bookmarks_list_button"),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        Icon(
+                                            imageVector = Icons.Filled.List,
+                                            contentDescription = "المراجع والانتقال لصفحة",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
+                                    if (aiRepository != null && !showAnnotationBar) {
+                                        IconButton(
+                                            onClick = { showAiSheet = true },
+                                            modifier = Modifier.testTag("pdf_ai_fab_pill"),
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Text(
-                                                text = "لخّص / اسأل الذكي",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                fontWeight = FontWeight.Bold,
+                                                contentDescription = "لخّص / اسأل الذكي",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
                                             )
                                         }
                                     }
