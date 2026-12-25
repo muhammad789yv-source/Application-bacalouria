@@ -164,7 +164,8 @@ fun LibraryScreen(
         val q = searchQuery.trim()
         val matched = base.filter { book ->
             val matchYear = selectedYear == "الكل" || book.academicYear == selectedYear
-            val matchGrade = selectedGrade == "الكل" || book.grade == selectedGrade
+            val matchGrade = selectedGrade == "الكل" ||
+                LibraryDefaults.normalizeGrade(book.grade) == LibraryDefaults.normalizeGrade(selectedGrade)
             val matchTerm = selectedTerm == "الكل" || book.term == selectedTerm
             val matchSubj = selectedSubject == "الكل" || book.subject == selectedSubject
             val matchCat = selectedCategory == "الكل" || book.category == selectedCategory

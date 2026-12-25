@@ -8,6 +8,8 @@ import com.example.data.ChallengeQuestion
 import com.example.data.ChallengeRepository
 import com.example.data.QuizDifficulty
 import com.example.data.UiState
+import com.example.data.aiDiagnostic
+import com.example.data.friendlyAiError
 import com.example.data.friendlyArabicFirestoreError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -96,8 +98,9 @@ class ChallengeViewModel(
                         }
                     }
                     .onFailure { err ->
-                        val reason = err.localizedMessage ?: err.javaClass.simpleName
-                        _lastError.value = "تعذر توليد الأسئلة: $reason"
+                        val friendly = friendlyAiError(err)
+                        val diagnostic = aiDiagnostic(err)
+                        _lastError.value = "تعذر توليد الأسئلة: $friendly (تشخيص: $diagnostic)"
                         onNotify("تعذر توليد الأسئلة.")
                     }
             } finally {

@@ -110,6 +110,43 @@ fun normalizeChatHistory(raw: List<Content>, maxTurns: Int = MAX_HISTORY_TURNS):
 }
 
 /**
+ * وصف تشخيصي قصير: نوع الخطأ ورسالته وسلسلة أسبابه.
+ * الـ SDK بيرجّع أحياناً رسالة عامة زي «Something unexpected happened»،
+ * والوصف ده بيمسك السبب الحقيقي من نوع الاستثناء.
+ */
+fun aiDiagnostic(error: Throwable): String {
+    val parts = ArrayList<String>()
+    var current: Throwable? = error
+    var depth = 0
+    while (current != null && depth < 4) {
+        val rawName = current.javaClass.simpleName.ifBlank {
+            current.javaClass.name.substringAfterLast('.')
+        }
+        val msg = current.message?.trim().orEmpty().take(120)
+        parts += if (msg.isBlank()) rawName else "$rawName: $msg"
+        val next = current.cause
+        current = if (next === current) null else next
+        depth += 1
+    }
+    // بعض أخطاء الـ SDK بتخبي كود الحالة في خاصية جوه الاستثناء.
+    val extras = ArrayList<String>()
+    var probe: Throwable? = error
+    var guard = 0
+    while (probe != null && guard < 3) {
+        for (name in listOf("getCode", "getStatusCode", "getHttpStatus")) {
+            runCatching {
+                val value = probe.javaClass.getMethod(name).invoke(probe)
+                if (value != null) extras += "$name=$value"
+            }
+        }
+        probe = probe.cause
+        guard += 1
+    }
+    val suffix = if (extras.isEmpty()) "" else " [${extras.joinToString(",")}]"
+    return (parts.joinToString(" ← ") + suffix).take(280)
+}
+
+/**
  * Translates Firebase AI / network exceptions into clear, honest Arabic diagnostics.
  */
 fun friendlyAiError(error: Throwable): String {
@@ -137,9 +174,16 @@ fun friendlyAiError(error: Throwable): String {
         "503" in lower || "overloaded" in lower || "high demand" in lower || "unavailable" in lower ->
             "خادم الذكاء الاصطناعي مزدحم حالياً. حاول مرة أخرى خلال ثوانٍ."
         else -> {
-            val detail = message.take(90).takeIf { it.isNotBlank() }
-            if (detail != null) "تعذر تشغيل المساعد الذكي: $detail"
-            else "تعذر الاتصال بالمساعد الذكي. يرجى المحاولة مرة أخرى."
+            val generic = message.isBlank() ||
+                lower.contains("something unexpected") ||
+                lower.contains("unknown error") ||
+                lower.contains("internal")
+            val kind = error.javaClass.simpleName
+            if (generic) {
+                "تعذر تشغيل المساعد الذكي ($kind). التفاصيل: ${aiDiagnostic(error)}"
+            } else {
+                "تعذر تشغيل المساعد الذكي: ${message.take(90)} ($kind)"
+            }
         }
     }
 }
@@ -297,9 +341,12 @@ class AiRepository {
             throw e
         } catch (e: Exception) {
             if (!isTransientFailure(e)) {
-                throw e
+                // حتى لو الخطأ مش مؤقت، بنجرّب الموديل التاني: ممكن الإعداد ده
+                // مش مدعوم على الموديل الأول بس. لو التاني فشل كمان، خطؤه هو اللي بيطلع.
+                Log.w(TAG, "First model failed (non-transient), trying the second anyway: ${aiDiagnostic(e)}", e)
+            } else {
+                Log.w(TAG, "First model hit transient failure; falling back", e)
             }
-            Log.w(TAG, "First model hit transient failure; falling back", e)
         }
         return withTimeout(secondTimeoutMs) { block(secondModel) }
     }
@@ -562,8 +609,8 @@ class AiRepository {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Quiz generation failed", e)
-            Result.failure(e)
+            Log.e(TAG, "Quiz generation failed: ${aiDiagnostic(e)}", e)
+            Result.failure(IllegalStateException(aiDiagnostic(e), e))
         }
     }
 

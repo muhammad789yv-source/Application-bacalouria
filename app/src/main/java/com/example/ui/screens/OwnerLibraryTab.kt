@@ -113,7 +113,8 @@ fun OwnerLibraryTab(
     var academicYear by remember { mutableStateOf(LibraryDefaults.academicYears.first()) }
     var grade by remember { mutableStateOf(LibraryDefaults.grades.first()) }
     var term by remember { mutableStateOf(LibraryDefaults.terms.first()) }
-    var track by remember { mutableStateOf(LibraryDefaults.tracks.first()) }
+    // شيلنا اختيار الشعبة من التطبيق، والقيمة دي بقت ثابتة عشان سجل الكتاب يفضل صالح.
+    val track by remember { mutableStateOf("عام") }
     var category by remember { mutableStateOf(LibraryDefaults.categories[1]) }
     var description by remember { mutableStateOf("") }
     var pdfUrl by remember { mutableStateOf("") }
@@ -236,9 +237,8 @@ fun OwnerLibraryTab(
         title = book.title
         subject = book.subject
         academicYear = book.academicYear
-        grade = book.grade
+        grade = LibraryDefaults.normalizeGrade(book.grade)
         term = book.term
-        track = book.track
         category = book.category
         description = book.description
         pdfUrl = book.pdfUrl
@@ -493,13 +493,6 @@ fun OwnerLibraryTab(
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(LibraryDefaults.categories) { c ->
                 FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c) })
-            }
-        }
-
-        Text("الشعبة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(LibraryDefaults.tracks) { tr ->
-                FilterChip(selected = track == tr, onClick = { track = tr }, label = { Text(tr) })
             }
         }
 

@@ -615,9 +615,8 @@ fun LibraryBookDetailDialog(
                             fontWeight = FontWeight.Bold,
                         )
                         MetaChipRow(label = "السنة الدراسية", value = book.academicYear)
-                        MetaChipRow(label = "الصف", value = book.grade)
+                        MetaChipRow(label = "الصف", value = LibraryDefaults.normalizeGrade(book.grade))
                         MetaChipRow(label = "الترم", value = book.term)
-                        MetaChipRow(label = "الشعبة", value = book.track)
                         val extraInfo = buildList {
                             if (book.pagesCount > 0) add("${book.pagesCount} صفحة")
                             if (!book.fileSizeLabel.isNullOrBlank()) add(book.fileSizeLabel)

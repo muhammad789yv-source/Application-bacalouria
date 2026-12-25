@@ -598,16 +598,6 @@ fun UserProfileScreen(
                             shape = RoundedCornerShape(14.dp),
                         )
 
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(BaccalaureateDefaults.tracks) { t ->
-                                FilterChip(
-                                    selected = track == t,
-                                    onClick = { track = t },
-                                    label = { Text(t) },
-                                )
-                            }
-                        }
-
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedTextField(
                                 value = dailyGoalText,

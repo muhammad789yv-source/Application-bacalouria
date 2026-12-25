@@ -543,11 +543,6 @@ private fun CreateCompetitionDialog(
                         FilterChip(selected = subject == subj, onClick = { subject = subj }, label = { Text(subj) })
                     }
                 }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(listOf("الكل") + BaccalaureateDefaults.tracks) { tr ->
-                        FilterChip(selected = track == tr, onClick = { track = tr }, label = { Text(tr) })
-                    }
-                }
                 OutlinedTextField(
                     value = description,
                     onValueChange = { if (it.length <= 500) description = it },
