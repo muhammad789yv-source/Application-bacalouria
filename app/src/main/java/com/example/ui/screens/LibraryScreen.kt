@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,7 +88,13 @@ import com.example.utils.downloadPdfWithManager
 import com.example.utils.openPdfUrlExternal
 import com.example.utils.resolveDocumentDisplayName
 import com.example.utils.sharePdfBook
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 @Composable
 fun LibraryScreen(
@@ -325,6 +334,12 @@ fun LibraryScreen(
                     text = { Text("جهازي (${localPdfs.size})", maxLines = 1) },
                     icon = { Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 )
+                Tab(
+                    selected = activeTab == 3,
+                    onClick = { activeTab = 3 },
+                    text = { Text("بوتي", maxLines = 1) },
+                    icon = { Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                )
             }
 
             if (activeTab == 2) {
@@ -334,6 +349,8 @@ fun LibraryScreen(
                     onOpenPdf = { viewingLocalPdf = it },
                     onRemovePdf = onRemoveLocalPdf,
                 )
+            } else if (activeTab == 3) {
+                BotLibraryTab(onNotify = onNotify)
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -697,5 +714,371 @@ private fun LocalPdfsTab(
                 }
             }
         }
+    }
+}
+
+// ==================== «بوتي» — كتالوج كتب البوت على تيليجرام ====================
+
+/** كتاب واحد من كتالوج البوت. */
+private data class BotBook(
+    val id: String,
+    val title: String,
+    val description: String,
+    val categoryName: String,
+    val sectionName: String,
+    val isVideo: Boolean,
+)
+
+/**
+ * يقرأ كتالوج البوت من موقع البوت نفسه (طلب GET عام، من غير أي كتابة في قاعدة البيانات)
+ * ويحفظه في الذاكرة بعد أول تحميل، فإعادة فتح التاب مش بتنزّل تاني.
+ */
+private object BotCatalogueApi {
+    private const val ENDPOINT = "https://bacalouria-books-bot.vercel.app/api/miniapp?action=catalog"
+    private const val BOT_LINK_PREFIX = "https://t.me/Bacalouriabot?start=book_"
+
+    @Volatile
+    private var cached: List<BotBook>? = null
+
+    fun deepLinkFor(bookId: String): String = BOT_LINK_PREFIX + Uri.encode(bookId)
+
+    suspend fun load(forceRefresh: Boolean = false): Result<List<BotBook>> = withContext(Dispatchers.IO) {
+        if (!forceRefresh) {
+            cached?.let { return@withContext Result.success(it) }
+        }
+        runCatching {
+            val connection = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 25_000
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    error("تعذر تحميل كتالوج البوت (كود $code). جرّب تاني بعد شوية.")
+                }
+                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parse(body)
+            } finally {
+                runCatching { connection.disconnect() }
+            }
+        }
+    }
+
+    private fun parse(raw: String): List<BotBook> {
+        val root = JSONObject(raw)
+
+        val sectionNames = HashMap<String, String>()
+        val sections = root.optJSONArray("sections")
+        if (sections != null) {
+            for (i in 0 until sections.length()) {
+                val item = sections.optJSONObject(i) ?: continue
+                val id = item.optString("id")
+                if (id.isNotEmpty()) sectionNames[id] = item.optString("name")
+            }
+        }
+
+        val categoryNames = HashMap<String, String>()
+        val categorySection = HashMap<String, String>()
+        val categories = root.optJSONArray("categories")
+        if (categories != null) {
+            for (i in 0 until categories.length()) {
+                val item = categories.optJSONObject(i) ?: continue
+                val id = item.optString("id")
+                if (id.isEmpty()) continue
+                categoryNames[id] = item.optString("name")
+                categorySection[id] = item.optString("sectionId")
+            }
+        }
+
+        val booksArray = root.optJSONArray("books") ?: JSONArray()
+        val result = ArrayList<BotBook>(booksArray.length())
+        for (i in 0 until booksArray.length()) {
+            val item = booksArray.optJSONObject(i) ?: continue
+            val id = item.optString("id").trim()
+            val title = item.optString("t").trim()
+            if (id.isEmpty() || title.isEmpty()) continue
+            val categoryId = item.optString("c")
+            result.add(
+                BotBook(
+                    id = id,
+                    title = title,
+                    description = item.optString("d").trim(),
+                    categoryName = categoryNames[categoryId].orEmpty().ifBlank { "كتب عامة" },
+                    sectionName = sectionNames[categorySection[categoryId].orEmpty()].orEmpty()
+                        .ifBlank { "البكالوريا" },
+                    isVideo = item.optString("k") == "v",
+                ),
+            )
+        }
+        val sorted = result.sortedBy { it.title }
+        cached = sorted
+        return sorted
+    }
+}
+
+@Composable
+private fun ColumnScope.BotLibraryTab(onNotify: (String) -> Unit) {
+    val context = LocalContext.current
+    var catalogueState by remember { mutableStateOf<UiState<List<BotBook>>>(UiState.Loading) }
+    var query by remember { mutableStateOf("") }
+    var selectedSection by remember { mutableStateOf("الكل") }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadKey) {
+        catalogueState = UiState.Loading
+        BotCatalogueApi.load(forceRefresh = reloadKey > 0)
+            .onSuccess { catalogueState = UiState.Success(it) }
+            .onFailure {
+                catalogueState = UiState.Error(
+                    it.localizedMessage ?: "تعذر تحميل كتالوج البوت. اتأكد من الإنترنت وجرّب تاني.",
+                )
+            }
+    }
+
+    val currentState = catalogueState
+    val allBooks = (currentState as? UiState.Success)?.data.orEmpty()
+    val sectionFilters = remember(allBooks) {
+        listOf("الكل") + allBooks.map { it.sectionName }.distinct()
+    }
+    val visibleBooks = remember(allBooks, query, selectedSection) {
+        val q = query.trim()
+        allBooks.filter { book ->
+            val matchSection = selectedSection == "الكل" || book.sectionName == selectedSection
+            val matchQuery = q.isEmpty() ||
+                book.title.contains(q, ignoreCase = true) ||
+                book.description.contains(q, ignoreCase = true) ||
+                book.categoryName.contains(q, ignoreCase = true) ||
+                book.sectionName.contains(q, ignoreCase = true)
+            matchSection && matchQuery
+        }
+    }
+
+    val openInBot: (BotBook) -> Unit = { book ->
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(BotCatalogueApi.deepLinkFor(book.id)))
+        runCatching { context.startActivity(intent) }
+            .onFailure { onNotify("مفيش تطبيق على الجهاز يفتح تيليجرام. نزّل تيليجرام الأول.") }
+    }
+
+    LazyColumn(
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Send,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "كتب بوتي على تيليجرام",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Text(
+                        text = "كل كتب البوت في مكان واحد. اضغط على أي كتاب وهيفتحلك البوت على طول عشان تنزّله من تيليجرام، وبعدها افتحه من تاب «جهازي» في المكتبة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    if (allBooks.isNotEmpty()) {
+                        Text(
+                            text = "${allBooks.size} كتاب متاح دلوقتي",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("ابحث باسم الكتاب أو المادة...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bot_search_input"),
+            )
+        }
+
+        if (sectionFilters.size > 1) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(sectionFilters) { section ->
+                        FilterChip(
+                            selected = selectedSection == section,
+                            onClick = { selectedSection = section },
+                            label = { Text(section) },
+                        )
+                    }
+                }
+            }
+        }
+
+        when (currentState) {
+            UiState.Loading -> item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.5.dp)
+                }
+            }
+
+            is UiState.Error -> item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = currentState.message,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        OutlinedButton(
+                            onClick = { reloadKey += 1 },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Text("جرّب تاني")
+                        }
+                    }
+                }
+            }
+
+            is UiState.Success -> {
+                if (visibleBooks.isEmpty()) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LibraryBooks,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                modifier = Modifier.size(52.dp),
+                            )
+                            Text(
+                                text = "مفيش كتاب مطابق للبحث",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "جرّب كلمة تانية أو اختار «الكل» في الفلتر.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    items(visibleBooks, key = { it.id }) { book ->
+                        BotBookCard(book = book, onOpen = { openInBot(book) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotBookCard(book: BotBook, onOpen: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = book.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (book.description.isNotBlank()) {
+                Text(
+                    text = book.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BotTag(book.categoryName)
+                BotTag(book.sectionName)
+                if (book.isVideo) BotTag("فيديو")
+            }
+            Button(
+                onClick = onOpen,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("افتح في تيليجرام", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotTag(text: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
     }
 }
