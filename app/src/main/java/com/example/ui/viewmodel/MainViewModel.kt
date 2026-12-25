@@ -40,7 +40,7 @@ class MainViewModel(
     private val _isAdmin = MutableStateFlow(false)
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
 
-    private val _isPrimaryOwner = MutableStateFlow(repository.isPrimaryOwnerSession())
+    private val _isPrimaryOwner = MutableStateFlow(false)
     val isPrimaryOwner: StateFlow<Boolean> = _isPrimaryOwner.asStateFlow()
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
@@ -61,7 +61,7 @@ class MainViewModel(
                 Log.w(TAG, "ensureProfileExists failed", err)
                 _snackbarMessage.value = friendlyArabicFirestoreError(err)
             }
-        _isPrimaryOwner.value = repository.isPrimaryOwnerSession()
+        _isPrimaryOwner.value = repository.checkIsPrimaryOwner(currentUserId)
         _isAdmin.value = repository.checkIsAdmin(currentUserId)
     }
 

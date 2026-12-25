@@ -11,9 +11,7 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 const OWNER_UID = "owner_harbawi";
-const OWNER_EMAIL = "mhmdrmdanalhrbawy03@gmail.com";
 const SECONDARY_ADMIN_UID = "admin_dev";
-const SECONDARY_ADMIN_EMAIL = "muhammad789yv@gmail.com";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -46,6 +44,21 @@ function pastDate(msAgo = 5000) {
   return new Date(Date.now() - msAgo);
 }
 
+// Admin identity lives in the admins/{uid} registry now. Rules only let the owner
+// manage it, so tests seed it with rules disabled.
+async function seedAdminRegistry(entries) {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    for (const [uid, role] of entries) {
+      await adminDb.collection("admins").doc(uid).set({
+        uid,
+        role,
+        addedAt: pastDate(10000),
+      });
+    }
+  });
+}
+
 test("Unauthenticated users cannot read or write any collection", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
@@ -58,16 +71,17 @@ test("Unauthenticated users cannot read or write any collection", async () => {
   await assertFails(unauthDb.collection("library_books").where("published", "==", true).get());
 });
 
-test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accounts", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+test("Registry owner manages admins and user accounts", async () => {
+  await seedAdminRegistry([
+    [OWNER_UID, "OWNER"],
+    [SECONDARY_ADMIN_UID, "MODERATOR"],
+  ]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  // A token carrying a familiar email address now grants nothing on its own.
   const spoofedOwnerDb = testEnv
-    .authenticatedContext("spoof_owner", { email: OWNER_EMAIL, email_verified: false })
+    .authenticatedContext("spoof_owner", { email: "owner@example.com", email_verified: true })
     .firestore();
-  const secondaryAdminDb = testEnv
-    .authenticatedContext(SECONDARY_ADMIN_UID, { email: SECONDARY_ADMIN_EMAIL, email_verified: true })
-    .firestore();
+  const secondaryAdminDb = testEnv.authenticatedContext(SECONDARY_ADMIN_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = pastDate(10000);
 
@@ -94,7 +108,7 @@ test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accoun
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ role: "OWNER", updatedAt: pastDate(1000) }));
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ accountStatus: "BANNED", updatedAt: pastDate(1000) }));
 
-  // Spoofed unverified owner denied
+  // A matching email claim alone is not an admin
   await assertFails(spoofedOwnerDb.collection("users").get());
   await assertFails(
     spoofedOwnerDb.collection("admins").doc(BOB_UID).set({
@@ -135,7 +149,7 @@ test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accoun
       uid: BOB_UID,
       email: "bob@example.com",
       displayName: "باسم",
-      addedBy: OWNER_EMAIL,
+      addedBy: OWNER_UID,
       addedAt: created,
     })
   );
@@ -144,9 +158,8 @@ test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accoun
 });
 
 test("Student group chat: active post, role spoof blocked, muted blocked, chat lock enforced, owner pins", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -313,9 +326,8 @@ test("Student group chat: active post, role spoof blocked, muted blocked, chat l
 });
 
 test("Forum posts, replies, and UGC reports moderation", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -399,9 +411,8 @@ test("Forum posts, replies, and UGC reports moderation", async () => {
 });
 
 test("Public resources and backlog lessons remain strictly scoped", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -488,9 +499,8 @@ test("AI conversations and messages are strictly owner-scoped", async () => {
 });
 
 test("Competitions, question bank, and single official entry leaderboard rules", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -600,9 +610,8 @@ test("Competitions, question bank, and single official entry leaderboard rules",
 });
 
 test("PDF Library books and owner-scoped saved bookmarks rules", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -708,15 +717,18 @@ test("PDF Library books and owner-scoped saved bookmarks rules", async () => {
   await assertSucceeds(ownerDb.collection("library_books").doc("book_1").delete());
 });
 
-test("Forum media attachments validation and case-insensitive owner email", async () => {
-  const ownerUpperDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: "Mhmdrmdanalhrbawy03@Gmail.com", email_verified: true })
-    .firestore();
+test("Forum media attachments validation and email claims granting no admin power", async () => {
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerUpperDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = pastDate(10000);
 
-  // Case-insensitive owner check works
+  // The registry is what grants admin, not the email on the token
   await assertSucceeds(ownerUpperDb.collection("users").get());
+  const emailClaimDb = testEnv
+    .authenticatedContext("email_claim", { email: "Mhmdrmdanalhrbawy03@Gmail.com", email_verified: true })
+    .firestore();
+  await assertFails(emailClaimDb.collection("users").get());
 
   // Valid image attachment in group chat
   await assertSucceeds(
@@ -828,9 +840,8 @@ test("Forum media attachments validation and case-insensitive owner email", asyn
 });
 
 test("Chunked file_blobs uploads and direct-uploaded library books/covers", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
