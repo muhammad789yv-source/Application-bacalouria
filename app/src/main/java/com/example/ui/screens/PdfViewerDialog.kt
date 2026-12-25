@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
+import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.compose.animation.AnimatedVisibility
@@ -20,6 +21,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -38,6 +41,10 @@ import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -53,6 +60,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -74,10 +82,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clipToBounds
+
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -85,12 +97,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,28 +117,144 @@ import com.example.utils.PdfAnnotationStore
 import com.example.utils.PdfPoint
 import com.example.utils.PdfStroke
 import com.example.utils.PdfTool
+import com.example.utils.FittedPageBounds
+
 import com.example.utils.computeFittedPageBounds
 import com.example.utils.strokeContainsNormalizedPoint
+import kotlin.math.roundToInt
+import org.json.JSONObject
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val PEN_COLORS = listOf(
-    Color(0xFFDC2626), // Red
-    Color(0xFF2563EB), // Blue
-    Color(0xFF16A34A), // Green
-    Color(0xFF7C3AED), // Violet
-    Color(0xFF0F172A), // Deep Ink
-    Color(0xFFEA580C), // Orange
+    Color(0xFFDC2626), // أحمر
+    Color(0xFF2563EB), // أزرق
+    Color(0xFF16A34A), // أخضر
+    Color(0xFF7C3AED), // بنفسجي
+    Color(0xFF0F172A), // حبر غامق
+    Color(0xFFEA580C), // برتقالي
+    Color(0xFF0EA5E9), // سماوي
+    Color(0xFFDB2777), // بمبي غامق
+    Color(0xFF65A30D), // زيتي
+    Color(0xFF78350F), // بني
+    Color(0xFF0F766E), // أخضر مزرق
 )
 
 private val HIGHLIGHTER_COLORS = listOf(
-    Color(0xFFFACC15), // Classic Yellow
-    Color(0xFF4ADE80), // Mint Green
-    Color(0xFF60A5FA), // Sky Blue
-    Color(0xFFF472B6), // Rose Pink
-    Color(0xFFFB923C), // Soft Orange
+    Color(0xFFFACC15), // أصفر
+    Color(0xFF4ADE80), // أخضر نعناعي
+    Color(0xFF60A5FA), // أزرق سماوي
+    Color(0xFFF472B6), // وردي
+    Color(0xFFFB923C), // برتقالي فاتح
+    Color(0xFFA78BFA), // ليلكي
+    Color(0xFF2DD4BF), // تركواز
+    Color(0xFFE5E7EB), // رمادي فاتح
 )
+
+/** مصفوفة عكس الألوان: صفحة PDF بيضاء بنص أسود تتحول لخلفية غامقة بنص فاتح للقراءة الليلية. */
+private val NIGHT_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
+
+/** يرسم صفحة من الملف بالدقة المناسبة لدرجة التكبير المطلوبة. */
+private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int, renderStep: Float): Bitmap? = runCatching {
+    synchronized(renderer) {
+        renderer.openPage(pageIndex).use { page ->
+            val scale = ((1440f * renderStep) / page.width.coerceAtLeast(1)).coerceIn(1f, 4.5f)
+            val width = (page.width * scale).toInt().coerceIn(300, 3000)
+            val height = (page.height * scale).toInt().coerceIn(400, 4200)
+            // RGB_565 نصّ الذاكرة: صفحات PDF نص أبيض على أبيض، مش محتاجة قناة شفافية.
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+            bmp.eraseColor(android.graphics.Color.WHITE)
+            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp
+        }
+    }
+}.getOrNull()
+
+/** كاش صغير لآخر الصفحات المترندرة، عشان الرجوع والرجوع للأمام يبقوا فوريين. */
+private object PdfPageCache {
+    private const val MAX_PAGES = 3
+
+    private val entries = object : LinkedHashMap<Int, Bitmap>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Bitmap>?): Boolean =
+            size > MAX_PAGES
+    }
+
+    @Synchronized
+    fun get(page: Int): Bitmap? = entries[page]
+
+    @Synchronized
+    fun put(page: Int, bitmap: Bitmap) {
+        entries[page] = bitmap
+    }
+}
+
+/**
+ * تفضيلات قارئ PDF: الوضع الليلي وآخر صفحة لكل ملف.
+ * بتتخزن في ملف JSON صغير جوه مساحة التطبيق، عشان تفضل بعد قفل التطبيق.
+ */
+private object PdfReaderPrefs {
+    private const val FILE_NAME = "pdf_reader_prefs.json"
+
+    private fun read(context: Context): JSONObject = runCatching {
+        val file = File(context.filesDir, FILE_NAME)
+        if (file.exists()) JSONObject(file.readText(Charsets.UTF_8)) else JSONObject()
+    }.getOrDefault(JSONObject())
+
+    private fun write(context: Context, json: JSONObject) {
+        runCatching { File(context.filesDir, FILE_NAME).writeText(json.toString(), Charsets.UTF_8) }
+    }
+
+    fun nightMode(context: Context): Boolean = read(context).optBoolean("night", false)
+
+    fun setNightMode(context: Context, enabled: Boolean) {
+        val json = read(context)
+        runCatching { json.put("night", enabled) }
+        write(context, json)
+    }
+
+    fun bookmarks(context: Context, docKey: String): Set<Int> {
+        val array = read(context).optJSONObject("marks")?.optJSONArray(docKey) ?: return emptySet()
+        val result = HashSet<Int>(array.length())
+        for (i in 0 until array.length()) {
+            result.add(array.optInt(i, -1))
+        }
+        return result.filter { it >= 0 }.toSet()
+    }
+
+    fun setBookmarks(context: Context, docKey: String, pages: Set<Int>) {
+        val json = read(context)
+        val marks = json.optJSONObject("marks") ?: JSONObject().also { fresh ->
+            runCatching { json.put("marks", fresh) }
+        }
+        runCatching {
+            marks.put(docKey, org.json.JSONArray().apply { pages.sorted().forEach { put(it) } })
+        }
+        write(context, json)
+    }
+
+    fun lastPage(context: Context, docKey: String): Int =
+        read(context).optJSONObject("last")?.optInt(docKey, 0) ?: 0
+
+    fun setLastPage(context: Context, docKey: String, page: Int) {
+        val json = read(context)
+        val last = json.optJSONObject("last") ?: JSONObject().also { fresh ->
+            runCatching { json.put("last", fresh) }
+        }
+        runCatching { last.put(docKey, page) }
+        write(context, json)
+    }
+}
 
 @Composable
 fun PdfViewerDialog(
@@ -148,7 +280,13 @@ fun PdfViewerDialog(
     val docKey = remember(uri, title) { PdfAnnotationStore.documentKey(uri, title) }
 
     var pageCount by remember(uri) { mutableIntStateOf(0) }
-    var currentPage by remember(uri) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
+    // بيفتح على آخر صفحة كان بيقرأها في نفس الملف، ولو مفيش، على الصفحة المطلوبة.
+    var currentPage by remember(uri) {
+        mutableIntStateOf(
+            PdfReaderPrefs.lastPage(context, docKey).takeIf { it > 0 } ?: initialPage.coerceAtLeast(0),
+        )
+    }
+    var nightMode by remember { mutableStateOf(PdfReaderPrefs.nightMode(context)) }
     var renderedBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(uri) { mutableStateOf(true) }
     var errorMessage by remember(uri) { mutableStateOf<String?>(null) }
@@ -170,9 +308,19 @@ fun PdfViewerDialog(
     // Zoom & pan state (active in PAN mode)
     var zoomScale by remember(uri, currentPage) { mutableFloatStateOf(1f) }
     var panOffset by remember(uri, currentPage) { mutableStateOf(Offset.Zero) }
+    // مساحة العرض المتاحة للصفحة، ونسبة أبعاد الصفحة. التكبير بيغيّر مقاس الصفحة الحقيقي
+    // بدل ما يكبّر الرسم بس، عشان اللمس والقلم يتبعوا نفس اللي شايفه المستخدم.
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var pageAspect by remember(uri) { mutableFloatStateOf(0f) }
+    val localDensity = LocalDensity.current
 
     // In-reader AI Companion sheet
     var showAiSheet by remember { mutableStateOf(false) }
+
+    // المراجع: صفحات محفوظة لكل ملف، وقائمة للتنقل السريع.
+    var bookmarkedPages by remember(docKey) { mutableStateOf(PdfReaderPrefs.bookmarks(context, docKey)) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var jumpPageText by remember { mutableStateOf("") }
 
     val rendererHolder = remember(uri) {
         var fd: ParcelFileDescriptor? = null
@@ -208,38 +356,49 @@ fun PdfViewerDialog(
         }
     }
 
+    LaunchedEffect(currentPage, docKey, pageCount) {
+        if (pageCount > 0) PdfReaderPrefs.setLastPage(context, docKey, currentPage)
+    }
+
     LaunchedEffect(docKey) {
         annotatedPages = withContext(Dispatchers.IO) {
             PdfAnnotationStore.annotatedPageIndices(context, docKey)
         }
     }
 
+    // بنعيد رندر الصفحة على درجات محددة من التكبير بدل كل حركة، عشان التكبير يبان حاد.
+    val renderStep = when {
+        zoomScale <= 1.05f -> 1f
+        zoomScale <= 1.6f -> 1.6f
+        zoomScale <= 2.2f -> 2.2f
+        zoomScale <= 2.8f -> 2.8f
+        else -> 3.5f
+    }
+
     // Load PDF page + persisted annotations for that page
-    LaunchedEffect(rendererHolder, currentPage, docKey) {
+    LaunchedEffect(rendererHolder, currentPage, docKey, renderStep) {
         val renderer = rendererHolder.second ?: return@LaunchedEffect
         if (renderer.pageCount <= 0) {
             errorMessage = "الملف لا يحتوي على صفحات قابلة للعرض."
             isLoading = false
             return@LaunchedEffect
         }
-        isLoading = true
+        // مش بنعرض مؤشر التحميل لو فيه صفحة معروضة بالفعل (إعادة رندر التكبير مثلاً).
+        isLoading = renderedBitmap == null
         inProgressStroke = null
         val targetIndex = currentPage.coerceIn(0, renderer.pageCount - 1)
+        val baseRender = renderStep <= 1.05f
         val bitmap = withContext(Dispatchers.IO) {
-            runCatching {
-                synchronized(renderer) {
-                    renderer.openPage(targetIndex).use { page ->
-                        val scale = (1440f / page.width.coerceAtLeast(1)).coerceIn(1f, 2.6f)
-                        val width = (page.width * scale).toInt().coerceIn(300, 1800)
-                        val height = (page.height * scale).toInt().coerceIn(400, 2600)
-                        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        bmp.eraseColor(android.graphics.Color.WHITE)
-                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        bmp
-                    }
-                }
-            }.getOrNull()
+            val cached = if (baseRender) PdfPageCache.get(targetIndex) else null
+            if (cached != null) {
+                cached
+            } else {
+                val fresh = renderPdfPage(renderer, targetIndex, renderStep)
+                if (fresh != null && baseRender) PdfPageCache.put(targetIndex, fresh)
+                fresh
+            }
         }
+        bitmap?.let { pageAspect = it.height.toFloat() / it.width.toFloat() }
         val loadedStrokes = PdfAnnotationStore.loadPageStrokes(context, docKey, targetIndex)
         pageStrokes.clear()
         pageStrokes.addAll(loadedStrokes)
@@ -250,6 +409,28 @@ fun PdfViewerDialog(
             errorMessage = "تعذر عرض هذه الصفحة من الملف."
         }
         isLoading = false
+        // بنجهّز الصفحة اللي بعدها في الخلفية، فالتقليب للأمام يبقى فوري.
+        if (baseRender) {
+            val nextIndex = targetIndex + 1
+            if (nextIndex < renderer.pageCount && PdfPageCache.get(nextIndex) == null) {
+                scope.launch(Dispatchers.IO) {
+                    renderPdfPage(renderer, nextIndex, 1f)?.let { PdfPageCache.put(nextIndex, it) }
+                }
+            }
+        }
+    }
+
+    fun clampPanToZoom(zoom: Float) {
+        val cw = containerSize.width.toFloat()
+        val ch = containerSize.height.toFloat()
+        if (cw <= 0f || ch <= 0f || pageAspect <= 0f) return
+        val baseWidth = minOf(cw, ch / pageAspect)
+        val maxX = ((baseWidth * zoom) - cw).coerceAtLeast(0f) / 2f
+        val maxY = (((baseWidth / pageAspect) * zoom) - ch).coerceAtLeast(0f) / 2f
+        panOffset = Offset(
+            x = panOffset.x.coerceIn(-maxX, maxX),
+            y = panOffset.y.coerceIn(-maxY, maxY),
+        )
     }
 
     fun persistCurrentPage() {
@@ -528,24 +709,45 @@ fun PdfViewerDialog(
 
                         renderedBitmap != null -> {
                             val bmp = renderedBitmap!!
-                            val bounds = remember(canvasBoxSize, bmp.width, bmp.height) {
-                                computeFittedPageBounds(
-                                    containerW = canvasBoxSize.width.toFloat(),
-                                    containerH = canvasBoxSize.height.toFloat(),
-                                    bitmapW = bmp.width,
-                                    bitmapH = bmp.height,
+                            val aspect = if (pageAspect > 0f) pageAspect else bmp.height.toFloat() / bmp.width.toFloat()
+                            val baseWidth = if (containerSize.width > 0 && containerSize.height > 0) {
+                                minOf(containerSize.width.toFloat(), containerSize.height / aspect)
+                            } else {
+                                1f
+                            }
+                            val pageWidthPx = (baseWidth * zoomScale).coerceAtLeast(1f)
+                            val pageHeightPx = ((baseWidth / aspect) * zoomScale).coerceAtLeast(1f)
+                            // الكانفس بقى هو الصفحة نفسها، فالإحداثيات بتبدأ من صفر وتنتهي عند مقاس الصفحة.
+                            val bounds = remember(canvasBoxSize) {
+                                FittedPageBounds(
+                                    left = 0f,
+                                    top = 0f,
+                                    width = canvasBoxSize.width.toFloat().coerceAtLeast(1f),
+                                    height = canvasBoxSize.height.toFloat().coerceAtLeast(1f),
                                 )
                             }
 
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer(
-                                        scaleX = zoomScale,
-                                        scaleY = zoomScale,
-                                        translationX = panOffset.x,
-                                        translationY = panOffset.y,
+                                    .clipToBounds()
+                                    .onSizeChanged { containerSize = it },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                            Box(
+                                modifier = Modifier
+                                    .then(
+                                        if (containerSize.width <= 0 || containerSize.height <= 0) {
+                                            // أول إطار قبل ما نعرف مساحة العرض: خليها تملأ المساحة بدل مقاس 1 بكسل.
+                                            Modifier.fillMaxSize()
+                                        } else {
+                                            Modifier.size(
+                                                width = with(localDensity) { pageWidthPx.toDp() },
+                                                height = with(localDensity) { pageHeightPx.toDp() },
+                                            )
+                                        },
                                     )
+                                    .offset { IntOffset(panOffset.x.roundToInt(), panOffset.y.roundToInt()) }
                                     .onSizeChanged { canvasBoxSize = it }
                                     .then(
                                         if (activeTool == PdfTool.PAN) {
@@ -556,8 +758,12 @@ fun PdfViewerDialog(
                                                     if (nextZoom <= 1.01f) {
                                                         panOffset = Offset.Zero
                                                     } else {
-                                                        val maxPanX = size.width * (nextZoom - 1f) / 2f
-                                                        val maxPanY = size.height * (nextZoom - 1f) / 2f
+                                                        val cw = containerSize.width.toFloat()
+                                                        val ch = containerSize.height.toFloat()
+                                                        val a = if (pageAspect > 0f) pageAspect else 1f
+                                                        val bw = if (cw > 0f && ch > 0f) minOf(cw, ch / a) else 1f
+                                                        val maxPanX = ((bw * nextZoom) - cw).coerceAtLeast(0f) / 2f
+                                                        val maxPanY = (((bw / a) * nextZoom) - ch).coerceAtLeast(0f) / 2f
                                                         panOffset = Offset(
                                                             x = (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
                                                             y = (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY),
@@ -575,6 +781,7 @@ fun PdfViewerDialog(
                                     bitmap = bmp.asImageBitmap(),
                                     contentDescription = "صفحة ${currentPage + 1} من $title",
                                     contentScale = ContentScale.Fit,
+                                    colorFilter = if (nightMode) NIGHT_PAGE_FILTER else null,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -712,6 +919,79 @@ fun PdfViewerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                    shadowElevation = 3.dp,
+                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val page = currentPage
+                                                val updated = if (page in bookmarkedPages) {
+                                                    bookmarkedPages - page
+                                                } else {
+                                                    bookmarkedPages + page
+                                                }
+                                                bookmarkedPages = updated
+                                                PdfReaderPrefs.setBookmarks(context, docKey, updated)
+                                            },
+                                            modifier = Modifier.testTag("pdf_bookmark_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (currentPage in bookmarkedPages) {
+                                                    Icons.Filled.Bookmark
+                                                } else {
+                                                    Icons.Filled.BookmarkBorder
+                                                },
+                                                contentDescription = "حفظ الصفحة في المراجع",
+                                                tint = if (currentPage in bookmarkedPages) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { showBookmarks = true },
+                                            modifier = Modifier.testTag("pdf_bookmarks_list_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.List,
+                                                contentDescription = "المراجع والانتقال لصفحة",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                    shadowElevation = 3.dp,
+                                    border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            nightMode = !nightMode
+                                            PdfReaderPrefs.setNightMode(context, nightMode)
+                                        },
+                                        modifier = Modifier.testTag("pdf_night_mode_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DarkMode,
+                                            contentDescription = "الوضع الليلي",
+                                            tint = if (nightMode) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
                                 if (activeTool == PdfTool.PAN) {
                                     Surface(
                                         shape = RoundedCornerShape(50),
@@ -724,7 +1004,7 @@ fun PdfViewerDialog(
                                                 enabled = zoomScale > 1.01f,
                                                 onClick = {
                                                     zoomScale = (zoomScale - 0.4f).coerceAtLeast(1f)
-                                                    if (zoomScale <= 1.01f) panOffset = Offset.Zero
+                                                    if (zoomScale <= 1.01f) panOffset = Offset.Zero else clampPanToZoom(zoomScale)
                                                 },
                                             ) {
                                                 Icon(Icons.Filled.ZoomOut, contentDescription = "تصغير الصفحة", modifier = Modifier.size(18.dp))
@@ -742,7 +1022,10 @@ fun PdfViewerDialog(
                                             )
                                             IconButton(
                                                 enabled = zoomScale < 3.4f,
-                                                onClick = { zoomScale = (zoomScale + 0.4f).coerceAtMost(3.5f) },
+                                                onClick = {
+                                                    zoomScale = (zoomScale + 0.4f).coerceAtMost(3.5f)
+                                                    clampPanToZoom(zoomScale)
+                                                },
                                             ) {
                                                 Icon(Icons.Filled.ZoomIn, contentDescription = "تكبير الصفحة", modifier = Modifier.size(18.dp))
                                             }
@@ -781,6 +1064,7 @@ fun PdfViewerDialog(
                                     }
                                 }
                             }
+                            }
                         }
                     }
 
@@ -812,9 +1096,17 @@ fun PdfViewerDialog(
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
+                            // السلايدر بيمشي محلياً، والصفحة بتتغير مرة واحدة لما الصباع يتشال،
+                            // عشان ما نعملش رندر جديد لكل حركة صغيرة.
+                            var sliderPage by remember(currentPage, pageCount) {
+                                mutableFloatStateOf(currentPage.toFloat())
+                            }
                             Slider(
-                                value = currentPage.toFloat(),
-                                onValueChange = { currentPage = it.toInt().coerceIn(0, pageCount - 1) },
+                                value = sliderPage,
+                                onValueChange = { sliderPage = it },
+                                onValueChangeFinished = {
+                                    currentPage = sliderPage.toInt().coerceIn(0, pageCount - 1)
+                                },
                                 valueRange = 0f..(pageCount - 1).toFloat(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -877,6 +1169,83 @@ fun PdfViewerDialog(
             },
         )
     }
+
+        if (showBookmarks) {
+            AlertDialog(
+                onDismissRequest = { showBookmarks = false },
+                title = { Text("المراجع والانتقال", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (bookmarkedPages.isEmpty()) {
+                                "مفيش صفحات محفوظة في الملف ده. اضغط أيقونة العلامة عشان تحفظ الصفحة اللي انت فيها."
+                            } else {
+                                "الصفحات المحفوظة (${bookmarkedPages.size})"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        bookmarkedPages.sorted().forEach { page ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                TextButton(onClick = {
+                                    currentPage = page.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                                    showBookmarks = false
+                                }) {
+                                    Text("صفحة ${page + 1}")
+                                }
+                                IconButton(onClick = {
+                                    val updated = bookmarkedPages - page
+                                    bookmarkedPages = updated
+                                    PdfReaderPrefs.setBookmarks(context, docKey, updated)
+                                }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteOutline,
+                                        contentDescription = "حذف الصفحة من المراجع",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = jumpPageText,
+                                onValueChange = { value ->
+                                    jumpPageText = value.filter { it.isDigit() }.take(5)
+                                },
+                                label = { Text("اذهب لصفحة") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = {
+                                    val target = jumpPageText.toIntOrNull()
+                                    if (target != null && target >= 1) {
+                                        currentPage = (target - 1).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                                        jumpPageText = ""
+                                        showBookmarks = false
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("اذهب")
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showBookmarks = false }) { Text("إغلاق") }
+                },
+            )
+        }
 
     if (showAiSheet && aiRepository != null) {
         PdfAiSheet(
