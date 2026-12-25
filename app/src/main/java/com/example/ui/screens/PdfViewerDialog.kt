@@ -516,7 +516,7 @@ fun PdfViewerDialog(
         if (cw <= 0f || ch <= 0f || pageAspect <= 0f) return
         val baseWidth = cw
         val maxX = ((baseWidth * zoom) - cw).coerceAtLeast(0f) / 2f
-        val maxY = (((baseWidth / pageAspect) * zoom) - ch).coerceAtLeast(0f) / 2f
+        val maxY = (((baseWidth * pageAspect) * zoom) - ch).coerceAtLeast(0f) / 2f
         panOffset = Offset(
             x = panOffset.x.coerceIn(-maxX, maxX),
             y = panOffset.y.coerceIn(-maxY, maxY),
@@ -887,7 +887,9 @@ fun PdfViewerDialog(
                                 1f
                             }
                             val pageWidthPx = (baseWidth * zoomScale).coerceAtLeast(1f)
-                            val pageHeightPx = ((baseWidth / aspect) * zoomScale).coerceAtLeast(1f)
+                            // ارتفاع الصفحة = العرض × نسبة الأبعاد. كانت مقسومة، فالصفحة كانت بتتحسب
+                            // أقصر من حقيقتها، فالصورة بتتصغّر جوه الصندوق ومفيش مساحة تحريك رأسية.
+                            val pageHeightPx = ((baseWidth * aspect) * zoomScale).coerceAtLeast(1f)
                             // الكانفس بقى هو الصفحة نفسها، فالإحداثيات بتبدأ من صفر وتنتهي عند مقاس الصفحة.
                             val bounds = remember(canvasBoxSize) {
                                 FittedPageBounds(
@@ -911,20 +913,18 @@ fun PdfViewerDialog(
                                                 detectTransformGestures { _, pan, zoom, _ ->
                                                     val nextZoom = (zoomScale * zoom).coerceIn(1f, MAX_PDF_ZOOM)
                                                     zoomScale = nextZoom
-                                                    if (nextZoom <= 1.01f) {
-                                                        panOffset = Offset.Zero
-                                                    } else {
-                                                        val cw = containerSize.width.toFloat()
-                                                        val ch = containerSize.height.toFloat()
-                                                        val a = if (pageAspect > 0f) pageAspect else 1f
-                                                        val bw = if (cw > 0f && ch > 0f) cw else 1f
-                                                        val maxPanX = ((bw * nextZoom) - cw).coerceAtLeast(0f) / 2f
-                                                        val maxPanY = (((bw / a) * nextZoom) - ch).coerceAtLeast(0f) / 2f
-                                                        panOffset = Offset(
-                                                            x = (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
-                                                            y = (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY),
-                                                        )
-                                                    }
+                                                    // مش بنصفّر الإزاحة عند 100%: في وضع العرض الكامل الصفحة
+                                                    // بتكون أطول من الإطار (وكذلك في الوضع الأفقي)، ولازم تتحرك رأسياً.
+                                                    val cw = containerSize.width.toFloat()
+                                                    val ch = containerSize.height.toFloat()
+                                                    val a = if (pageAspect > 0f) pageAspect else 1f
+                                                    val bw = if (cw > 0f && ch > 0f) cw else 1f
+                                                    val maxPanX = ((bw * nextZoom) - cw).coerceAtLeast(0f) / 2f
+                                                    val maxPanY = (((bw * a) * nextZoom) - ch).coerceAtLeast(0f) / 2f
+                                                    panOffset = Offset(
+                                                        x = (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
+                                                        y = (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY),
+                                                    )
                                                 }
                                             }
                                         } else {
@@ -1345,7 +1345,7 @@ fun PdfViewerDialog(
                                         enabled = zoomScale > 1.01f,
                                         onClick = {
                                             zoomScale = (zoomScale - 0.5f).coerceAtLeast(1f)
-                                            if (zoomScale <= 1.01f) panOffset = Offset.Zero else clampPanToZoom(zoomScale)
+                                            clampPanToZoom(zoomScale)
                                         },
                                     ) {
                                         Icon(Icons.Filled.ZoomOut, "تصغير الصفحة", Modifier.size(18.dp))
