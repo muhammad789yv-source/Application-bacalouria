@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
@@ -51,6 +52,8 @@ import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -126,6 +129,7 @@ import kotlin.math.roundToInt
 import org.json.JSONObject
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -297,6 +301,8 @@ fun PdfViewerDialog(
 
     // Annotation toolbar & state
     var showAnnotationBar by remember { mutableStateOf(false) }
+    // أشرطة القارئ (القلم + الصفحات) بتتفتح وتتقفل بمقبض صغير، عشان الصفحة تفضل واضحة.
+    var barsExpanded by remember { mutableStateOf(true) }
     var activeTool by remember { mutableStateOf(PdfTool.PAN) }
     var penColor by remember { mutableStateOf(PEN_COLORS[0]) }
     var highlighterColor by remember { mutableStateOf(HIGHLIGHTER_COLORS[0]) }
@@ -306,6 +312,24 @@ fun PdfViewerDialog(
 
     val pageStrokes = remember { mutableStateListOf<PdfStroke>() }
     var inProgressStroke by remember { mutableStateOf<PdfStroke?>(null) }
+    // الليزر: مسار بيتلاشى لوحده، عمره ما بيتحفظ في الصفحة ولا بيختلط بأقلام القلم والتلوين.
+    var laserMode by remember { mutableStateOf(false) }
+    val laserTrail = remember { mutableStateListOf<PdfPoint>() }
+    var laserAlpha by remember { mutableFloatStateOf(1f) }
+    var laserDrawing by remember { mutableStateOf(false) }
+    var laserFadeKey by remember { mutableIntStateOf(0) }
+
+    // بيبدأ يخفت بعد نص ثانية من آخر لمسة، ولو رجع يرسم تاني الفيد بيتلغي.
+    LaunchedEffect(laserFadeKey, laserDrawing) {
+        if (laserDrawing || laserFadeKey == 0) return@LaunchedEffect
+        delay(500)
+        while (laserAlpha > 0.04f) {
+            delay(35)
+            laserAlpha = (laserAlpha - 0.08f).coerceAtLeast(0f)
+        }
+        laserTrail.clear()
+        laserAlpha = 1f
+    }
     var canvasBoxSize by remember { mutableStateOf(IntSize.Zero) }
     var annotatedPages by remember(docKey) { mutableStateOf(emptySet<Int>()) }
 
@@ -393,6 +417,9 @@ fun PdfViewerDialog(
         // مش بنعرض مؤشر التحميل لو فيه صفحة معروضة بالفعل (إعادة رندر التكبير مثلاً).
         isLoading = renderedBitmap == null
         inProgressStroke = null
+        laserTrail.clear()
+        laserAlpha = 1f
+        laserDrawing = false
         val targetIndex = currentPage.coerceIn(0, renderer.pageCount - 1)
         val baseRender = renderStep <= 1.05f
         // بنرندر بعرض البكسل اللي الصفحة هتتعرض بيه فعلاً (عرض المساحة × التكبير)،
@@ -508,6 +535,8 @@ fun PdfViewerDialog(
                         FilledTonalIconButton(
                             onClick = {
                                 showAnnotationBar = !showAnnotationBar
+                                // لو الأشرطة مقفولة، زرار القلم بيفتحها تاني بدل ما يبان إنه مش شغال.
+                                barsExpanded = true
                                 activeTool = if (showAnnotationBar && activeTool == PdfTool.PAN) {
                                     PdfTool.PEN
                                 } else if (!showAnnotationBar) {
@@ -553,7 +582,7 @@ fun PdfViewerDialog(
                 }
 
                 // Collapsible Pen / Highlighter / Color / Undo Toolbar
-                AnimatedVisibility(visible = showAnnotationBar) {
+                AnimatedVisibility(visible = showAnnotationBar && barsExpanded) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                         modifier = Modifier.fillMaxWidth(),
@@ -576,10 +605,13 @@ fun PdfViewerDialog(
                                 ) {
                                     item {
                                         ToolChip(
-                                            selected = activeTool == PdfTool.PAN,
+                                            selected = activeTool == PdfTool.PAN && !laserMode,
                                             label = "تحريك",
                                             icon = Icons.Filled.PanTool,
-                                            onClick = { activeTool = PdfTool.PAN },
+                                            onClick = {
+                                                laserMode = false
+                                                activeTool = PdfTool.PAN
+                                            },
                                             testTag = "pdf_tool_pan",
                                         )
                                     }
@@ -588,7 +620,10 @@ fun PdfViewerDialog(
                                             selected = activeTool == PdfTool.PEN,
                                             label = "قلم",
                                             icon = Icons.Filled.Draw,
-                                            onClick = { activeTool = PdfTool.PEN },
+                                            onClick = {
+                                                laserMode = false
+                                                activeTool = PdfTool.PEN
+                                            },
                                             testTag = "pdf_tool_pen",
                                         )
                                     }
@@ -597,7 +632,10 @@ fun PdfViewerDialog(
                                             selected = activeTool == PdfTool.HIGHLIGHTER,
                                             label = "تلوين",
                                             icon = Icons.Filled.BorderColor,
-                                            onClick = { activeTool = PdfTool.HIGHLIGHTER },
+                                            onClick = {
+                                                laserMode = false
+                                                activeTool = PdfTool.HIGHLIGHTER
+                                            },
                                             testTag = "pdf_tool_highlighter",
                                         )
                                     }
@@ -606,8 +644,25 @@ fun PdfViewerDialog(
                                             selected = activeTool == PdfTool.ERASER,
                                             label = "ممحاة",
                                             icon = Icons.Filled.CleaningServices,
-                                            onClick = { activeTool = PdfTool.ERASER },
+                                            onClick = {
+                                                laserMode = false
+                                                activeTool = PdfTool.ERASER
+                                            },
                                             testTag = "pdf_tool_eraser",
+                                        )
+                                    }
+                                    item {
+                                        ToolChip(
+                                            selected = laserMode,
+                                            label = "ليزر",
+                                            icon = Icons.Filled.Bolt,
+                                            onClick = {
+                                                laserMode = true
+                                                activeTool = PdfTool.PAN
+                                                laserTrail.clear()
+                                                laserAlpha = 1f
+                                            },
+                                            testTag = "pdf_tool_laser",
                                         )
                                     }
                                 }
@@ -799,6 +854,9 @@ fun PdfViewerDialog(
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
+                                // قيم الليزر بتتقري هنا عشان الكانفس يرسم من جديد مع كل خطوة في الاختفاء.
+                                val laserDrawAlpha = laserAlpha
+
                                 // Annotation Canvas mapped strictly to fitted PDF page bounds
                                 Canvas(
                                     modifier = Modifier
@@ -863,7 +921,37 @@ fun PdfViewerDialog(
                                                         }
                                                     }
 
-                                                PdfTool.PAN -> Modifier
+                                                PdfTool.PAN -> if (laserMode) {
+                                                    Modifier.pointerInput(currentPage, bounds, uri) {
+                                                        detectDragGestures(
+                                                            onDragStart = { startPos ->
+                                                                if (bounds.width <= 0f || bounds.height <= 0f) return@detectDragGestures
+                                                                val nx = ((startPos.x - bounds.left) / bounds.width).coerceIn(0f, 1f)
+                                                                val ny = ((startPos.y - bounds.top) / bounds.height).coerceIn(0f, 1f)
+                                                                laserTrail.clear()
+                                                                laserTrail.add(PdfPoint(nx, ny))
+                                                                laserAlpha = 1f
+                                                                laserDrawing = true
+                                                            },
+                                                            onDrag = { change, _ ->
+                                                                change.consume()
+                                                                val nx = ((change.position.x - bounds.left) / bounds.width).coerceIn(0f, 1f)
+                                                                val ny = ((change.position.y - bounds.top) / bounds.height).coerceIn(0f, 1f)
+                                                                laserTrail.add(PdfPoint(nx, ny))
+                                                            },
+                                                            onDragEnd = {
+                                                                laserDrawing = false
+                                                                laserFadeKey += 1
+                                                            },
+                                                            onDragCancel = {
+                                                                laserDrawing = false
+                                                                laserFadeKey += 1
+                                                            },
+                                                        )
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                }
                                             },
                                         ),
                                 ) {
@@ -922,6 +1010,35 @@ fun PdfViewerDialog(
 
                                     pageStrokes.forEach { drawPdfStroke(it) }
                                     inProgressStroke?.let { drawPdfStroke(it) }
+
+                                    // مسار الليزر: بيتحرك مع نفس تحويل الصفحة، وبيختفي لوحده.
+                                    if (laserTrail.isNotEmpty()) {
+                                        val laserPath = Path()
+                                        laserTrail.forEachIndexed { idx, p ->
+                                            val lx = bounds.left + p.x * bounds.width
+                                            val ly = bounds.top + p.y * bounds.height
+                                            if (idx == 0) laserPath.moveTo(lx, ly) else laserPath.lineTo(lx, ly)
+                                        }
+                                        val coreWidth = (bounds.width * 0.005f).coerceAtLeast(2f)
+                                        drawPath(
+                                            path = laserPath,
+                                            color = Color(0xFFFF1744).copy(alpha = 0.20f * laserDrawAlpha),
+                                            style = Stroke(
+                                                width = coreWidth * 2.6f,
+                                                cap = StrokeCap.Round,
+                                                join = StrokeJoin.Round,
+                                            ),
+                                        )
+                                        drawPath(
+                                            path = laserPath,
+                                            color = Color(0xFFFF1744).copy(alpha = 0.92f * laserDrawAlpha),
+                                            style = Stroke(
+                                                width = coreWidth,
+                                                cap = StrokeCap.Round,
+                                                join = StrokeJoin.Round,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
 
@@ -1052,6 +1169,34 @@ fun PdfViewerDialog(
                                             )
                                         }
                                     }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier
+                                            .width(24.dp)
+                                            .padding(vertical = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                    )
+
+                                    // فتح وقفل أشرطة القارئ من نفس شريط الحرف.
+                                    IconButton(
+                                        onClick = { barsExpanded = !barsExpanded },
+                                        modifier = Modifier.testTag("pdf_bars_toggle"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (barsExpanded) {
+                                                Icons.Filled.KeyboardArrowDown
+                                            } else {
+                                                Icons.Filled.KeyboardArrowUp
+                                            },
+                                            contentDescription = if (barsExpanded) {
+                                                "إخفاء أشرطة الأدوات"
+                                            } else {
+                                                "إظهار أشرطة الأدوات"
+                                            },
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                             }
@@ -1078,6 +1223,8 @@ fun PdfViewerDialog(
 
                 // Footer page navigation
                 if (pageCount > 1) {
+                    AnimatedVisibility(visible = barsExpanded) {
+                        Column {
                     HorizontalDivider()
                     Surface(color = MaterialTheme.colorScheme.surface) {
                         Column(
@@ -1110,7 +1257,7 @@ fun PdfViewerDialog(
                                     enabled = currentPage > 0,
                                     modifier = Modifier.testTag("pdf_prev_page_button"),
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الصفحة السابقة")
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "الصفحة السابقة")
                                 }
                                 Text(
                                     text = "${currentPage + 1} / $pageCount",
@@ -1122,9 +1269,11 @@ fun PdfViewerDialog(
                                     enabled = currentPage < pageCount - 1,
                                     modifier = Modifier.testTag("pdf_next_page_button"),
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "الصفحة التالية")
+                                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الصفحة التالية")
                                 }
                             }
+                        }
+                    }
                         }
                     }
                 }
