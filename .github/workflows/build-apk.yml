@@ -21,114 +21,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # The build number used to come from the run counter. When the workflow file was
-      # replaced, the counter started again and the new APK could not install over the
-      # old one. The version code now comes from a file in the repo and only ever grows.
-      - name: Work out the next version code
+      - name: Compute next monotonic versionCode
         id: vc
         shell: bash
         run: |
           set -uo pipefail
-          PREV=""
-          if [ -f version_code.txt ]; then PREV="$(tr -dc '0-9' < version_code.txt || true)"; fi
-          if [ -z "$PREV" ]; then PREV=0; fi
+          PREV=0
+          if [ -f version_code.txt ]; then
+            RAW="$(tr -dc '0-9' < version_code.txt || true)"
+            if [ -n "$RAW" ]; then PREV="$RAW"; fi
+          fi
           NEXT=$((PREV + 1))
-          # 29 is the last build installed on the phone: never go below it.
           if [ "$NEXT" -lt 30 ]; then NEXT=30; fi
           RUN=${{ github.run_number }}
           if [ "$RUN" -gt "$NEXT" ]; then NEXT=$RUN; fi
           echo "$NEXT" > version_code.txt
           echo "code=$NEXT" >> "$GITHUB_OUTPUT"
-          echo "versionCode will be $NEXT (file had $PREV, run number $RUN)"
-
-      - name: Commit the new version code
-        shell: bash
-        run: |
-          set -uo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add version_code.txt
-          if git diff --cached --quiet -- version_code.txt; then
-            echo "Version code unchanged."
-            exit 0
-          fi
-          git commit -m "ci: version code [skip ci]"
-          git push || echo "::warning::Could not push version_code.txt. This run still uses it."
-
-      - name: Move uploaded files into their real folders
-        shell: bash
-        run: |
-          set -uo pipefail
-          changed=0
-
-          # Root file name at the repo root | where it really lives in the project.
-          # Add one line per new file; missing or identical root copies are skipped.
-          FILES="
-          AppUpdater.kt|app/src/main/java/com/example/update/AppUpdater.kt
-          LibraryRepository.kt|app/src/main/java/com/example/data/LibraryRepository.kt
-          LibraryScreen.kt|app/src/main/java/com/example/ui/screens/LibraryScreen.kt
-          AdminWebScreen.kt|app/src/main/java/com/example/ui/screens/AdminWebScreen.kt
-          MarkdownText.kt|app/src/main/java/com/example/ui/components/MarkdownText.kt
-          AiRepository.kt|app/src/main/java/com/example/data/AiRepository.kt
-          AiViewModel.kt|app/src/main/java/com/example/ui/viewmodel/AiViewModel.kt
-          AiTutorScreen.kt|app/src/main/java/com/example/ui/screens/AiTutorScreen.kt
-          ChatHistoryRepository.kt|app/src/main/java/com/example/data/ChatHistoryRepository.kt
-          AppRoot.kt|app/src/main/java/com/example/ui/AppRoot.kt
-          MainActivity.kt|app/src/main/java/com/example/MainActivity.kt
-          AndroidManifest.xml|app/src/main/AndroidManifest.xml
-          file_paths.xml|app/src/main/res/xml/file_paths.xml
-          strings.xml|app/src/main/res/values/strings.xml
-          "
-
-          while IFS='|' read -r source destination; do
-            source="$(printf '%s' "$source" | tr -d '[:space:]')"
-            destination="$(printf '%s' "$destination" | tr -d '[:space:]')"
-            [ -z "$source" ] && continue
-            [ -z "$destination" ] && continue
-            [ -f "$source" ] || continue
-            if [ -f "$destination" ] && cmp -s "$source" "$destination"; then
-              continue
-            fi
-            mkdir -p "$(dirname "$destination")"
-            cp "$source" "$destination"
-            git rm -q --cached "$source" > /dev/null 2>&1 || true
-            rm -f "$source"
-            echo "Moved $source to $destination"
-            changed=1
-          done <<< "$FILES"
-
-          # The app module build file also has to put the project-level file back at the root.
-          if [ -f build.gradle.kts ] && grep -q "appVersionCode" build.gradle.kts; then
-            cp build.gradle.kts app/build.gradle.kts
-            printf '%s\n' \
-              '// Top-level build file where you can add configuration options common to all sub-projects/modules.' \
-              'plugins {' \
-              '  alias(libs.plugins.android.application) apply false' \
-              '  alias(libs.plugins.kotlin.compose) apply false' \
-              '  alias(libs.plugins.google.devtools.ksp) apply false' \
-              '  alias(libs.plugins.secrets) apply false' \
-              '  alias(libs.plugins.google.services) apply false' \
-              '}' > build.gradle.kts
-            echo "Moved build.gradle.kts into app/ and restored the project file"
-            changed=1
-          fi
-
-          echo "changed=$changed" >> "$GITHUB_ENV"
-
-      - name: Commit the moved files
-        if: env.changed == '1'
-        shell: bash
-        run: |
-          set -uo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          if git diff --cached --quiet; then
-            echo "Nothing to commit."
-            exit 0
-          fi
-          git commit -m "ci: move uploaded files into their proper folders [skip ci]"
-          git push || echo "::warning::Could not push the moved files. This run still builds with them."
+          echo "Using versionCode=$NEXT (previous file=$PREV, run_number=$RUN)"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4

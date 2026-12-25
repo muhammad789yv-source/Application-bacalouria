@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,11 +24,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.AlertDialog
@@ -54,18 +59,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.DisposableEffect
 import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
 import com.example.data.ForumPost
 import com.example.data.ForumReply
+import com.example.data.MediaAttachment
 import com.example.data.UiState
+import com.example.data.UserRole
+import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.ForumAttachmentControls
+import com.example.ui.components.ForumAttachmentViewer
 import com.example.ui.components.SubjectChipBadge
+import com.example.ui.components.formatArabicRelativeTime
+import com.example.utils.VoiceNotePlayer
+
+private enum class PostSortOrder(val labelAr: String) {
+    NEWEST("الأحدث"),
+    TOP_VOTED("الأكثر تصويتاً"),
+    MOST_REPLIES("الأكثر رداً"),
+    UNSOLVED("بدون حل"),
+}
 
 @Composable
 fun ForumPostsTab(
@@ -76,50 +99,147 @@ fun ForumPostsTab(
     isAdmin: Boolean,
     selectedPostId: String?,
     onSelectPost: (String?) -> Unit,
-    onCreatePost: (subject: String, title: String, body: String) -> Unit,
+    onCreatePost: (subject: String, title: String, body: String, attachment: MediaAttachment?) -> Unit,
+    onUpdatePost: (postId: String, subject: String, title: String, body: String) -> Unit = { _, _, _, _ -> },
     onToggleUpvote: (ForumPost) -> Unit,
     onToggleSolved: (ForumPost) -> Unit,
     onTogglePin: (ForumPost) -> Unit,
     onDeletePost: (String) -> Unit,
-    onAddReply: (postId: String, text: String) -> Unit,
+    onAddReply: (postId: String, text: String, attachment: MediaAttachment?) -> Unit,
     onDeleteReply: (postId: String, replyId: String) -> Unit,
     onReportPost: (ForumPost) -> Unit,
     onReportReply: (ForumReply) -> Unit,
+    onAskAiAboutPost: (ForumPost) -> Unit = {},
+    onNotify: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val audioPlayer = remember(context) { VoiceNotePlayer(context) }
+    var playingAudioKey by remember { mutableStateOf<String?>(null) }
     var selectedSubject by remember { mutableStateOf("الكل") }
+    var sortOrder by remember { mutableStateOf(PostSortOrder.NEWEST) }
+    var searchQuery by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var editingPost by remember { mutableStateOf<ForumPost?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose { audioPlayer.release() }
+    }
 
     val posts = (postsState as? UiState.Success)?.data.orEmpty()
-    val filteredPosts = remember(posts, selectedSubject) {
-        when (selectedSubject) {
+    val filteredPosts = remember(posts, selectedSubject, sortOrder, searchQuery) {
+        val bySubject = when (selectedSubject) {
             "الكل" -> posts
+            "منشوراتي" -> posts.filter { it.authorId == currentUserId }
             "مثبّت" -> posts.filter { it.pinned }
             "تم الحل" -> posts.filter { it.solved }
             else -> posts.filter { it.subject == selectedSubject }
         }
+        val q = searchQuery.trim()
+        val bySearch = if (q.isEmpty()) bySubject else bySubject.filter {
+            it.title.contains(q, ignoreCase = true) ||
+                it.body.contains(q, ignoreCase = true) ||
+                it.authorName.contains(q, ignoreCase = true) ||
+                it.subject.contains(q, ignoreCase = true)
+        }
+        val bySort = when (sortOrder) {
+            PostSortOrder.UNSOLVED -> bySearch.filter { !it.solved }
+            PostSortOrder.TOP_VOTED -> bySearch.sortedWith(
+                compareByDescending<ForumPost> { it.pinned }.thenByDescending { it.upvotedBy.size },
+            )
+            PostSortOrder.MOST_REPLIES -> bySearch.sortedWith(
+                compareByDescending<ForumPost> { it.pinned }.thenByDescending { it.replyCount },
+            )
+            PostSortOrder.NEWEST -> bySearch
+        }
+        bySort
     }
     val activePost = remember(posts, selectedPostId) {
         posts.firstOrNull { it.id == selectedPostId }
     }
     val canPost = isAdmin || currentStatus == AccountStatus.ACTIVE
 
+    val sharePost: (ForumPost) -> Unit = { post ->
+        val shareText = buildString {
+            appendLine("[${post.subject}] ${post.title}")
+            appendLine(post.body)
+            appendLine()
+            append("— من منتدى تطبيق متراكم البكالوريا")
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        context.startActivity(Intent.createChooser(intent, "مشاركة السؤال"))
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Filters
+            // Search Bar
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("ابحث عن سؤال، مادة، أو طالب...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = if (searchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("forum_search_input"),
+            )
+
+            // Sort chips
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(PostSortOrder.entries) { order ->
+                    FilterChip(
+                        selected = sortOrder == order,
+                        onClick = { sortOrder = order },
+                        label = { Text(order.labelAr, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+            }
+
+            // Subject Filters
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
+                    .padding(bottom = 6.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val filters = listOf("الكل", "مثبّت", "تم الحل") + BaccalaureateDefaults.subjects
+                val filters = listOf("الكل", "منشوراتي", "مثبّت", "تم الحل") + BaccalaureateDefaults.subjects
                 items(filters) { f ->
                     FilterChip(
                         selected = selectedSubject == f,
                         onClick = { selectedSubject = f },
-                        label = { Text(f) },
+                        label = { Text(f, style = MaterialTheme.typography.labelSmall) },
                     )
+                }
+            }
+
+            if (posts.isNotEmpty()) {
+                val solvedCount = posts.count { it.solved }
+                val openCount = posts.size - solvedCount
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ForumStatMiniPill("الأسئلة: ${posts.size}", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                    ForumStatMiniPill("محلولة: $solvedCount", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
+                    ForumStatMiniPill("مفتوحة: $openCount", MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
                 }
             }
 
@@ -172,11 +292,17 @@ fun ForumPostsTab(
                                 post = post,
                                 currentUserId = currentUserId,
                                 isAdmin = isAdmin,
+                                playingAudioKey = playingAudioKey,
+                                audioPlayer = audioPlayer,
+                                onPlayingAudioChanged = { playingAudioKey = it },
                                 onOpen = { onSelectPost(post.id) },
                                 onToggleUpvote = { onToggleUpvote(post) },
                                 onTogglePin = { onTogglePin(post) },
+                                onEdit = { editingPost = post },
+                                onShare = { sharePost(post) },
                                 onDelete = { onDeletePost(post.id) },
                                 onReport = { onReportPost(post) },
+                                onNotify = onNotify,
                             )
                         }
                     }
@@ -201,10 +327,29 @@ fun ForumPostsTab(
 
     if (showCreateDialog) {
         CreateForumPostDialog(
+            showAttachments = true,
+            onNotify = onNotify,
             onDismiss = { showCreateDialog = false },
-            onSubmit = { subj, title, body ->
-                onCreatePost(subj, title, body)
+            onSubmit = { subj, title, body, attachment ->
+                onCreatePost(subj, title, body, attachment)
                 showCreateDialog = false
+            },
+        )
+    }
+
+    editingPost?.let { postToEdit ->
+        CreateForumPostDialog(
+            initialSubject = postToEdit.subject,
+            initialTitle = postToEdit.title,
+            initialBody = postToEdit.body,
+            dialogTitle = "تعديل السؤال / المشاركة",
+            confirmLabel = "حفظ التعديل",
+            showAttachments = false,
+            onNotify = onNotify,
+            onDismiss = { editingPost = null },
+            onSubmit = { subj, title, body, _ ->
+                onUpdatePost(postToEdit.id, subj, title, body)
+                editingPost = null
             },
         )
     }
@@ -216,16 +361,47 @@ fun ForumPostsTab(
             currentUserId = currentUserId,
             canReply = canPost,
             isAdmin = isAdmin,
+            playingAudioKey = playingAudioKey,
+            audioPlayer = audioPlayer,
+            onPlayingAudioChanged = { playingAudioKey = it },
             onDismiss = { onSelectPost(null) },
             onToggleUpvote = { onToggleUpvote(activePost) },
             onToggleSolved = { onToggleSolved(activePost) },
             onTogglePin = { onTogglePin(activePost) },
+            onEditPost = { editingPost = activePost },
+            onSharePost = { sharePost(activePost) },
             onDeletePost = { onDeletePost(activePost.id) },
-            onAddReply = { text -> onAddReply(activePost.id, text) },
+            onAddReply = { text, attachment -> onAddReply(activePost.id, text, attachment) },
             onDeleteReply = { replyId -> onDeleteReply(activePost.id, replyId) },
             onReportPost = { onReportPost(activePost) },
             onReportReply = onReportReply,
+            onAskAiAboutPost = {
+                onSelectPost(null)
+                onAskAiAboutPost(activePost)
+            },
+            onNotify = onNotify,
         )
+    }
+}
+
+@Composable
+private fun ForumStatMiniPill(
+    text: String,
+    bg: androidx.compose.ui.graphics.Color,
+    fg: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        modifier = modifier,
+    ) {
+        Box(
+            modifier = Modifier.padding(vertical = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = text, style = MaterialTheme.typography.labelSmall, color = fg, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
@@ -234,11 +410,17 @@ private fun ForumPostCard(
     post: ForumPost,
     currentUserId: String,
     isAdmin: Boolean,
+    playingAudioKey: String?,
+    audioPlayer: VoiceNotePlayer,
+    onPlayingAudioChanged: (String?) -> Unit,
     onOpen: () -> Unit,
     onToggleUpvote: () -> Unit,
     onTogglePin: () -> Unit,
+    onEdit: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
     onReport: () -> Unit,
+    onNotify: (String) -> Unit,
 ) {
     val isUpvoted = currentUserId in post.upvotedBy
     val isMine = post.authorId == currentUserId
@@ -314,18 +496,55 @@ private fun ForumPostCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
+            post.attachment?.let { attachment ->
+                ForumAttachmentViewer(
+                    attachment = attachment,
+                    itemKey = "post_${post.id}",
+                    playingAudioKey = playingAudioKey,
+                    audioPlayer = audioPlayer,
+                    onPlayingAudioChanged = onPlayingAudioChanged,
+                    onNotify = onNotify,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AuthorAvatarCircle(name = post.authorName, size = 28.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            text = post.authorName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        AuthorRoleBadge(role = post.authorRoleEnum)
+                    }
+                    Text(
+                        text = "${post.authorTrack} • ${formatArabicRelativeTime(post.createdAt)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                IconButton(onClick = onShare) {
+                    Icon(
+                        imageVector = Icons.Filled.Share,
+                        contentDescription = "مشاركة السؤال",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = post.authorName,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                AuthorRoleBadge(role = post.authorRoleEnum)
                 Spacer(modifier = Modifier.weight(1f))
 
                 Surface(
@@ -389,6 +608,14 @@ private fun ForumPostCard(
                     }
                 }
                 if (isMine || isAdmin) {
+                    IconButton(onClick = onEdit) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "تعديل المنشور",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                     IconButton(onClick = onDelete) {
                         Icon(
                             imageVector = Icons.Filled.DeleteOutline,
@@ -414,18 +641,29 @@ private fun ForumPostCard(
 
 @Composable
 private fun CreateForumPostDialog(
+    initialSubject: String = BaccalaureateDefaults.subjects.first(),
+    initialTitle: String = "",
+    initialBody: String = "",
+    dialogTitle: String = "طرح سؤال أو مشاركة جديدة",
+    confirmLabel: String = "نشر في المنتدى",
+    showAttachments: Boolean = true,
+    onNotify: (String) -> Unit = {},
     onDismiss: () -> Unit,
-    onSubmit: (subject: String, title: String, body: String) -> Unit,
+    onSubmit: (subject: String, title: String, body: String, attachment: MediaAttachment?) -> Unit,
 ) {
-    var subject by remember { mutableStateOf(BaccalaureateDefaults.subjects.first()) }
-    var title by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
+    var subject by remember(initialSubject) { mutableStateOf(initialSubject) }
+    var title by remember(initialTitle) { mutableStateOf(initialTitle) }
+    var body by remember(initialBody) { mutableStateOf(initialBody) }
+    var pendingAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("طرح سؤال أو مشاركة جديدة", fontWeight = FontWeight.Bold) },
+        title = { Text(dialogTitle, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(BaccalaureateDefaults.subjects) { subj ->
                         FilterChip(selected = subject == subj, onClick = { subject = subj }, label = { Text(subj) })
@@ -448,15 +686,22 @@ private fun CreateForumPostDialog(
                     modifier = Modifier.fillMaxWidth().testTag("forum_post_body_input"),
                     shape = RoundedCornerShape(14.dp),
                 )
+                if (showAttachments) {
+                    ForumAttachmentControls(
+                        pendingAttachment = pendingAttachment,
+                        onAttachmentReady = { pendingAttachment = it },
+                        onNotify = onNotify,
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSubmit(subject, title, body) },
-                enabled = title.trim().length >= 3 && body.trim().length >= 3,
+                onClick = { onSubmit(subject, title, body, pendingAttachment) },
+                enabled = title.trim().length >= 3 && (body.trim().length >= 3 || pendingAttachment != null),
                 modifier = Modifier.testTag("submit_forum_post_button"),
             ) {
-                Text("نشر في المنتدى")
+                Text(confirmLabel)
             }
         },
         dismissButton = {
@@ -472,17 +717,25 @@ private fun ForumPostDetailDialog(
     currentUserId: String,
     canReply: Boolean,
     isAdmin: Boolean,
+    playingAudioKey: String?,
+    audioPlayer: VoiceNotePlayer,
+    onPlayingAudioChanged: (String?) -> Unit,
     onDismiss: () -> Unit,
     onToggleUpvote: () -> Unit,
     onToggleSolved: () -> Unit,
     onTogglePin: () -> Unit,
+    onEditPost: () -> Unit,
+    onSharePost: () -> Unit,
     onDeletePost: () -> Unit,
-    onAddReply: (String) -> Unit,
+    onAddReply: (String, MediaAttachment?) -> Unit,
     onDeleteReply: (String) -> Unit,
     onReportPost: () -> Unit,
     onReportReply: (ForumReply) -> Unit,
+    onAskAiAboutPost: () -> Unit,
+    onNotify: (String) -> Unit,
 ) {
     var replyText by remember { mutableStateOf("") }
+    var replyAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
     val replies = (repliesState as? UiState.Success)?.data.orEmpty()
     val isMine = post.authorId == currentUserId
     val isUpvoted = currentUserId in post.upvotedBy
@@ -536,6 +789,17 @@ private fun ForumPostDetailDialog(
                             }
                             Text(post.body, style = MaterialTheme.typography.bodyMedium)
 
+                            post.attachment?.let { attachment ->
+                                ForumAttachmentViewer(
+                                    attachment = attachment,
+                                    itemKey = "detail_post_${post.id}",
+                                    playingAudioKey = playingAudioKey,
+                                    audioPlayer = audioPlayer,
+                                    onPlayingAudioChanged = onPlayingAudioChanged,
+                                    onNotify = onNotify,
+                                )
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -573,12 +837,21 @@ private fun ForumPostDetailDialog(
                                     }
                                 }
                                 Spacer(modifier = Modifier.weight(1f))
+                                    IconButton(onClick = onAskAiAboutPost) {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = "اسأل المعلم الذكي", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(onClick = onSharePost) {
+                                    Icon(Icons.Filled.Share, contentDescription = "مشاركة السؤال", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                                 if (!isMine) {
                                     IconButton(onClick = onReportPost) {
                                         Icon(Icons.Filled.Flag, contentDescription = "إبلاغ عن المنشور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
                                 if (isMine || isAdmin) {
+                                    IconButton(onClick = onEditPost) {
+                                        Icon(Icons.Filled.Edit, contentDescription = "تعديل المنشور", tint = MaterialTheme.colorScheme.primary)
+                                    }
                                     IconButton(onClick = onDeletePost) {
                                         Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف المنشور", tint = MaterialTheme.colorScheme.error)
                                     }
@@ -614,16 +887,30 @@ private fun ForumPostDetailDialog(
                             }
                         } else {
                             items(replies, key = { it.id }) { reply ->
+                                val isStaffReply = reply.authorRoleEnum == UserRole.OWNER || reply.authorRoleEnum == UserRole.MODERATOR
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    color = if (isStaffReply) {
+                                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.25f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isStaffReply) 1.3.dp else 1.dp,
+                                        color = if (isStaffReply) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            AuthorAvatarCircle(name = reply.authorName, size = 24.dp)
                                             Text(reply.authorName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                             AuthorRoleBadge(role = reply.authorRoleEnum)
+                                            Text(
+                                                text = formatArabicRelativeTime(reply.createdAt),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
                                             Spacer(modifier = Modifier.weight(1f))
                                             if (reply.authorId == currentUserId || isAdmin) {
                                                 IconButton(onClick = { onDeleteReply(reply.id) }) {
@@ -636,6 +923,16 @@ private fun ForumPostDetailDialog(
                                             }
                                         }
                                         Text(reply.text, style = MaterialTheme.typography.bodySmall)
+                                        reply.attachment?.let { attachment ->
+                                            ForumAttachmentViewer(
+                                                attachment = attachment,
+                                                itemKey = "reply_${reply.id}",
+                                                playingAudioKey = playingAudioKey,
+                                                audioPlayer = audioPlayer,
+                                                onPlayingAudioChanged = onPlayingAudioChanged,
+                                                onNotify = onNotify,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -645,31 +942,43 @@ private fun ForumPostDetailDialog(
 
                 if (canReply) {
                     HorizontalDivider()
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        OutlinedTextField(
-                            value = replyText,
-                            onValueChange = { if (it.length <= 1200) replyText = it },
-                            placeholder = { Text("اكتب إجابتك أو مساعدتك...") },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(18.dp),
-                            maxLines = 3,
+                        ForumAttachmentControls(
+                            pendingAttachment = replyAttachment,
+                            onAttachmentReady = { replyAttachment = it },
+                            onNotify = onNotify,
                         )
-                        Button(
-                            onClick = {
-                                onAddReply(replyText)
-                                replyText = ""
-                            },
-                            enabled = replyText.isNotBlank(),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.height(48.dp),
+                        val canSendReply = replyText.isNotBlank() || replyAttachment != null
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال الرد", modifier = Modifier.size(18.dp))
+                            OutlinedTextField(
+                                value = replyText,
+                                onValueChange = { if (it.length <= 1200) replyText = it },
+                                placeholder = { Text("اكتب إجابتك أو أرفق صورة/ملف/صوت...") },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(18.dp),
+                                maxLines = 3,
+                            )
+                            Button(
+                                onClick = {
+                                    onAddReply(replyText, replyAttachment)
+                                    replyText = ""
+                                    replyAttachment = null
+                                },
+                                enabled = canSendReply,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال الرد", modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }

@@ -32,7 +32,7 @@ service cloud.firestore {
     function isPrimaryOwner() {
       return isSignedIn() &&
         request.auth.token.get('email_verified', false) == true &&
-        request.auth.token.get('email', '') == 'mhmdrmdanalhrbawy03@gmail.com';
+        request.auth.token.get('email', '').lower() == 'mhmdrmdanalhrbawy03@gmail.com';
     }
 
     // Secondary bootstrapped admin (dev/sponsor account)
@@ -40,7 +40,7 @@ service cloud.firestore {
       return isPrimaryOwner() || (
         isSignedIn() &&
         request.auth.token.get('email_verified', false) == true &&
-        request.auth.token.get('email', '') == 'muhammad789yv@gmail.com'
+        request.auth.token.get('email', '').lower() == 'muhammad789yv@gmail.com'
       );
     }
 
@@ -159,6 +159,15 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidMediaAttachment(data) {
+      return (!('attachmentType' in data) || data.attachmentType in ['NONE', 'IMAGE', 'FILE', 'AUDIO']) &&
+        (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 140)) &&
+        (!('attachmentMime' in data) || (data.attachmentMime is string && data.attachmentMime.size() <= 100)) &&
+        (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 800 && (data.attachmentUrl.size() == 0 || data.attachmentUrl.matches('^https?://.+')))) &&
+        (!('attachmentBase64' in data) || (data.attachmentBase64 is string && data.attachmentBase64.size() <= 380000)) &&
+        (!('attachmentDurationSec' in data) || (data.attachmentDurationSec is int && data.attachmentDurationSec >= 0 && data.attachmentDurationSec <= 120));
+    }
+
     function isValidChatMessage(data) {
       return data.roomId in ['general', 'sci_science', 'sci_math', 'literary'] &&
         data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
@@ -169,6 +178,7 @@ service cloud.firestore {
         (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
         (!('replyToName' in data) || (data.replyToName is string && data.replyToName.size() <= 80)) &&
         (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 200)) &&
+        isValidMediaAttachment(data) &&
         data.pinned is bool &&
         data.likedBy is list && data.likedBy.size() <= 500 &&
         data.createdAt is timestamp && data.createdAt <= request.time;
@@ -182,6 +192,7 @@ service cloud.firestore {
         data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
         data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
         data.body is string && data.body.size() >= 3 && data.body.size() <= 2000 &&
+        isValidMediaAttachment(data) &&
         data.pinned is bool &&
         data.solved is bool &&
         data.replyCount is int && data.replyCount >= 0 && data.replyCount <= 10000 &&
@@ -197,6 +208,7 @@ service cloud.firestore {
         data.authorTrack is string && data.authorTrack.size() >= 1 && data.authorTrack.size() <= 40 &&
         data.authorRole in ['STUDENT', 'MODERATOR', 'OWNER'] &&
         data.text is string && data.text.size() >= 1 && data.text.size() <= 1200 &&
+        isValidMediaAttachment(data) &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -211,6 +223,92 @@ service cloud.firestore {
         data.targetSnippet is string && data.targetSnippet.size() <= 240 &&
         data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 300 &&
         data.status in ['OPEN', 'RESOLVED', 'DISMISSED'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAiConversation(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.studyMode is string && data.studyMode.size() >= 1 && data.studyMode.size() <= 40 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+        data.lastMessagePreview is string && data.lastMessagePreview.size() <= 200 &&
+        data.pinned is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAiSavedMessage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.fromUser is bool &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 12000 &&
+        data.hasImage is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCompetition(data) {
+      return data.title is string && data.title.size() >= 3 && data.title.size() <= 120 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.description is string && data.description.size() <= 500 &&
+        data.track is string && data.track.size() >= 1 && data.track.size() <= 40 &&
+        data.active is bool &&
+        data.timeLimitMinutes is int && data.timeLimitMinutes >= 1 && data.timeLimitMinutes <= 180 &&
+        data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 500 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCompetitionQuestion(data) {
+      return data.competitionId is string && data.competitionId.size() >= 1 && data.competitionId.size() <= 128 &&
+        data.question is string && data.question.size() >= 3 && data.question.size() <= 800 &&
+        data.options is list && data.options.size() == 4 &&
+        data.correctIndex is int && data.correctIndex >= 0 && data.correctIndex <= 3 &&
+        data.explanation is string && data.explanation.size() <= 800 &&
+        data.points is int && data.points >= 1 && data.points <= 100 &&
+        data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 500 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCompetitionEntry(data) {
+      return data.competitionId is string && data.competitionId.size() >= 1 && data.competitionId.size() <= 128 &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.studentTrack is string && data.studentTrack.size() >= 1 && data.studentTrack.size() <= 40 &&
+        data.score is int && data.score >= 0 && data.score <= 500 &&
+        data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 500 &&
+        data.score <= data.totalQuestions &&
+        data.pointsEarned is int && data.pointsEarned >= 0 && data.pointsEarned <= 50000 &&
+        data.elapsedSeconds is int && data.elapsedSeconds >= 0 && data.elapsedSeconds <= 86400 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidLibraryBook(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.academicYear is string && data.academicYear.size() >= 4 && data.academicYear.size() <= 24 &&
+        data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 60 &&
+        data.term is string && data.term.size() >= 1 && data.term.size() <= 40 &&
+        data.track is string && data.track.size() >= 1 && data.track.size() <= 40 &&
+        data.category in ['كتاب', 'ملخص', 'مراجعة', 'امتحانات', 'مذكرة'] &&
+        data.description is string && data.description.size() <= 600 &&
+        data.pdfUrl is string && data.pdfUrl.size() >= 8 && data.pdfUrl.size() <= 800 &&
+        data.pdfUrl.matches('^https?://.+') &&
+        (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 800)) &&
+        data.coverTheme is string && data.coverTheme.size() >= 1 && data.coverTheme.size() <= 30 &&
+        (!('fileSizeLabel' in data) || (data.fileSizeLabel is string && data.fileSizeLabel.size() <= 30)) &&
+        data.pagesCount is int && data.pagesCount >= 0 && data.pagesCount <= 5000 &&
+        data.published is bool &&
+        data.downloadCount is int && data.downloadCount >= 0 && data.downloadCount <= 1000000 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedBook(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128 &&
+        data.lastPage is int && data.lastPage >= 0 && data.lastPage <= 5000 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -317,6 +415,68 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(sessionId);
       }
+
+      // Persistent AI Tutor Conversations
+      match /ai_conversations/{convId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(convId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(convId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'title', 'studyMode', 'messageCount', 'lastMessagePreview', 'pinned', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'studyMode', 'messageCount', 'lastMessagePreview', 'pinned', 'createdAt', 'updatedAt']) &&
+          isValidAiConversation(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(convId) &&
+          isValidAiConversation(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'studyMode', 'messageCount', 'lastMessagePreview', 'pinned', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(convId);
+
+        match /messages/{msgId} {
+          allow list: if isOwner(userId);
+          allow get: if isOwner(userId) && isValidId(msgId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(convId) &&
+            isValidId(msgId) &&
+            incoming().userId == request.auth.uid &&
+            incoming().keys().hasAll(['userId', 'fromUser', 'text', 'hasImage', 'createdAt']) &&
+            incoming().keys().hasOnly(['userId', 'fromUser', 'text', 'hasImage', 'createdAt']) &&
+            isValidAiSavedMessage(incoming());
+
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(msgId);
+        }
+      }
+
+      // Saved PDF Library Bookmarks & Reading Progress (owner-only)
+      match /saved_books/{bookId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(bookId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(bookId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().bookId == bookId &&
+          incoming().keys().hasAll(['userId', 'bookId', 'lastPage', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'bookId', 'lastPage', 'createdAt', 'updatedAt']) &&
+          isValidSavedBook(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(bookId) &&
+          isValidSavedBook(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().bookId == existing().bookId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['lastPage', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(bookId);
+      }
     }
 
     // --- Live Over-The-Air App Config (Control Panel -> All Students) ---
@@ -374,7 +534,7 @@ service cloud.firestore {
         (incoming().pinned == false || isAdmin()) &&
         incoming().likedBy.size() == 0 &&
         incoming().keys().hasAll(['roomId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'pinned', 'likedBy', 'createdAt']) &&
-        incoming().keys().hasOnly(['roomId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'replyToId', 'replyToName', 'replyToText', 'pinned', 'likedBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['roomId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'replyToId', 'replyToName', 'replyToText', 'attachmentType', 'attachmentName', 'attachmentMime', 'attachmentUrl', 'attachmentBase64', 'attachmentDurationSec', 'pinned', 'likedBy', 'createdAt']) &&
         isValidChatMessage(incoming());
 
       allow update: if isSignedIn() &&
@@ -407,7 +567,7 @@ service cloud.firestore {
         incoming().replyCount == 0 &&
         incoming().upvotedBy.size() == 0 &&
         incoming().keys().hasAll(['authorId', 'authorName', 'authorTrack', 'authorRole', 'subject', 'title', 'body', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['authorId', 'authorName', 'authorTrack', 'authorRole', 'subject', 'title', 'body', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorTrack', 'authorRole', 'subject', 'title', 'body', 'attachmentType', 'attachmentName', 'attachmentMime', 'attachmentUrl', 'attachmentBase64', 'attachmentDurationSec', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'createdAt', 'updatedAt']) &&
         isValidForumPost(incoming());
 
       allow update: if isSignedIn() &&
@@ -441,7 +601,7 @@ service cloud.firestore {
           incoming().authorId == request.auth.uid &&
           isValidAuthorRoleForCaller(incoming().authorRole) &&
           incoming().keys().hasAll(['postId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'createdAt']) &&
-          incoming().keys().hasOnly(['postId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'createdAt']) &&
+          incoming().keys().hasOnly(['postId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'attachmentType', 'attachmentName', 'attachmentMime', 'attachmentUrl', 'attachmentBase64', 'attachmentDurationSec', 'createdAt']) &&
           isValidForumReply(incoming());
 
         allow update: if false;
@@ -471,6 +631,99 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    // --- Competitions & Question Bank (Owner/Admin uploads, Students compete) ---
+    match /competitions/{compId} {
+      allow get: if isSignedIn() && isValidId(compId) && (existing().active == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.active == true || isAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(compId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().keys().hasAll(['title', 'subject', 'description', 'track', 'active', 'timeLimitMinutes', 'questionCount', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'subject', 'description', 'track', 'active', 'timeLimitMinutes', 'questionCount', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidCompetition(incoming());
+
+      allow update: if isAdmin() &&
+        isValidId(compId) &&
+        isValidCompetition(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'description', 'track', 'active', 'timeLimitMinutes', 'questionCount', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(compId);
+
+      match /questions/{qId} {
+        allow get, list: if isSignedIn() && isValidId(compId);
+
+        allow create: if isAdmin() &&
+          isValidId(compId) &&
+          isValidId(qId) &&
+          incoming().competitionId == compId &&
+          incoming().keys().hasAll(['competitionId', 'question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex', 'createdAt']) &&
+          incoming().keys().hasOnly(['competitionId', 'question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex', 'createdAt']) &&
+          isValidCompetitionQuestion(incoming());
+
+        allow update: if isAdmin() &&
+          isValidId(compId) &&
+          isValidId(qId) &&
+          isValidCompetitionQuestion(incoming()) &&
+          incoming().competitionId == existing().competitionId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex']);
+
+        allow delete: if isAdmin() && isValidId(compId) && isValidId(qId);
+      }
+
+      match /entries/{entryId} {
+        allow get, list: if isSignedIn() && isValidId(compId);
+
+        allow create: if isSignedIn() &&
+          isValidId(compId) &&
+          isValidId(entryId) &&
+          request.auth.uid == entryId &&
+          incoming().competitionId == compId &&
+          incoming().userId == request.auth.uid &&
+          isUserActiveForCommunity() &&
+          incoming().keys().hasAll(['competitionId', 'userId', 'displayName', 'studentTrack', 'score', 'totalQuestions', 'pointsEarned', 'elapsedSeconds', 'createdAt']) &&
+          incoming().keys().hasOnly(['competitionId', 'userId', 'displayName', 'studentTrack', 'score', 'totalQuestions', 'pointsEarned', 'elapsedSeconds', 'createdAt']) &&
+          isValidCompetitionEntry(incoming());
+
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(compId) && isValidId(entryId);
+      }
+    }
+
+    // --- Digital PDF Library (Owner/Admin uploads links & covers, Students browse & download) ---
+    match /library_books/{bookId} {
+      allow get: if isSignedIn() && isValidId(bookId) && (existing().published == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
+
+      allow create: if isAdmin() &&
+        isValidId(bookId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().downloadCount == 0 &&
+        incoming().keys().hasAll(['title', 'subject', 'academicYear', 'grade', 'term', 'track', 'category', 'description', 'pdfUrl', 'coverTheme', 'pagesCount', 'published', 'downloadCount', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'subject', 'academicYear', 'grade', 'term', 'track', 'category', 'description', 'pdfUrl', 'coverUrl', 'coverTheme', 'fileSizeLabel', 'pagesCount', 'published', 'downloadCount', 'createdBy', 'createdAt', 'updatedAt']) &&
+        isValidLibraryBook(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(bookId) &&
+        isValidLibraryBook(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt && (
+          // Admin/Owner full metadata update
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'academicYear', 'grade', 'term', 'track', 'category', 'description', 'pdfUrl', 'coverUrl', 'coverTheme', 'fileSizeLabel', 'pagesCount', 'published', 'downloadCount', 'updatedAt'])) ||
+          // Active student can increment downloadCount by exactly 1 on published books
+          (isUserActiveForCommunity() &&
+            existing().published == true &&
+            incoming().downloadCount == existing().downloadCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['downloadCount', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(bookId);
     }
   }
 }

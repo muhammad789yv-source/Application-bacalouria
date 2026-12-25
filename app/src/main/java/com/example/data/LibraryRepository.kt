@@ -1,254 +1,172 @@
 package com.example.data
 
-import android.app.DownloadManager
-import android.content.Context
-import android.net.Uri
-import android.os.Environment
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
 
-/** One section of the library, for example البكالوريا. */
-data class LibrarySection(
-    val id: String,
-    val name: String,
-)
+class LibraryRepository(private val db: FirebaseFirestore) {
 
-/** A subject inside a section, for example اللغة العربية. */
-data class LibraryCategory(
-    val id: String,
-    val name: String,
-    val sectionId: String,
-)
+    private val booksCollection = db.collection("library_books")
 
-/** A branch inside a subject, for example طب وعلوم حياة. */
-data class LibrarySubsection(
-    val id: String,
-    val name: String,
-    val categoryId: String,
-)
+    private fun savedBooksCollection(userId: String) =
+        db.collection("users").document(userId).collection("saved_books")
 
-/** One book or file in the library. */
-data class LibraryBook(
-    val id: String,
-    val title: String,
-    val description: String,
-    val price: Long,
-    val kind: String,
-    val fileName: String,
-    val categoryId: String,
-    val subsectionId: String,
-) {
-    val isFree: Boolean get() = price <= 0L
-    val isVideo: Boolean get() = fileName.endsWith(".mp4", true) || kind == "v"
-    val mimeType: String get() = if (isVideo) "video/mp4" else "application/pdf"
-}
-
-/** The whole library, read from the books site. */
-data class LibraryCatalog(
-    val version: String,
-    val sections: List<LibrarySection>,
-    val categories: List<LibraryCategory>,
-    val subsections: List<LibrarySubsection>,
-    val books: List<LibraryBook>,
-) {
-    fun categoriesOf(sectionId: String): List<LibraryCategory> =
-        categories.filter { it.sectionId == sectionId }
-
-    fun subsectionsOf(categoryId: String): List<LibrarySubsection> =
-        subsections.filter { it.categoryId == categoryId }
-
-    fun booksOf(categoryId: String, subsectionId: String?): List<LibraryBook> =
-        books.filter { book ->
-            book.categoryId == categoryId &&
-                (subsectionId == null || book.subsectionId == subsectionId)
-        }
-
-    fun search(query: String): List<LibraryBook> {
-        val needle = query.trim()
-        if (needle.isEmpty()) return emptyList()
-        return books.filter { book ->
-            book.title.contains(needle, ignoreCase = true) ||
-                book.description.contains(needle, ignoreCase = true)
-        }
-    }
-}
-
-/**
- * Reads the library from the books site and downloads files through DownloadManager.
- * Nothing here is stored in Firestore: the site stays the only copy of the catalogue.
- */
-object LibraryRepository {
-
-    private const val API_BASE = "https://bacalouria-books-bot.vercel.app/api/miniapp"
-    private const val CATALOG_URL = "$API_BASE?action=catalog"
-    private const val DOWNLOAD_URL = "$API_BASE?action=dl&id="
-    private const val USER_AGENT = "BaccalaureateTracker"
-    private const val CACHE_FILE = "library-catalog.json"
-
-    /** Reads the catalogue, falling back to the last cached copy when the network fails. */
-    suspend fun loadCatalog(context: Context, forceRefresh: Boolean = false): LibraryCatalog? =
-        withContext(Dispatchers.IO) {
-            val cacheFile = File(context.cacheDir, CACHE_FILE)
-            if (!forceRefresh && cacheFile.exists() && cacheFile.length() > 0L) {
-                parse(cacheFile.readText())?.let { return@withContext it }
-            }
-            val fresh = fetch()
-            if (fresh != null) {
-                try {
-                    cacheFile.writeText(fresh)
-                } catch (_: Exception) {
-                    // A cache that cannot be written is not a reason to fail.
-                }
-                parse(fresh) ?: cached(cacheFile)
-            } else {
-                cached(cacheFile)
-            }
-        }
-
-    private fun cached(cacheFile: File): LibraryCatalog? =
-        if (cacheFile.exists() && cacheFile.length() > 0L) parse(cacheFile.readText()) else null
-
-    private fun fetch(): String? {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = (URL(CATALOG_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 30000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-            if (connection.responseCode !in 200..299) null
-            else connection.inputStream.bufferedReader().use { it.readText() }
-        } catch (_: Exception) {
-            null
-        } finally {
-            connection?.disconnect()
-        }
-    }
-
-    private fun parse(raw: String): LibraryCatalog? = try {
-        val root = JSONObject(raw)
-        val sections = mutableListOf<LibrarySection>()
-        root.optJSONArray("sections")?.let { array ->
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val id = item.optString("id")
-                if (id.isBlank()) continue
-                sections.add(LibrarySection(id, item.optString("name")))
-            }
-        }
-        val categories = mutableListOf<LibraryCategory>()
-        root.optJSONArray("categories")?.let { array ->
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val id = item.optString("id")
-                if (id.isBlank()) continue
-                categories.add(
-                    LibraryCategory(id, item.optString("name"), item.optString("sectionId")),
-                )
-            }
-        }
-        val subsections = mutableListOf<LibrarySubsection>()
-        root.optJSONArray("subsections")?.let { array ->
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val id = item.optString("id")
-                if (id.isBlank()) continue
-                subsections.add(
-                    LibrarySubsection(id, item.optString("name"), item.optString("categoryId")),
-                )
-            }
-        }
-        val books = mutableListOf<LibraryBook>()
-        root.optJSONArray("books")?.let { array ->
-            for (index in 0 until array.length()) {
-                val item = array.optJSONObject(index) ?: continue
-                val id = item.optString("id")
-                val title = item.optString("t")
-                if (id.isBlank() || title.isBlank()) continue
-                books.add(
-                    LibraryBook(
-                        id = id,
-                        title = title,
-                        description = item.optString("d"),
-                        price = item.optLong("p"),
-                        kind = item.optString("k"),
-                        fileName = item.optString("f"),
-                        categoryId = item.optString("c"),
-                        subsectionId = item.optString("s"),
-                    ),
-                )
-            }
-        }
-        if (sections.isEmpty() && books.isEmpty()) {
-            null
+    fun observeBooks(includeUnpublished: Boolean): Flow<List<LibraryBook>> = callbackFlow {
+        val query: Query = if (includeUnpublished) {
+            booksCollection.orderBy("createdAt", Query.Direction.DESCENDING)
         } else {
-            LibraryCatalog(
-                version = root.optString("v"),
-                sections = sections,
-                categories = categories,
-                subsections = subsections,
-                books = books,
-            )
+            booksCollection.whereEqualTo("published", true)
         }
-    } catch (_: Exception) {
-        null
-    }
 
-    /** Starts a download and returns its id, or null when it could not be started. */
-    fun startDownload(context: Context, book: LibraryBook): Long? = try {
-        val fileName = book.fileName.ifBlank {
-            if (book.isVideo) "${book.id}.mp4" else "${book.id}.pdf"
-        }
-        val request = DownloadManager.Request(Uri.parse(DOWNLOAD_URL + Uri.encode(book.id))).apply {
-            setTitle(book.title)
-            setDescription("جاري تنزيل الملف من المكتبة")
-            setMimeType(book.mimeType)
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalFilesDir(
-                context,
-                Environment.DIRECTORY_DOWNLOADS,
-                book.id + "-" + fileName,
-            )
-            setAllowedOverMetered(true)
-            setAllowedOverRoaming(true)
-        }
-        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-        manager.enqueue(request)
-    } catch (_: Exception) {
-        null
-    }
-
-    /** Stops a download that is in progress. */
-    fun cancelDownload(context: Context, downloadId: Long) {
-        try {
-            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            manager.remove(downloadId)
-        } catch (_: Exception) {
-            // Nothing to do.
-        }
-    }
-
-    /** Opens a finished download with the phone's own viewer. */
-    fun openDownloaded(context: Context, downloadId: Long, mimeType: String) {
-        try {
-            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val uri = manager.getUriForDownloadedFile(downloadId) ?: return
-            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mimeType)
-                addFlags(
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK,
-                )
+        val registration = query.addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                close(error)
+                return@addSnapshotListener
             }
-            context.startActivity(intent)
-        } catch (_: Exception) {
-            // The file can still be opened from the notification.
+            val list = snapshot?.documents
+                ?.mapNotNull { doc -> doc.toObject(LibraryBook::class.java) }
+                .orEmpty()
+                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            trySend(list)
         }
+
+        awaitClose { registration.remove() }
+    }
+
+    fun observeSavedBooks(userId: String): Flow<List<SavedBook>> = callbackFlow {
+        val registration = savedBooksCollection(userId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents
+                    ?.mapNotNull { doc -> doc.toObject(SavedBook::class.java) }
+                    .orEmpty()
+                trySend(list)
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun saveBook(
+        adminUid: String,
+        existingBookId: String?,
+        title: String,
+        subject: String,
+        academicYear: String,
+        grade: String,
+        term: String,
+        track: String,
+        category: String,
+        description: String,
+        pdfUrl: String,
+        coverUrl: String?,
+        coverTheme: String,
+        fileSizeLabel: String?,
+        pagesCount: Long,
+        published: Boolean,
+    ): String {
+        val cleanTitle = title.trim().take(140)
+        val cleanPdf = pdfUrl.trim().take(800)
+        val cleanCover = coverUrl?.trim()?.take(800).orEmpty()
+        val cleanSize = fileSizeLabel?.trim()?.take(30).orEmpty()
+
+        return if (existingBookId.isNullOrBlank()) {
+            val docRef = booksCollection.document()
+            val payload = hashMapOf<String, Any>(
+                "title" to cleanTitle,
+                "subject" to subject.trim().take(50),
+                "academicYear" to academicYear.trim().take(24),
+                "grade" to grade.trim().take(60),
+                "term" to term.trim().take(40),
+                "track" to track.trim().take(40),
+                "category" to category.trim().take(30),
+                "description" to description.trim().take(600),
+                "pdfUrl" to cleanPdf,
+                "coverUrl" to cleanCover,
+                "coverTheme" to coverTheme.trim().take(30).ifBlank { "indigo" },
+                "fileSizeLabel" to cleanSize,
+                "pagesCount" to pagesCount.coerceIn(0L, 5000L),
+                "published" to published,
+                "downloadCount" to 0L,
+                "createdBy" to adminUid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            docRef.set(payload).await()
+            docRef.id
+        } else {
+            val updates = hashMapOf<String, Any>(
+                "title" to cleanTitle,
+                "subject" to subject.trim().take(50),
+                "academicYear" to academicYear.trim().take(24),
+                "grade" to grade.trim().take(60),
+                "term" to term.trim().take(40),
+                "track" to track.trim().take(40),
+                "category" to category.trim().take(30),
+                "description" to description.trim().take(600),
+                "pdfUrl" to cleanPdf,
+                "coverUrl" to cleanCover,
+                "coverTheme" to coverTheme.trim().take(30).ifBlank { "indigo" },
+                "fileSizeLabel" to cleanSize,
+                "pagesCount" to pagesCount.coerceIn(0L, 5000L),
+                "published" to published,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            booksCollection.document(existingBookId).update(updates).await()
+            existingBookId
+        }
+    }
+
+    suspend fun toggleBookPublished(bookId: String, published: Boolean) {
+        booksCollection.document(bookId).update(
+            mapOf(
+                "published" to published,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
+    }
+
+    suspend fun deleteBook(bookId: String) {
+        booksCollection.document(bookId).delete().await()
+    }
+
+    suspend fun incrementDownloadCount(bookId: String) {
+        booksCollection.document(bookId).update(
+            mapOf(
+                "downloadCount" to FieldValue.increment(1L),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
+    }
+
+    suspend fun setBookSaved(userId: String, bookId: String, saved: Boolean) {
+        val doc = savedBooksCollection(userId).document(bookId)
+        if (saved) {
+            doc.set(
+                mapOf(
+                    "userId" to userId,
+                    "bookId" to bookId,
+                    "lastPage" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        } else {
+            doc.delete().await()
+        }
+    }
+
+    suspend fun updateSavedBookPage(userId: String, bookId: String, lastPage: Long) {
+        savedBooksCollection(userId).document(bookId).update(
+            mapOf(
+                "lastPage" to lastPage.coerceIn(0L, 5000L),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
     }
 }

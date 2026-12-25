@@ -9,7 +9,7 @@ plugins {
 }
 
 // The CI build number becomes the version code, so every published release is newer
-// than the one before it and the in-app updater can compare numbers.
+// than the one before it and force-update checks can compare build numbers reliably.
 val appVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
 
 android {

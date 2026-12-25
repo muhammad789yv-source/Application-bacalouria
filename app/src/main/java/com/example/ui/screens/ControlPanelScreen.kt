@@ -55,9 +55,15 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.BuildConfig
 import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
+import com.example.data.Competition
+import com.example.data.CompetitionEntry
+import com.example.data.CompetitionQuestion
 import com.example.data.ForumReport
+import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
 import com.example.data.PublicResource
+import com.example.data.QuizDifficulty
+import com.example.data.QuizQuestion
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.ui.components.DeveloperSponsorCard
@@ -106,6 +112,41 @@ fun ControlPanelScreen(
     onUpdateReportStatus: (reportId: String, status: String) -> Unit,
     onDeleteReport: (reportId: String) -> Unit,
     onDeleteReportedContent: (ForumReport) -> Unit,
+    competitionsState: UiState<List<Competition>> = UiState.Success(emptyList()),
+    selectedCompetitionId: String? = null,
+    competitionQuestionsState: UiState<List<CompetitionQuestion>> = UiState.Success(emptyList()),
+    competitionLeaderboardState: UiState<List<CompetitionEntry>> = UiState.Success(emptyList()),
+    isGeneratingAiQuestions: Boolean = false,
+    onSelectCompetition: (String?) -> Unit = {},
+    onCreateCompetition: (title: String, subject: String, description: String, track: String, timeLimitMinutes: Long) -> Unit = { _, _, _, _, _ -> },
+    onToggleCompetitionActive: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteCompetition: (String) -> Unit = {},
+    onAddCompetitionQuestion: (String, String, List<String>, Int, String, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
+    onUploadCompetitionQuestionsBatch: (String, List<QuizQuestion>, Long, Long) -> Unit = { _, _, _, _ -> },
+    onGenerateCompetitionAiQuestions: (String, String, String, Int, QuizDifficulty, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteCompetitionQuestion: (String, String) -> Unit = { _, _ -> },
+    onResetCompetitionEntry: (String, String) -> Unit = { _, _ -> },
+    libraryBooksState: UiState<List<LibraryBook>> = UiState.Success(emptyList()),
+    onSaveLibraryBook: (
+        existingBookId: String?,
+        title: String,
+        subject: String,
+        academicYear: String,
+        grade: String,
+        term: String,
+        track: String,
+        category: String,
+        description: String,
+        pdfUrl: String,
+        coverUrl: String?,
+        coverTheme: String,
+        fileSizeLabel: String?,
+        pagesCount: Long,
+        published: Boolean,
+        onDone: () -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onToggleLibraryBookPublished: (LibraryBook) -> Unit = {},
+    onDeleteLibraryBook: (String) -> Unit = {},
     onShareReport: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
@@ -177,6 +218,24 @@ fun ControlPanelScreen(
                         onUpdateReportStatus = onUpdateReportStatus,
                         onDeleteReport = onDeleteReport,
                         onDeleteReportedContent = onDeleteReportedContent,
+                        competitionsState = competitionsState,
+                        selectedCompetitionId = selectedCompetitionId,
+                        competitionQuestionsState = competitionQuestionsState,
+                        competitionLeaderboardState = competitionLeaderboardState,
+                        isGeneratingAiQuestions = isGeneratingAiQuestions,
+                        onSelectCompetition = onSelectCompetition,
+                        onCreateCompetition = onCreateCompetition,
+                        onToggleCompetitionActive = onToggleCompetitionActive,
+                        onDeleteCompetition = onDeleteCompetition,
+                        onAddCompetitionQuestion = onAddCompetitionQuestion,
+                        onUploadCompetitionQuestionsBatch = onUploadCompetitionQuestionsBatch,
+                        onGenerateCompetitionAiQuestions = onGenerateCompetitionAiQuestions,
+                        onDeleteCompetitionQuestion = onDeleteCompetitionQuestion,
+                        onResetCompetitionEntry = onResetCompetitionEntry,
+                        libraryBooksState = libraryBooksState,
+                        onSaveLibraryBook = onSaveLibraryBook,
+                        onToggleLibraryBookPublished = onToggleLibraryBookPublished,
+                        onDeleteLibraryBook = onDeleteLibraryBook,
                     )
                 }
             }

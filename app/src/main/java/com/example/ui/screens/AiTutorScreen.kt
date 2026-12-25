@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,21 +30,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Summarize
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -60,7 +60,6 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,7 +68,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,22 +85,18 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.AiConversation
 import com.example.data.AiStudyMode
 import com.example.data.BaccalaureateDefaults
-import com.example.data.ChatHistoryRepository
 import com.example.data.ChatMessage
-import com.example.data.ChatSummary
 import com.example.data.Flashcard
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
 import com.example.data.UiState
-import com.example.ui.components.MarkdownText
+import com.example.ui.components.formatArabicRichText
 import com.example.ui.theme.PriorityHigh
-import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.launch
 import com.example.ui.theme.PriorityHighBg
 import com.example.ui.theme.PriorityLow
 import com.example.ui.theme.PriorityLowBg
@@ -115,23 +109,33 @@ fun AiTutorScreen(
     isChatLoading: Boolean,
     chatError: String?,
     studyMode: AiStudyMode,
+    fastMode: Boolean = true,
+    conversationsState: UiState<List<AiConversation>> = UiState.Success(emptyList()),
+    activeConversationId: String? = null,
+    isHistoryLoading: Boolean = false,
     quizState: UiState<List<QuizQuestion>>?,
     flashcardsState: UiState<List<Flashcard>>?,
     summaryState: UiState<String>?,
     prefilledSubject: String?,
     prefilledTopic: String?,
+    prefilledChatPrompt: String? = null,
+    onConsumePrefilledChatPrompt: () -> Unit = {},
     aiEnabled: Boolean,
     onSelectStudyMode: (AiStudyMode) -> Unit,
+    onToggleFastMode: (Boolean) -> Unit = {},
     onSendMessage: (String, Bitmap?) -> Unit,
-    onClearChat: () -> Unit,
+    onCancelStreaming: () -> Unit = {},
+    onRetryLastMessage: () -> Unit = {},
+    onNewChat: () -> Unit,
+    onLoadConversation: (AiConversation) -> Unit = {},
+    onTogglePinConversation: (AiConversation) -> Unit = {},
+    onRenameConversation: (String, String) -> Unit = { _, _ -> },
+    onDeleteConversation: (String) -> Unit = {},
     onGenerateQuiz: (subject: String, topic: String, count: Int, difficulty: QuizDifficulty) -> Unit,
     onGenerateFlashcards: (subject: String, topic: String, count: Int) -> Unit,
     onSummarizeLesson: (subject: String, title: String, notes: String) -> Unit,
     onAddWeakLessonToBacklog: (subject: String, topic: String) -> Unit,
     onNotify: (String) -> Unit,
-    currentUserId: String,
-    databaseId: String,
-    onOpenConversation: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val speechHelper = remember(context) { ArabicSpeechHelper(context) }
@@ -139,25 +143,16 @@ fun AiTutorScreen(
         onDispose { speechHelper.release() }
     }
 
-    var selectedTab by remember { mutableIntStateOf(if (!prefilledTopic.isNullOrBlank()) 3 else 0) }
-    var showHistory by remember { mutableStateOf(false) }
-    val emblemPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_ai_tutor_emblem_1798133470366)
-    } else {
-        null
+    var selectedTab by remember {
+        mutableIntStateOf(if (!prefilledChatPrompt.isNullOrBlank()) 0 else if (!prefilledTopic.isNullOrBlank()) 3 else 0)
     }
-
-    if (showHistory) {
-        ChatHistoryDialog(
-            userId = currentUserId,
-            databaseId = databaseId,
-            onDismiss = { showHistory = false },
-            onOpen = { chatId ->
-                showHistory = false
-                onOpenConversation(chatId)
-            },
-        )
+    LaunchedEffect(prefilledChatPrompt) {
+        if (!prefilledChatPrompt.isNullOrBlank()) {
+            selectedTab = 0
+        }
     }
+    var showHistoryDialog by remember { mutableStateOf(false) }
+    val savedCount = (conversationsState as? UiState.Success)?.data?.size ?: 0
 
     if (!aiEnabled) {
         Box(
@@ -248,19 +243,41 @@ fun AiTutorScreen(
                     )
                 }
                 if (selectedTab == 0) {
-                    IconButton(onClick = { showHistory = true }) {
-                        Icon(
-                            imageVector = Icons.Filled.History,
-                            contentDescription = "المحادثات السابقة",
-                            tint = Color.White,
-                        )
-                    }
-                    IconButton(onClick = onClearChat) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteSweep,
-                            contentDescription = "مسح المحادثة",
-                            tint = Color.White,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { showHistoryDialog = true },
+                            modifier = Modifier.testTag("ai_history_button"),
+                        ) {
+                            Box {
+                                Icon(
+                                    imageVector = Icons.Filled.History,
+                                    contentDescription = "سجل المحادثات المحفوظة",
+                                    tint = Color.White,
+                                )
+                                if (savedCount > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF2DD4BF),
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .align(Alignment.TopEnd),
+                                    ) {}
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                onNewChat()
+                                onNotify("محادثة جديدة — السابقة محفوظة في السجل")
+                            },
+                            modifier = Modifier.testTag("ai_new_chat_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AddComment,
+                                contentDescription = "بدء محادثة جديدة",
+                                tint = Color.White,
+                            )
+                        }
                     }
                 }
             }
@@ -297,10 +314,17 @@ fun AiTutorScreen(
             0 -> AiChatTab(
                 messages = messages,
                 isLoading = isChatLoading,
+                isHistoryLoading = isHistoryLoading,
                 error = chatError,
                 studyMode = studyMode,
+                fastMode = fastMode,
+                prefilledPrompt = prefilledChatPrompt,
+                onConsumePrefilledPrompt = onConsumePrefilledChatPrompt,
                 onSelectStudyMode = onSelectStudyMode,
+                onToggleFastMode = onToggleFastMode,
                 onSend = onSendMessage,
+                onCancelStreaming = onCancelStreaming,
+                onRetry = onRetryLastMessage,
                 onSpeak = {
                     speechHelper.speak(it)
                     onNotify("جاري قراءة الرد صوتياً...")
@@ -333,6 +357,19 @@ fun AiTutorScreen(
             )
         }
     }
+
+    if (showHistoryDialog) {
+        AiHistoryDialog(
+            conversationsState = conversationsState,
+            activeConversationId = activeConversationId,
+            onDismiss = { showHistoryDialog = false },
+            onNewConversation = onNewChat,
+            onSelectConversation = onLoadConversation,
+            onTogglePin = onTogglePinConversation,
+            onRename = onRenameConversation,
+            onDelete = onDeleteConversation,
+        )
+    }
 }
 
 @Suppress("DEPRECATION")
@@ -340,10 +377,17 @@ fun AiTutorScreen(
 private fun AiChatTab(
     messages: List<ChatMessage>,
     isLoading: Boolean,
+    isHistoryLoading: Boolean,
     error: String?,
     studyMode: AiStudyMode,
+    fastMode: Boolean,
+    prefilledPrompt: String? = null,
+    onConsumePrefilledPrompt: () -> Unit = {},
     onSelectStudyMode: (AiStudyMode) -> Unit,
+    onToggleFastMode: (Boolean) -> Unit,
     onSend: (String, Bitmap?) -> Unit,
+    onCancelStreaming: () -> Unit,
+    onRetry: () -> Unit,
     onSpeak: (String) -> Unit,
     onCopied: () -> Unit,
 ) {
@@ -352,6 +396,13 @@ private fun AiChatTab(
     var input by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(prefilledPrompt) {
+        if (!prefilledPrompt.isNullOrBlank()) {
+            input = prefilledPrompt
+            onConsumePrefilledPrompt()
+        }
+    }
 
     // Zero-permission Android Photo Picker (Play Policy compliant)
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -375,17 +426,51 @@ private fun AiChatTab(
     )
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Study Mode Selector Strip
+        // Speed Mode + Study Mode Selector Strip
         LazyRow(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            item {
+                FilterChip(
+                    selected = fastMode,
+                    onClick = { onToggleFastMode(!fastMode) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (fastMode) Icons.Filled.Bolt else Icons.Filled.Psychology,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (fastMode) "سريع ⚡" else "عميق 🧠",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    },
+                    modifier = Modifier.testTag("ai_speed_mode_chip"),
+                )
+            }
             items(AiStudyMode.entries) { mode ->
                 FilterChip(
                     selected = studyMode == mode,
                     onClick = { onSelectStudyMode(mode) },
                     label = { Text(mode.labelAr, style = MaterialTheme.typography.labelSmall) },
                 )
+            }
+        }
+
+        if (isHistoryLoading) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Text("جاري استرجاع المحادثة المحفوظة...", style = MaterialTheme.typography.labelSmall)
             }
         }
 
@@ -442,18 +527,11 @@ private fun AiChatTab(
                                     Text("يفكر الآن...", style = MaterialTheme.typography.bodySmall)
                                 }
                             } else {
-                                if (msg.isUser) {
-                                    Text(
-                                        text = msg.text,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                    )
-                                } else {
-                                    MarkdownText(
-                                        text = msg.text,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                }
+                                Text(
+                                    text = if (msg.isUser) AnnotatedString(msg.text) else formatArabicRichText(msg.text),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (msg.isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                )
                             }
 
                             if (!msg.isUser && !msg.isStreaming && msg.text.isNotBlank()) {
@@ -492,16 +570,30 @@ private fun AiChatTab(
             if (error != null) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                onClick = onRetry,
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("إعادة", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }
@@ -596,27 +688,47 @@ private fun AiChatTab(
                 maxLines = 3,
                 shape = RoundedCornerShape(22.dp),
             )
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clickable(enabled = !isLoading && (input.isNotBlank() || attachedBitmap != null)) {
-                        val toSend = input
-                        val bmp = attachedBitmap
-                        input = ""
-                        attachedBitmap = null
-                        onSend(toSend, bmp)
+            if (isLoading) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clickable { onCancelStreaming() }
+                        .testTag("ai_stop_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Stop,
+                            contentDescription = "إيقاف الرد",
+                            tint = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
-                    .testTag("ai_send_button"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "إرسال الرسالة",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(20.dp),
-                    )
+                }
+            } else {
+                Surface(
+                    shape = CircleShape,
+                    color = if (input.isNotBlank() || attachedBitmap != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clickable(enabled = input.isNotBlank() || attachedBitmap != null) {
+                            val toSend = input
+                            val bmp = attachedBitmap
+                            input = ""
+                            attachedBitmap = null
+                            onSend(toSend, bmp)
+                        }
+                        .testTag("ai_send_button"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "إرسال الرسالة",
+                            tint = if (input.isNotBlank() || attachedBitmap != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
@@ -903,7 +1015,7 @@ private fun AiSummaryTab(
                                 }
                             }
                             Text(
-                                text = summaryState.data,
+                                text = formatArabicRichText(summaryState.data),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -914,174 +1026,4 @@ private fun AiSummaryTab(
             else -> Unit
         }
     }
-}
-
-@Composable
-private fun ChatHistoryDialog(
-    userId: String,
-    databaseId: String,
-    onDismiss: () -> Unit,
-    onOpen: (String) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var chats by remember { mutableStateOf<List<ChatSummary>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var renameTarget by remember { mutableStateOf<ChatSummary?>(null) }
-    var deleteTarget by remember { mutableStateOf<ChatSummary?>(null) }
-
-    val database = remember(databaseId) {
-        if (databaseId.isBlank()) null else FirebaseFirestore.getInstance(databaseId)
-    }
-
-    fun refresh() {
-        val db = database ?: return
-        scope.launch {
-            loading = true
-            chats = ChatHistoryRepository.listChats(db, userId)
-            loading = false
-        }
-    }
-
-    LaunchedEffect(Unit) { refresh() }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "المحادثات السابقة",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(8.dp))
-                when {
-                    loading -> Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(80.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                    }
-
-                    chats.isEmpty() -> Text(
-                        text = "مفيش محادثات محفوظة لسه.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-
-                    else -> LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                        items(chats, key = { it.id }) { chat ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpen(chat.id) }
-                                    .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = chat.title,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (chat.preview.isNotBlank()) {
-                                        Text(
-                                            text = chat.preview,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                IconButton(onClick = { renameTarget = chat }) {
-                                    Icon(Icons.Filled.Edit, contentDescription = "تغيير الاسم")
-                                }
-                                IconButton(onClick = { deleteTarget = chat }) {
-                                    Icon(Icons.Filled.Delete, contentDescription = "حذف")
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
-                    Text("إغلاق")
-                }
-            }
-        }
-    }
-
-    val renaming = renameTarget
-    if (renaming != null) {
-        RenameChatDialog(
-            initial = renaming.title,
-            onDismiss = { renameTarget = null },
-            onConfirm = { newTitle ->
-                renameTarget = null
-                val db = database
-                if (db != null && newTitle.isNotBlank()) {
-                    scope.launch {
-                        ChatHistoryRepository.renameChat(db, renaming.id, newTitle.trim())
-                        refresh()
-                    }
-                }
-            },
-        )
-    }
-
-    val deleting = deleteTarget
-    if (deleting != null) {
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null },
-            title = { Text("حذف المحادثة") },
-            text = { Text("هتتمسح المحادثة كلها من حسابك. متأكد؟") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleteTarget = null
-                        val db = database
-                        if (db != null) {
-                            scope.launch {
-                                ChatHistoryRepository.deleteChat(db, deleting.id)
-                                refresh()
-                            }
-                        }
-                    },
-                ) { Text("احذف") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleteTarget = null }) { Text("إلغاء") }
-            },
-        )
-    }
-}
-
-@Composable
-private fun RenameChatDialog(
-    initial: String,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit,
-) {
-    var value by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("اسم المحادثة") },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it },
-                singleLine = true,
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(value) }) { Text("احفظ") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("إلغاء") }
-        },
-    )
 }

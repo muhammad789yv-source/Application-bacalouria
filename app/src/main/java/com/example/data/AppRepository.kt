@@ -70,41 +70,68 @@ class AppRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch" }
-            val ref = db.collection("users").document(uid)
-            val snap = ref.get().await()
-            val currentEmail = auth.currentUser?.email?.trim()?.take(120)
-            val emailVerified = auth.currentUser?.isEmailVerified == true
-            val initialRole = when {
-                emailVerified && currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL -> UserRole.OWNER.name
-                emailVerified && currentEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL -> UserRole.MODERATOR.name
-                else -> UserRole.STUDENT.name
-            }
-            if (!snap.exists()) {
-                val safeName = defaultName.trim().ifBlank { "طالب بكالوريا" }.take(80)
-                val targetExamEpochDay = currentEpochDay() + 150L
-                val payload = mapOf(
-                    "userId" to uid,
-                    "displayName" to safeName,
-                    "email" to currentEmail?.ifBlank { null },
-                    "studentTrack" to BaccalaureateDefaults.tracks.first(),
-                    "dailyGoalMinutes" to 180L,
-                    "examDateEpochDays" to targetExamEpochDay,
-                    "streakDays" to 1L,
-                    "totalStudyMinutes" to 0L,
-                    "preferredDarkMode" to false,
-                    "accountStatus" to AccountStatus.ACTIVE.name,
-                    "role" to initialRole,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ).filterValues { it != null }
-                ref.set(payload).await()
-            } else if (!currentEmail.isNullOrBlank() && snap.getString("email").isNullOrBlank()) {
-                ref.update(
-                    mapOf(
-                        "email" to currentEmail,
+            // Ensure Firebase Auth token claims (email / email_verified) are fresh before first write.
+            runCatching { auth.currentUser?.getIdToken(false)?.await() }
+
+            suspend fun createOrSync(): Unit {
+                val ref = db.collection("users").document(uid)
+                val snap = ref.get().await()
+                val currentEmail = auth.currentUser?.email?.trim()?.take(120)
+                val normalizedEmail = currentEmail?.lowercase()
+                val emailVerified = auth.currentUser?.isEmailVerified == true
+                val initialRole = when {
+                    emailVerified && normalizedEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase() -> UserRole.OWNER.name
+                    emailVerified && normalizedEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL.lowercase() -> UserRole.MODERATOR.name
+                    else -> UserRole.STUDENT.name
+                }
+                if (!snap.exists()) {
+                    val safeName = defaultName.trim().ifBlank { "طالب بكالوريا" }.take(80)
+                    val targetExamEpochDay = currentEpochDay() + 150L
+                    val payload = mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "email" to currentEmail?.ifBlank { null },
+                        "studentTrack" to BaccalaureateDefaults.tracks.first(),
+                        "dailyGoalMinutes" to 180L,
+                        "examDateEpochDays" to targetExamEpochDay,
+                        "streakDays" to 1L,
+                        "totalStudyMinutes" to 0L,
+                        "preferredDarkMode" to false,
+                        "accountStatus" to AccountStatus.ACTIVE.name,
+                        "role" to initialRole,
+                        "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+                    ).filterValues { it != null }
+                    ref.set(payload).await()
+                } else {
+                    val updates = mutableMapOf<String, Any>()
+                    if (!currentEmail.isNullOrBlank() && snap.getString("email").isNullOrBlank()) {
+                        updates["email"] = currentEmail
+                    }
+                    if (emailVerified &&
+                        normalizedEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase() &&
+                        snap.getString("role") != UserRole.OWNER.name
+                    ) {
+                        updates["role"] = UserRole.OWNER.name
+                    }
+                    if (updates.isNotEmpty()) {
+                        updates["updatedAt"] = FieldValue.serverTimestamp()
+                        ref.update(updates).await()
+                    }
+                }
+            }
+
+            try {
+                createOrSync()
+            } catch (firstErr: FirebaseFirestoreException) {
+                if (firstErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                    firstErr.code == FirebaseFirestoreException.Code.UNAVAILABLE
+                ) {
+                    runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                    createOrSync()
+                } else {
+                    throw firstErr
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -615,17 +642,17 @@ class AppRepository(
 
     // --- Owner & Admin checks ---
     fun isPrimaryOwnerSession(): Boolean {
-        val currentEmail = auth.currentUser?.email
+        val currentEmail = auth.currentUser?.email?.trim()?.lowercase()
         val emailVerified = auth.currentUser?.isEmailVerified == true
-        return emailVerified && currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL
+        return emailVerified && currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase()
     }
 
     suspend fun checkIsAdmin(userId: String): Boolean {
-        val currentEmail = auth.currentUser?.email
+        val currentEmail = auth.currentUser?.email?.trim()?.lowercase()
         val emailVerified = auth.currentUser?.isEmailVerified == true
         if (emailVerified && (
-                currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL ||
-                currentEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL
+                currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase() ||
+                currentEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL.lowercase()
             )
         ) {
             return true

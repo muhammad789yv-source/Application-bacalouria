@@ -131,6 +131,12 @@
         "replyToId": { "type": "string" },
         "replyToName": { "type": "string" },
         "replyToText": { "type": "string" },
+        "attachmentType": { "type": "string", "enum": ["NONE", "IMAGE", "FILE", "AUDIO"] },
+        "attachmentName": { "type": "string" },
+        "attachmentMime": { "type": "string" },
+        "attachmentUrl": { "type": "string" },
+        "attachmentBase64": { "type": "string" },
+        "attachmentDurationSec": { "type": "integer" },
         "pinned": { "type": "boolean" },
         "likedBy": { "type": "array", "items": { "type": "string" } },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -149,6 +155,12 @@
         "subject": { "type": "string" },
         "title": { "type": "string" },
         "body": { "type": "string" },
+        "attachmentType": { "type": "string", "enum": ["NONE", "IMAGE", "FILE", "AUDIO"] },
+        "attachmentName": { "type": "string" },
+        "attachmentMime": { "type": "string" },
+        "attachmentUrl": { "type": "string" },
+        "attachmentBase64": { "type": "string" },
+        "attachmentDurationSec": { "type": "integer" },
         "pinned": { "type": "boolean" },
         "solved": { "type": "boolean" },
         "replyCount": { "type": "integer" },
@@ -169,6 +181,12 @@
         "authorTrack": { "type": "string" },
         "authorRole": { "type": "string", "enum": ["STUDENT", "MODERATOR", "OWNER"] },
         "text": { "type": "string" },
+        "attachmentType": { "type": "string", "enum": ["NONE", "IMAGE", "FILE", "AUDIO"] },
+        "attachmentName": { "type": "string" },
+        "attachmentMime": { "type": "string" },
+        "attachmentUrl": { "type": "string" },
+        "attachmentBase64": { "type": "string" },
+        "attachmentDurationSec": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["postId", "authorId", "authorName", "authorTrack", "authorRole", "text", "createdAt"]
@@ -192,6 +210,125 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["reporterId", "reporterName", "targetType", "targetId", "targetAuthorId", "targetAuthorName", "targetSnippet", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AiConversation": {
+      "title": "AiConversation",
+      "description": "Saved persistent AI tutor chat conversation belonging to a student",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "studyMode": { "type": "string" },
+        "messageCount": { "type": "integer" },
+        "lastMessagePreview": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "studyMode", "messageCount", "lastMessagePreview", "pinned", "createdAt", "updatedAt"]
+    },
+    "AiSavedMessage": {
+      "title": "AiSavedMessage",
+      "description": "Single message inside a student's saved AI conversation",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fromUser": { "type": "boolean" },
+        "text": { "type": "string" },
+        "hasImage": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "fromUser", "text", "hasImage", "createdAt"]
+    },
+    "Competition": {
+      "title": "Competition",
+      "description": "Student competition managed from the owner control panel",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "description": { "type": "string" },
+        "track": { "type": "string" },
+        "active": { "type": "boolean" },
+        "timeLimitMinutes": { "type": "integer" },
+        "questionCount": { "type": "integer" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "description", "track", "active", "timeLimitMinutes", "questionCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "CompetitionQuestion": {
+      "title": "CompetitionQuestion",
+      "description": "Multiple choice question uploaded into a competition",
+      "type": "object",
+      "properties": {
+        "competitionId": { "type": "string" },
+        "question": { "type": "string" },
+        "options": { "type": "array", "items": { "type": "string" } },
+        "correctIndex": { "type": "integer" },
+        "explanation": { "type": "string" },
+        "points": { "type": "integer" },
+        "orderIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["competitionId", "question", "options", "correctIndex", "explanation", "points", "orderIndex", "createdAt"]
+    },
+    "CompetitionEntry": {
+      "title": "CompetitionEntry",
+      "description": "One official competition attempt per student powering the leaderboard",
+      "type": "object",
+      "properties": {
+        "competitionId": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "studentTrack": { "type": "string" },
+        "score": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "pointsEarned": { "type": "integer" },
+        "elapsedSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["competitionId", "userId", "displayName", "studentTrack", "score", "totalQuestions", "pointsEarned", "elapsedSeconds", "createdAt"]
+    },
+    "LibraryBook": {
+      "title": "LibraryBook",
+      "description": "Curated PDF book, summary, or exam review sheet published from the owner control panel",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "academicYear": { "type": "string" },
+        "grade": { "type": "string" },
+        "term": { "type": "string" },
+        "track": { "type": "string" },
+        "category": { "type": "string", "enum": ["كتاب", "ملخص", "مراجعة", "امتحانات", "مذكرة"] },
+        "description": { "type": "string" },
+        "pdfUrl": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "coverTheme": { "type": "string" },
+        "fileSizeLabel": { "type": "string" },
+        "pagesCount": { "type": "integer" },
+        "published": { "type": "boolean" },
+        "downloadCount": { "type": "integer" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "academicYear", "grade", "term", "track", "category", "description", "pdfUrl", "coverTheme", "pagesCount", "published", "downloadCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "SavedBook": {
+      "title": "SavedBook",
+      "description": "Student bookmark and reading progress entry for a library PDF",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "bookId": { "type": "string" },
+        "lastPage": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "bookId", "lastPage", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -237,6 +374,34 @@
     "/forum_reports/{reportId}": {
       "schema": { "$ref": "#/entities/ForumReport" },
       "description": "Moderation reports visible exclusively to owner/admins"
+    },
+    "/users/{userId}/ai_conversations/{convId}": {
+      "schema": { "$ref": "#/entities/AiConversation" },
+      "description": "Student's persistent saved AI tutor conversations"
+    },
+    "/users/{userId}/ai_conversations/{convId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/AiSavedMessage" },
+      "description": "Messages inside a student's saved AI conversation"
+    },
+    "/competitions/{compId}": {
+      "schema": { "$ref": "#/entities/Competition" },
+      "description": "Student competitions managed from the owner control panel"
+    },
+    "/competitions/{compId}/questions/{qId}": {
+      "schema": { "$ref": "#/entities/CompetitionQuestion" },
+      "description": "Multiple choice questions inside a competition"
+    },
+    "/competitions/{compId}/entries/{userId}": {
+      "schema": { "$ref": "#/entities/CompetitionEntry" },
+      "description": "Official student entries and real-time leaderboard for a competition"
+    },
+    "/library_books/{bookId}": {
+      "schema": { "$ref": "#/entities/LibraryBook" },
+      "description": "Published PDF library books, summaries, and exams managed by owner/admin"
+    },
+    "/users/{userId}/saved_books/{bookId}": {
+      "schema": { "$ref": "#/entities/SavedBook" },
+      "description": "Per-student saved PDF bookmarks and page progress"
     }
   }
 }

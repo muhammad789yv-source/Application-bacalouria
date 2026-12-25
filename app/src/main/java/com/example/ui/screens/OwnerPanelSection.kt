@@ -23,9 +23,11 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
@@ -66,8 +68,14 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
+import com.example.data.Competition
+import com.example.data.CompetitionEntry
+import com.example.data.CompetitionQuestion
 import com.example.data.ForumReport
+import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
+import com.example.data.QuizDifficulty
+import com.example.data.QuizQuestion
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
@@ -112,6 +120,41 @@ fun OwnerPanelSection(
     onUpdateReportStatus: (reportId: String, status: String) -> Unit,
     onDeleteReport: (reportId: String) -> Unit,
     onDeleteReportedContent: (ForumReport) -> Unit,
+    competitionsState: UiState<List<Competition>> = UiState.Success(emptyList()),
+    selectedCompetitionId: String? = null,
+    competitionQuestionsState: UiState<List<CompetitionQuestion>> = UiState.Success(emptyList()),
+    competitionLeaderboardState: UiState<List<CompetitionEntry>> = UiState.Success(emptyList()),
+    isGeneratingAiQuestions: Boolean = false,
+    onSelectCompetition: (String?) -> Unit = {},
+    onCreateCompetition: (title: String, subject: String, description: String, track: String, timeLimitMinutes: Long) -> Unit = { _, _, _, _, _ -> },
+    onToggleCompetitionActive: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteCompetition: (String) -> Unit = {},
+    onAddCompetitionQuestion: (String, String, List<String>, Int, String, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
+    onUploadCompetitionQuestionsBatch: (String, List<QuizQuestion>, Long, Long) -> Unit = { _, _, _, _ -> },
+    onGenerateCompetitionAiQuestions: (String, String, String, Int, QuizDifficulty, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteCompetitionQuestion: (String, String) -> Unit = { _, _ -> },
+    onResetCompetitionEntry: (String, String) -> Unit = { _, _ -> },
+    libraryBooksState: UiState<List<LibraryBook>> = UiState.Success(emptyList()),
+    onSaveLibraryBook: (
+        existingBookId: String?,
+        title: String,
+        subject: String,
+        academicYear: String,
+        grade: String,
+        term: String,
+        track: String,
+        category: String,
+        description: String,
+        pdfUrl: String,
+        coverUrl: String?,
+        coverTheme: String,
+        fileSizeLabel: String?,
+        pagesCount: Long,
+        published: Boolean,
+        onDone: () -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onToggleLibraryBookPublished: (LibraryBook) -> Unit = {},
+    onDeleteLibraryBook: (String) -> Unit = {},
 ) {
     var activeSection by remember { mutableIntStateOf(0) }
 
@@ -248,6 +291,26 @@ fun OwnerPanelSection(
                             label = { Text("المصادر") },
                             leadingIcon = { Icon(Icons.Filled.LibraryBooks, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             modifier = Modifier.testTag("owner_tab_resources"),
+                        )
+                    }
+                    item {
+                        val compCount = (competitionsState as? UiState.Success)?.data?.size ?: 0
+                        FilterChip(
+                            selected = activeSection == 4,
+                            onClick = { activeSection = 4 },
+                            label = { Text(if (compCount > 0) "المسابقات والأسئلة ($compCount)" else "المسابقات والأسئلة") },
+                            leadingIcon = { Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("owner_tab_competitions"),
+                        )
+                    }
+                    item {
+                        val booksCount = (libraryBooksState as? UiState.Success)?.data?.size ?: 0
+                        FilterChip(
+                            selected = activeSection == 5,
+                            onClick = { activeSection = 5 },
+                            label = { Text(if (booksCount > 0) "مكتبة PDF ($booksCount)" else "مكتبة PDF") },
+                            leadingIcon = { Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.testTag("owner_tab_library"),
                         )
                     }
                 }
@@ -414,6 +477,30 @@ fun OwnerPanelSection(
                     )
 
                     3 -> OwnerPublishResourceForm(onPublishResource = onPublishResource)
+
+                    4 -> OwnerCompetitionsTab(
+                        competitionsState = competitionsState,
+                        selectedCompetitionId = selectedCompetitionId,
+                        questionsState = competitionQuestionsState,
+                        leaderboardState = competitionLeaderboardState,
+                        isGeneratingAi = isGeneratingAiQuestions,
+                        onSelectCompetition = onSelectCompetition,
+                        onCreateCompetition = onCreateCompetition,
+                        onToggleCompetitionActive = onToggleCompetitionActive,
+                        onDeleteCompetition = onDeleteCompetition,
+                        onAddQuestion = onAddCompetitionQuestion,
+                        onUploadQuestionsBatch = onUploadCompetitionQuestionsBatch,
+                        onGenerateAiQuestions = onGenerateCompetitionAiQuestions,
+                        onDeleteQuestion = onDeleteCompetitionQuestion,
+                        onResetStudentEntry = onResetCompetitionEntry,
+                    )
+
+                    5 -> OwnerLibraryTab(
+                        booksState = libraryBooksState,
+                        onSaveBook = onSaveLibraryBook,
+                        onTogglePublished = onToggleLibraryBookPublished,
+                        onDeleteBook = onDeleteLibraryBook,
+                    )
                 }
             }
         }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
@@ -55,6 +56,7 @@ import com.example.data.ForumPost
 import com.example.data.ForumReply
 import com.example.data.GroupChatMessage
 import com.example.data.LiveAppConfig
+import com.example.data.MediaAttachment
 import com.example.data.PublicResource
 import com.example.data.UiState
 import com.example.data.UserProfile
@@ -87,19 +89,22 @@ fun ForumScreen(
     isAdmin: Boolean,
     onSelectRoom: (String) -> Unit,
     onSelectPost: (String?) -> Unit,
-    onSendMessage: (roomId: String, text: String, replyTo: GroupChatMessage?) -> Unit,
+    onSendMessage: (roomId: String, text: String, replyTo: GroupChatMessage?, attachment: MediaAttachment?) -> Unit,
     onToggleChatLike: (GroupChatMessage) -> Unit,
     onToggleChatPin: (GroupChatMessage) -> Unit,
     onDeleteChatMessage: (String) -> Unit,
-    onCreatePost: (subject: String, title: String, body: String) -> Unit,
+    onCreatePost: (subject: String, title: String, body: String, attachment: MediaAttachment?) -> Unit,
+    onUpdatePost: (postId: String, subject: String, title: String, body: String) -> Unit = { _, _, _, _ -> },
     onTogglePostUpvote: (ForumPost) -> Unit,
     onTogglePostSolved: (ForumPost) -> Unit,
     onTogglePostPinned: (ForumPost) -> Unit,
     onDeletePost: (String) -> Unit,
-    onAddReply: (postId: String, text: String) -> Unit,
+    onAddReply: (postId: String, text: String, attachment: MediaAttachment?) -> Unit,
     onDeleteReply: (postId: String, replyId: String) -> Unit,
     onSubmitReport: (targetType: String, targetId: String, parentPostId: String?, authorId: String, authorName: String, snippet: String, reason: String) -> Unit,
     onModerateAuthor: (authorId: String, status: AccountStatus) -> Unit,
+    onOpenCompetitions: () -> Unit = {},
+    onAskAiAboutPost: (ForumPost) -> Unit = {},
     onNotify: (String) -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -204,6 +209,12 @@ fun ForumScreen(
                     text = { Text("المثبّتات") },
                     icon = { Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 )
+                Tab(
+                    selected = false,
+                    onClick = onOpenCompetitions,
+                    text = { Text("المسابقات") },
+                    icon = { Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                )
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -216,7 +227,7 @@ fun ForumScreen(
                         isAdmin = isAdmin,
                         chatLocked = liveConfig.chatLocked,
                         onSelectRoom = onSelectRoom,
-                        onSendMessage = { text, replyTo -> onSendMessage(activeRoomId, text, replyTo) },
+                        onSendMessage = { text, replyTo, attachment -> onSendMessage(activeRoomId, text, replyTo, attachment) },
                         onToggleLike = onToggleChatLike,
                         onTogglePin = onToggleChatPin,
                         onDeleteMessage = onDeleteChatMessage,
@@ -243,6 +254,7 @@ fun ForumScreen(
                         selectedPostId = selectedPostId,
                         onSelectPost = onSelectPost,
                         onCreatePost = onCreatePost,
+                        onUpdatePost = onUpdatePost,
                         onToggleUpvote = onTogglePostUpvote,
                         onToggleSolved = onTogglePostSolved,
                         onTogglePin = onTogglePostPinned,
@@ -269,6 +281,8 @@ fun ForumScreen(
                                 targetSnippet = reply.text.take(200),
                             )
                         },
+                        onAskAiAboutPost = onAskAiAboutPost,
+                        onNotify = onNotify,
                     )
 
                     else -> ForumHighlightsTab(

@@ -192,6 +192,19 @@ data class PublicResource(
 )
 
 @Keep
+data class MediaAttachment(
+    val type: String = "NONE", // "NONE", "IMAGE", "FILE", "AUDIO"
+    val name: String = "",
+    val mime: String = "",
+    val url: String? = null,
+    val base64: String? = null,
+    val durationSec: Long = 0L,
+) {
+    val hasContent: Boolean
+        get() = type != "NONE" && (!base64.isNullOrBlank() || !url.isNullOrBlank())
+}
+
+@Keep
 @IgnoreExtraProperties
 data class GroupChatMessage(
     @DocumentId val id: String = "",
@@ -204,11 +217,26 @@ data class GroupChatMessage(
     val replyToId: String? = null,
     val replyToName: String? = null,
     val replyToText: String? = null,
+    val attachmentType: String = "NONE",
+    val attachmentName: String? = null,
+    val attachmentMime: String? = null,
+    val attachmentUrl: String? = null,
+    val attachmentBase64: String? = null,
+    val attachmentDurationSec: Long = 0L,
     val pinned: Boolean = false,
     val likedBy: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
     val authorRoleEnum: UserRole get() = UserRole.fromRaw(authorRole)
+    val attachment: MediaAttachment?
+        get() = MediaAttachment(
+            type = attachmentType,
+            name = attachmentName.orEmpty(),
+            mime = attachmentMime.orEmpty(),
+            url = attachmentUrl,
+            base64 = attachmentBase64,
+            durationSec = attachmentDurationSec,
+        ).takeIf { it.hasContent }
 }
 
 @Keep
@@ -222,6 +250,12 @@ data class ForumPost(
     val subject: String = "فيزياء",
     val title: String = "",
     val body: String = "",
+    val attachmentType: String = "NONE",
+    val attachmentName: String? = null,
+    val attachmentMime: String? = null,
+    val attachmentUrl: String? = null,
+    val attachmentBase64: String? = null,
+    val attachmentDurationSec: Long = 0L,
     val pinned: Boolean = false,
     val solved: Boolean = false,
     val replyCount: Long = 0L,
@@ -230,6 +264,15 @@ data class ForumPost(
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     val authorRoleEnum: UserRole get() = UserRole.fromRaw(authorRole)
+    val attachment: MediaAttachment?
+        get() = MediaAttachment(
+            type = attachmentType,
+            name = attachmentName.orEmpty(),
+            mime = attachmentMime.orEmpty(),
+            url = attachmentUrl,
+            base64 = attachmentBase64,
+            durationSec = attachmentDurationSec,
+        ).takeIf { it.hasContent }
 }
 
 @Keep
@@ -242,9 +285,24 @@ data class ForumReply(
     val authorTrack: String = "",
     val authorRole: String = UserRole.STUDENT.name,
     val text: String = "",
+    val attachmentType: String = "NONE",
+    val attachmentName: String? = null,
+    val attachmentMime: String? = null,
+    val attachmentUrl: String? = null,
+    val attachmentBase64: String? = null,
+    val attachmentDurationSec: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
     val authorRoleEnum: UserRole get() = UserRole.fromRaw(authorRole)
+    val attachment: MediaAttachment?
+        get() = MediaAttachment(
+            type = attachmentType,
+            name = attachmentName.orEmpty(),
+            mime = attachmentMime.orEmpty(),
+            url = attachmentUrl,
+            base64 = attachmentBase64,
+            durationSec = attachmentDurationSec,
+        ).takeIf { it.hasContent }
 }
 
 @Keep
@@ -264,6 +322,161 @@ data class ForumReport(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
+
+@Keep
+@IgnoreExtraProperties
+data class AiConversation(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "محادثة جديدة",
+    val studyMode: String = AiStudyMode.EXPLAIN.name,
+    val messageCount: Long = 0L,
+    val lastMessagePreview: String = "",
+    val pinned: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiSavedMessage(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val fromUser: Boolean = false,
+    val text: String = "",
+    val hasImage: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class Competition(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val subject: String = "فيزياء",
+    val description: String = "",
+    val track: String = "الكل",
+    val active: Boolean = true,
+    val timeLimitMinutes: Long = 10L,
+    val questionCount: Long = 0L,
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CompetitionQuestion(
+    @DocumentId val id: String = "",
+    val competitionId: String = "",
+    val question: String = "",
+    val options: List<String> = emptyList(),
+    val correctIndex: Long = 0L,
+    val explanation: String = "",
+    val points: Long = 10L,
+    val orderIndex: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CompetitionEntry(
+    @DocumentId val id: String = "",
+    val competitionId: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val studentTrack: String = "",
+    val score: Long = 0L,
+    val totalQuestions: Long = 1L,
+    val pointsEarned: Long = 0L,
+    val elapsedSeconds: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LibraryBook(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val subject: String = "فيزياء",
+    val academicYear: String = "2025/2026",
+    val grade: String = "الصف الثالث الثانوي",
+    val term: String = "الترم الأول",
+    val track: String = "الكل",
+    val category: String = "ملخص",
+    val description: String = "",
+    val pdfUrl: String = "",
+    val coverUrl: String? = null,
+    val coverTheme: String = "indigo",
+    val fileSizeLabel: String? = null,
+    val pagesCount: Long = 0L,
+    val published: Boolean = true,
+    val downloadCount: Long = 0L,
+    val createdBy: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SavedBook(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val bookId: String = "",
+    val lastPage: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+data class LocalPdfItem(
+    val uriString: String,
+    val title: String,
+    val addedAtMillis: Long = System.currentTimeMillis(),
+)
+
+data class CoverThemePreset(
+    val key: String,
+    val labelAr: String,
+    val startColor: Color,
+    val endColor: Color,
+    val accentColor: Color,
+)
+
+object LibraryDefaults {
+    val academicYears = listOf("2025/2026", "2024/2025", "2026/2027", "2023/2024")
+    val grades = listOf(
+        "الصف الثالث الثانوي",
+        "الصف الثاني الثانوي",
+        "الصف الأول الثانوي",
+        "الثالث الأزهري",
+    )
+    val terms = listOf(
+        "الترم الأول",
+        "الترم الثاني",
+        "المراجعة النهائية",
+        "العام كامل",
+    )
+    val categories = listOf(
+        "كتاب",
+        "ملخص",
+        "مراجعة",
+        "امتحانات",
+        "مذكرة",
+    )
+    val tracks = listOf("الكل") + BaccalaureateDefaults.tracks
+
+    val coverThemes = listOf(
+        CoverThemePreset("indigo", "نيلي ملكي", Color(0xFF1E1B4B), Color(0xFF4338CA), Color(0xFF5EEAD4)),
+        CoverThemePreset("emerald", "زمردي", Color(0xFF064E3B), Color(0xFF0F766E), Color(0xFFFDE68A)),
+        CoverThemePreset("crimson", "ياقوتي", Color(0xFF7F1D1D), Color(0xFFBE123C), Color(0xFFFECDD3)),
+        CoverThemePreset("amber", "ذهبي دافئ", Color(0xFF78350F), Color(0xFFD97706), Color(0xFFFEF3C7)),
+        CoverThemePreset("ocean", "أزرق بحري", Color(0xFF0C4A6E), Color(0xFF0284C7), Color(0xFFBAE6FD)),
+        CoverThemePreset("plum", "أرجواني", Color(0xFF4C1D95), Color(0xFF7C3AED), Color(0xFFDDD6FE)),
+    )
+
+    fun coverTheme(key: String): CoverThemePreset =
+        coverThemes.firstOrNull { it.key == key } ?: coverThemes.first()
+}
 
 // Domain helper constants
 object BaccalaureateDefaults {

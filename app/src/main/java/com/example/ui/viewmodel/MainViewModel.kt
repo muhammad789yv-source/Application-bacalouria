@@ -51,10 +51,18 @@ class MainViewModel(
 
     init {
         viewModelScope.launch {
-            repository.ensureProfileExists(currentUserId, defaultDisplayName)
-            _isPrimaryOwner.value = repository.isPrimaryOwnerSession()
-            _isAdmin.value = repository.checkIsAdmin(currentUserId)
+            initializeSession()
         }
+    }
+
+    private suspend fun initializeSession() {
+        repository.ensureProfileExists(currentUserId, defaultDisplayName)
+            .onFailure { err ->
+                Log.w(TAG, "ensureProfileExists failed", err)
+                _snackbarMessage.value = friendlyArabicFirestoreError(err)
+            }
+        _isPrimaryOwner.value = repository.isPrimaryOwnerSession()
+        _isAdmin.value = repository.checkIsAdmin(currentUserId)
     }
 
     private fun Throwable.unwrapFirestoreOrRethrow(): Throwable {

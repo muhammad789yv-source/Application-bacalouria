@@ -77,6 +77,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -127,7 +128,8 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val result = Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                runCatching { result.user?.getIdToken(true)?.await() }
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
@@ -139,6 +141,23 @@ fun attemptAutoSignIn(
         } catch (_: Exception) {
             onUnauthenticated()
         }
+    }
+}
+
+private fun friendlyAuthError(error: Throwable): String {
+    val raw = error.message.orEmpty().lowercase()
+    return when {
+        error is FirebaseAuthException && error.errorCode == "ERROR_NETWORK_REQUEST_FAILED" ->
+            "تعذر الاتصال بخادم تسجيل الدخول. تحقق من الإنترنت وحاول مرة أخرى."
+        error is FirebaseAuthException && error.errorCode == "ERROR_USER_DISABLED" ->
+            "تم إيقاف هذا الحساب. يرجى التواصل مع إدارة التطبيق."
+        "network" in raw || "unavailable" in raw || "timeout" in raw ->
+            "تعذر الاتصال بالإنترنت أثناء تسجيل الدخول. حاول مرة أخرى."
+        "developer" in raw || "10:" in raw || "reauth" in raw || "sha" in raw || "package" in raw ->
+            "تعذر التحقق من توقيع التطبيق مع Google (SHA-1). تأكد من تحديث إعدادات Firebase لنسخة APK أو افتح التطبيق من المعاينة الرسمية."
+        "28444" in raw || "16:" in raw || "cannot find a matching credential" in raw ->
+            "لم يتم العثور على حساب Google متاح. تأكد من تسجيل الدخول بحساب Google في إعدادات الهاتف وحاول مجدداً."
+        else -> "تعذر تسجيل الدخول بحساب Google. تأكد من الإنترنت وتحديث خدمات Google Play ثم أعد المحاولة."
     }
 }
 
@@ -169,7 +188,8 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                val result = Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                runCatching { result.user?.getIdToken(true)?.await() }
                 onAuthSuccess()
             } else {
                 onAuthError("نوع بيانات الاعتماد غير متوقع.")
@@ -184,7 +204,7 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "تعذر تسجيل الدخول. يرجى المحاولة مرة أخرى.")
+            onAuthError(friendlyAuthError(e))
         }
     }
 }

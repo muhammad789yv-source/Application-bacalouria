@@ -55,6 +55,7 @@ test("Unauthenticated users cannot read or write any collection", async () => {
   await assertFails(unauthDb.collection("chat_messages").get());
   await assertFails(unauthDb.collection("forum_posts").get());
   await assertFails(unauthDb.collection("forum_reports").get());
+  await assertFails(unauthDb.collection("library_books").where("published", "==", true).get());
 });
 
 test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accounts", async () => {
@@ -434,3 +435,395 @@ test("Public resources and backlog lessons remain strictly scoped", async () => 
   await assertSucceeds(aliceDb.collection("public_resources").where("published", "==", true).get());
   await assertFails(aliceDb.collection("public_resources").get());
 });
+
+test("AI conversations and messages are strictly owner-scoped", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_conversations").doc("conv_1").set({
+      userId: ALICE_UID,
+      title: "شرح قانون كيرشوف",
+      studyMode: "EXPLAIN",
+      messageCount: 2,
+      lastMessagePreview: "قانون كيرشوف الأول ينص على حفظ الشحنة",
+      pinned: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_conversations").doc("conv_1")
+      .collection("messages").doc("m_1").set({
+        userId: ALICE_UID,
+        fromUser: true,
+        text: "اشرح قانون كيرشوف",
+        hasImage: false,
+        createdAt: created,
+      })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_conversations").doc("conv_1")
+      .update({ pinned: true, title: "كيرشوف - فيزياء", updatedAt: pastDate(2000) })
+  );
+
+  // Bob cannot read, write, or delete Alice's saved chats
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("ai_conversations").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("ai_conversations").doc("conv_1")
+      .collection("messages").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("ai_conversations").doc("conv_1").delete()
+  );
+
+  // Messages are immutable once created
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_conversations").doc("conv_1")
+      .collection("messages").doc("m_1").update({ text: "تعديل" })
+  );
+});
+
+test("Competitions, question bank, and single official entry leaderboard rules", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  // Student cannot create competitions or upload questions
+  await assertFails(
+    aliceDb.collection("competitions").doc("comp_1").set({
+      title: "مسابقة مزيفة",
+      subject: "فيزياء",
+      description: "اختبار",
+      track: "الكل",
+      active: true,
+      timeLimitMinutes: 10,
+      questionCount: 0,
+      createdBy: ALICE_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Primary owner creates an active competition and uploads a question
+  await assertSucceeds(
+    ownerDb.collection("competitions").doc("comp_1").set({
+      title: "تحدي الفيزياء - الأسبوع الأول",
+      subject: "فيزياء",
+      description: "أسئلة امتحانية سريعة على الفصل الأول",
+      track: "علمي علوم",
+      active: true,
+      timeLimitMinutes: 10,
+      questionCount: 1,
+      createdBy: OWNER_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    ownerDb.collection("competitions").doc("comp_1").collection("questions").doc("q_1").set({
+      competitionId: "comp_1",
+      question: "وحدة قياس شدة التيار الكهربي هي؟",
+      options: ["الأمبير", "الفولت", "الأوم", "الكولوم"],
+      correctIndex: 0,
+      explanation: "شدة التيار تقاس بالأمبير (A).",
+      points: 10,
+      orderIndex: 0,
+      createdAt: created,
+    })
+  );
+
+  // Student cannot upload question
+  await assertFails(
+    aliceDb.collection("competitions").doc("comp_1").collection("questions").doc("q_bad").set({
+      competitionId: "comp_1",
+      question: "سؤال غير مصرح به",
+      options: ["أ", "ب", "ج", "د"],
+      correctIndex: 0,
+      explanation: "",
+      points: 10,
+      orderIndex: 1,
+      createdAt: created,
+    })
+  );
+
+  // Students can query active competitions and read questions
+  await assertSucceeds(aliceDb.collection("competitions").where("active", "==", true).get());
+  await assertFails(aliceDb.collection("competitions").get());
+  await assertSucceeds(aliceDb.collection("competitions").doc("comp_1").collection("questions").get());
+
+  // Alice submits her official entry once
+  await assertSucceeds(
+    aliceDb.collection("competitions").doc("comp_1").collection("entries").doc(ALICE_UID).set({
+      competitionId: "comp_1",
+      userId: ALICE_UID,
+      displayName: "سارة",
+      studentTrack: "علمي علوم",
+      score: 1,
+      totalQuestions: 1,
+      pointsEarned: 10,
+      elapsedSeconds: 42,
+      createdAt: pastDate(2000),
+    })
+  );
+
+  // Cannot impersonate Bob or overwrite own entry
+  await assertFails(
+    aliceDb.collection("competitions").doc("comp_1").collection("entries").doc(BOB_UID).set({
+      competitionId: "comp_1",
+      userId: BOB_UID,
+      displayName: "باسم",
+      studentTrack: "علمي علوم",
+      score: 1,
+      totalQuestions: 1,
+      pointsEarned: 10,
+      elapsedSeconds: 10,
+      createdAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("competitions").doc("comp_1").collection("entries").doc(ALICE_UID).update({
+      pointsEarned: 999,
+    })
+  );
+
+  // Bob can read leaderboard; owner can reset entry
+  await assertSucceeds(bobDb.collection("competitions").doc("comp_1").collection("entries").get());
+  await assertSucceeds(ownerDb.collection("competitions").doc("comp_1").collection("entries").doc(ALICE_UID).delete());
+});
+
+test("PDF Library books and owner-scoped saved bookmarks rules", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  const bookData = {
+    title: "ملخص الفيزياء الحديثة الشامل",
+    subject: "فيزياء",
+    academicYear: "2025/2026",
+    grade: "الصف الثالث الثانوي",
+    term: "الترم الثاني",
+    track: "علمي علوم",
+    category: "ملخص",
+    description: "شرح مبسط مع أهم مسائل الامتحانات",
+    pdfUrl: "https://drive.google.com/uc?export=download&id=abc123",
+    coverUrl: "",
+    coverTheme: "indigo",
+    fileSizeLabel: "14 MB",
+    pagesCount: 84,
+    published: true,
+    downloadCount: 0,
+    createdBy: OWNER_UID,
+    createdAt: created,
+    updatedAt: created,
+  };
+
+  // Student cannot create a library book
+  await assertFails(
+    aliceDb.collection("library_books").doc("book_1").set({ ...bookData, createdBy: ALICE_UID })
+  );
+
+  // Owner creates published and unpublished books
+  await assertSucceeds(ownerDb.collection("library_books").doc("book_1").set(bookData));
+  await assertSucceeds(
+    ownerDb.collection("library_books").doc("book_draft").set({
+      ...bookData,
+      title: "مسودة كتاب كيمياء",
+      published: false,
+    })
+  );
+
+  // Invalid non-https pdfUrl blocked even for admin
+  await assertFails(
+    ownerDb.collection("library_books").doc("book_bad_url").set({
+      ...bookData,
+      pdfUrl: "javascript:alert(1)",
+    })
+  );
+
+  // Student can list published books, cannot list all or read draft
+  await assertSucceeds(aliceDb.collection("library_books").where("published", "==", true).get());
+  await assertFails(aliceDb.collection("library_books").get());
+  await assertFails(aliceDb.collection("library_books").doc("book_draft").get());
+
+  // Student can increment downloadCount by exactly +1
+  await assertSucceeds(
+    aliceDb.collection("library_books").doc("book_1").update({
+      downloadCount: 1,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  // Student cannot jump downloadCount by +5 or edit title
+  await assertFails(
+    aliceDb.collection("library_books").doc("book_1").update({
+      downloadCount: 6,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("library_books").doc("book_1").update({
+      title: "تغيير غير مصرح به",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(aliceDb.collection("library_books").doc("book_1").delete());
+
+  // Saved bookmarks strictly owner-scoped
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("saved_books").doc("book_1").set({
+      userId: ALICE_UID,
+      bookId: "book_1",
+      lastPage: 0,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("saved_books").doc("book_1").update({
+      lastPage: 12,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("saved_books").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("saved_books").doc("book_1").delete());
+
+  // Owner can edit and delete library book
+  await assertSucceeds(
+    ownerDb.collection("library_books").doc("book_1").update({
+      term: "المراجعة النهائية",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(ownerDb.collection("library_books").doc("book_1").delete());
+});
+
+test("Forum media attachments validation and case-insensitive owner email", async () => {
+  const ownerUpperDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: "Mhmdrmdanalhrbawy03@Gmail.com", email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate(10000);
+
+  // Case-insensitive owner check works
+  await assertSucceeds(ownerUpperDb.collection("users").get());
+
+  // Valid image attachment in group chat
+  await assertSucceeds(
+    aliceDb.collection("chat_messages").doc("msg_img").set({
+      roomId: "general",
+      authorId: ALICE_UID,
+      authorName: "سلمى",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      text: "📷 صورة مرفقة",
+      attachmentType: "IMAGE",
+      attachmentName: "physics.jpg",
+      attachmentMime: "image/jpeg",
+      attachmentBase64: "AAAA",
+      attachmentDurationSec: 0,
+      pinned: false,
+      likedBy: [],
+      createdAt: created,
+    })
+  );
+
+  // Valid voice note attachment in forum reply
+  await assertSucceeds(
+    aliceDb.collection("forum_posts").doc("post_media").set({
+      authorId: ALICE_UID,
+      authorName: "سلمى",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      subject: "فيزياء",
+      title: "ملخص قانون فاراداي",
+      body: "مرفق ملف PDF للشرح المبسط",
+      attachmentType: "FILE",
+      attachmentName: "faraday.pdf",
+      attachmentMime: "application/pdf",
+      attachmentUrl: "https://drive.google.com/file/d/abc/view",
+      attachmentDurationSec: 0,
+      pinned: false,
+      solved: false,
+      replyCount: 0,
+      upvotedBy: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("forum_posts").doc("post_media").collection("replies").doc("rep_audio").set({
+      postId: "post_media",
+      authorId: ALICE_UID,
+      authorName: "سلمى",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      text: "🎙️ تسجيل صوتي",
+      attachmentType: "AUDIO",
+      attachmentName: "تسجيل صوتي (0:12)",
+      attachmentMime: "audio/mp4",
+      attachmentBase64: "BBBB",
+      attachmentDurationSec: 12,
+      createdAt: created,
+    })
+  );
+
+  // Reject unsafe URL scheme, invalid attachmentType, or oversized base64
+  await assertFails(
+    aliceDb.collection("chat_messages").doc("msg_bad_url").set({
+      roomId: "general",
+      authorId: ALICE_UID,
+      authorName: "سلمى",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      text: "ملف",
+      attachmentType: "FILE",
+      attachmentName: "x.pdf",
+      attachmentMime: "application/pdf",
+      attachmentUrl: "javascript:alert(1)",
+      pinned: false,
+      likedBy: [],
+      createdAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("chat_messages").doc("msg_bad_type").set({
+      roomId: "general",
+      authorId: ALICE_UID,
+      authorName: "سلمى",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      text: "فيديو",
+      attachmentType: "VIDEO",
+      pinned: false,
+      likedBy: [],
+      createdAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("chat_messages").doc("msg_too_big").set({
+      roomId: "general",
+      authorId: ALICE_UID,
+      authorName: "سلمى",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      text: "كبير",
+      attachmentType: "IMAGE",
+      attachmentBase64: "A".repeat(380001),
+      pinned: false,
+      likedBy: [],
+      createdAt: created,
+    })
+  );
+});
+

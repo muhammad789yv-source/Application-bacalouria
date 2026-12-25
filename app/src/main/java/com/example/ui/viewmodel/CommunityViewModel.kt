@@ -8,6 +8,7 @@ import com.example.data.ForumPost
 import com.example.data.ForumReply
 import com.example.data.ForumReport
 import com.example.data.GroupChatMessage
+import com.example.data.MediaAttachment
 import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.data.friendlyArabicFirestoreError
@@ -137,9 +138,10 @@ class CommunityViewModel(
         authorRole: UserRole,
         text: String,
         replyTo: GroupChatMessage? = null,
+        attachment: MediaAttachment? = null,
     ) {
         runMutation {
-            repository.sendChatMessage(roomId, authorName, authorTrack, authorRole, text, replyTo)
+            repository.sendChatMessage(roomId, authorName, authorTrack, authorRole, text, replyTo, attachment)
         }
     }
 
@@ -170,9 +172,10 @@ class CommunityViewModel(
         subject: String,
         title: String,
         body: String,
+        attachment: MediaAttachment? = null,
     ) {
         runMutation("تم نشر سؤالك في منتدى الطلاب!") {
-            repository.createForumPost(authorName, authorTrack, authorRole, subject, title, body)
+            repository.createForumPost(authorName, authorTrack, authorRole, subject, title, body, attachment)
         }
     }
 
@@ -197,6 +200,12 @@ class CommunityViewModel(
         }
     }
 
+    fun updateForumPost(postId: String, subject: String, title: String, body: String) {
+        runMutation("تم تحديث المنشور بنجاح") {
+            repository.updateForumPost(postId, subject, title, body)
+        }
+    }
+
     fun deleteForumPost(postId: String) {
         if (_selectedPostId.value == postId) {
             _selectedPostId.value = null
@@ -212,9 +221,10 @@ class CommunityViewModel(
         authorTrack: String,
         authorRole: UserRole,
         text: String,
+        attachment: MediaAttachment? = null,
     ) {
         runMutation("تم نشر ردك بنجاح") {
-            repository.addForumReply(postId, authorName, authorTrack, authorRole, text)
+            repository.addForumReply(postId, authorName, authorTrack, authorRole, text, attachment)
         }
     }
 

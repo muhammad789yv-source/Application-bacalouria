@@ -59,6 +59,25 @@ class CommunityRepository(
         )
     }
 
+    private fun attachmentFields(attachment: MediaAttachment?): Map<String, Any> {
+        if (attachment == null || !attachment.hasContent) return emptyMap()
+        return buildMap {
+            put("attachmentType", attachment.type)
+            put("attachmentName", attachment.name.take(140))
+            put("attachmentMime", attachment.mime.take(100))
+            attachment.url?.trim()?.takeIf { it.isNotEmpty() }?.let { put("attachmentUrl", it.take(800)) }
+            attachment.base64?.takeIf { it.isNotEmpty() }?.let { put("attachmentBase64", it) }
+            put("attachmentDurationSec", attachment.durationSec.coerceIn(0L, 120L))
+        }
+    }
+
+    private fun attachmentFallbackLabel(attachment: MediaAttachment?): String = when (attachment?.type) {
+        "IMAGE" -> "📷 صورة مرفقة"
+        "AUDIO" -> "🎙️ تسجيل صوتي"
+        "FILE" -> "📎 ${attachment.name.ifBlank { "ملف مرفق" }}"
+        else -> ""
+    }
+
     suspend fun sendChatMessage(
         roomId: String,
         authorName: String,
@@ -66,15 +85,16 @@ class CommunityRepository(
         authorRole: UserRole,
         text: String,
         replyTo: GroupChatMessage? = null,
+        attachment: MediaAttachment? = null,
     ): Result<Unit> {
         var docPath = "chat_messages"
         return try {
             val uid = requireUserId()
-            val cleanText = text.trim().take(800)
-            require(cleanText.isNotEmpty()) { "يرجى كتابة رسالة أولاً" }
+            val cleanText = text.trim().ifBlank { attachmentFallbackLabel(attachment) }.take(800)
+            require(cleanText.isNotEmpty()) { "يرجى كتابة رسالة أو إرفاق ملف/صورة/تسجيل أولاً" }
             val ref = db.collection("chat_messages").document()
             docPath = ref.path
-            val payload = mapOf(
+            val basePayload = mapOf(
                 "roomId" to roomId,
                 "authorId" to uid,
                 "authorName" to authorName.trim().ifBlank { "طالب بكالوريا" }.take(80),
@@ -88,7 +108,7 @@ class CommunityRepository(
                 "likedBy" to emptyList<String>(),
                 "createdAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
-            ref.set(payload).await()
+            ref.set(basePayload + attachmentFields(attachment)).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -174,17 +194,18 @@ class CommunityRepository(
         subject: String,
         title: String,
         body: String,
+        attachment: MediaAttachment? = null,
     ): Result<Unit> {
         var docPath = "forum_posts"
         return try {
             val uid = requireUserId()
             val cleanTitle = title.trim().take(120)
-            val cleanBody = body.trim().take(2000)
+            val cleanBody = body.trim().ifBlank { attachmentFallbackLabel(attachment) }.take(2000)
             require(cleanTitle.length >= 3) { "العنوان قصير جداً (3 أحرف على الأقل)" }
-            require(cleanBody.length >= 3) { "يرجى كتابة تفاصيل سؤالك أو مشاركتك" }
+            require(cleanBody.length >= 3) { "يرجى كتابة تفاصيل سؤالك أو إرفاق ملف/صورة/تسجيل" }
             val ref = db.collection("forum_posts").document()
             docPath = ref.path
-            val payload = mapOf(
+            val basePayload = mapOf(
                 "authorId" to uid,
                 "authorName" to authorName.trim().ifBlank { "طالب بكالوريا" }.take(80),
                 "authorTrack" to authorTrack.trim().ifBlank { "علمي علوم" }.take(40),
@@ -199,7 +220,7 @@ class CommunityRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            ref.set(payload).await()
+            ref.set(basePayload + attachmentFields(attachment)).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -273,6 +294,38 @@ class CommunityRepository(
         }
     }
 
+    suspend fun updateForumPost(
+        postId: String,
+        subject: String,
+        title: String,
+        body: String,
+    ): Result<Unit> {
+        val path = "forum_posts/$postId"
+        return try {
+            requireUserId()
+            val cleanTitle = title.trim().take(120)
+            val cleanBody = body.trim().take(2000)
+            require(cleanTitle.length >= 3) { "العنوان قصير جداً (3 أحرف على الأقل)" }
+            require(cleanBody.length >= 3) { "يرجى كتابة تفاصيل سؤالك أو مشاركتك" }
+            db.collection("forum_posts").document(postId)
+                .update(
+                    mapOf(
+                        "subject" to subject.trim().ifBlank { "عام" }.take(50),
+                        "title" to cleanTitle,
+                        "body" to cleanBody,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteForumPost(postId: String): Result<Unit> {
         val path = "forum_posts/$postId"
         return try {
@@ -312,15 +365,16 @@ class CommunityRepository(
         authorTrack: String,
         authorRole: UserRole,
         text: String,
+        attachment: MediaAttachment? = null,
     ): Result<Unit> {
         var docPath = "forum_posts/$postId/replies"
         return try {
             val uid = requireUserId()
-            val cleanText = text.trim().take(1200)
-            require(cleanText.isNotEmpty()) { "يرجى كتابة رد أولاً" }
+            val cleanText = text.trim().ifBlank { attachmentFallbackLabel(attachment) }.take(1200)
+            require(cleanText.isNotEmpty()) { "يرجى كتابة رد أو إرفاق ملف/صورة/تسجيل" }
             val replyRef = db.collection("forum_posts").document(postId).collection("replies").document()
             docPath = replyRef.path
-            val payload = mapOf(
+            val basePayload = mapOf(
                 "postId" to postId,
                 "authorId" to uid,
                 "authorName" to authorName.trim().ifBlank { "طالب بكالوريا" }.take(80),
@@ -329,7 +383,7 @@ class CommunityRepository(
                 "text" to cleanText,
                 "createdAt" to FieldValue.serverTimestamp(),
             )
-            replyRef.set(payload).await()
+            replyRef.set(basePayload + attachmentFields(attachment)).await()
             db.collection("forum_posts").document(postId)
                 .update(
                     mapOf(

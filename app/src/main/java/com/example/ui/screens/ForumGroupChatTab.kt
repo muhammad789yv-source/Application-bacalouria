@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VolumeOff
@@ -66,13 +67,18 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.DisposableEffect
 import com.example.data.AccountStatus
 import com.example.data.ChatRoom
 import com.example.data.GroupChatMessage
+import com.example.data.MediaAttachment
 import com.example.data.UiState
 import com.example.data.UserRole
-import java.text.SimpleDateFormat
-import java.util.Locale
+import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.ForumAttachmentControls
+import com.example.ui.components.ForumAttachmentViewer
+import com.example.ui.components.formatArabicRelativeTime
+import com.example.utils.VoiceNotePlayer
 
 @Composable
 fun ForumGroupChatTab(
@@ -83,7 +89,7 @@ fun ForumGroupChatTab(
     isAdmin: Boolean,
     chatLocked: Boolean,
     onSelectRoom: (String) -> Unit,
-    onSendMessage: (text: String, replyTo: GroupChatMessage?) -> Unit,
+    onSendMessage: (text: String, replyTo: GroupChatMessage?, attachment: MediaAttachment?) -> Unit,
     onToggleLike: (GroupChatMessage) -> Unit,
     onTogglePin: (GroupChatMessage) -> Unit,
     onDeleteMessage: (String) -> Unit,
@@ -91,18 +97,37 @@ fun ForumGroupChatTab(
     onModerateAuthor: (authorId: String, status: AccountStatus) -> Unit,
     onNotify: (String) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val clipboard = LocalClipboardManager.current
     var draft by remember { mutableStateOf("") }
+    var pendingAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
     var replyTarget by remember { mutableStateOf<GroupChatMessage?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val audioPlayer = remember(context) { VoiceNotePlayer(context) }
+    var playingAudioKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
+    DisposableEffect(Unit) {
+        onDispose { audioPlayer.release() }
+    }
+
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+    val displayedMessages = remember(messages, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) messages else messages.filter {
+            it.text.contains(q, ignoreCase = true) || it.authorName.contains(q, ignoreCase = true)
+        }
+    }
+    val activeRoom = remember(activeRoomId) {
+        ChatRoom.entries.firstOrNull { it.id == activeRoomId } ?: ChatRoom.GENERAL
+    }
     val pinnedMessage = messages.lastOrNull { it.pinned }
     val canSend = isAdmin || (!chatLocked && currentStatus == AccountStatus.ACTIVE)
 
-    LaunchedEffect(messages.size, activeRoomId) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(displayedMessages.size, activeRoomId) {
+        if (displayedMessages.isNotEmpty() && searchQuery.isBlank()) {
+            listState.animateScrollToItem(displayedMessages.lastIndex)
         }
     }
 
@@ -131,6 +156,57 @@ fun ForumGroupChatTab(
                     modifier = Modifier.testTag("chat_room_${room.id}"),
                 )
             }
+        }
+
+        // Room header bar with message count and search toggle
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${activeRoom.labelAr} • ${messages.size} رسالة",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = activeRoom.subtitleAr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = {
+                    showSearch = !showSearch
+                    if (!showSearch) searchQuery = ""
+                }) {
+                    Icon(
+                        imageVector = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
+                        contentDescription = "بحث في المحادثة",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        if (showSearch) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("ابحث داخل غرفة ${activeRoom.labelAr}...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            )
         }
 
         // Pinned message banner
@@ -201,7 +277,7 @@ fun ForumGroupChatTab(
                     )
                 }
 
-                is UiState.Success -> if (messages.isEmpty()) {
+                is UiState.Success -> if (displayedMessages.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -225,7 +301,8 @@ fun ForumGroupChatTab(
                         }
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "ابدأ المحادثة في غرفة ${ChatRoom.entries.firstOrNull { it.id == activeRoomId }?.labelAr ?: "الطلاب"}",
+                            text = if (searchQuery.isNotBlank()) "لا توجد رسائل مطابقة للبحث"
+                            else "ابدأ المحادثة في غرفة ${activeRoom.labelAr}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -243,7 +320,7 @@ fun ForumGroupChatTab(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(messages, key = { it.id }) { msg ->
+                        items(displayedMessages, key = { it.id }) { msg ->
                             val isMine = msg.authorId == currentUserId
                             val isLiked = currentUserId in msg.likedBy
                             ChatBubbleItem(
@@ -251,6 +328,9 @@ fun ForumGroupChatTab(
                                 isMine = isMine,
                                 isLiked = isLiked,
                                 isAdmin = isAdmin,
+                                playingAudioKey = playingAudioKey,
+                                audioPlayer = audioPlayer,
+                                onPlayingAudioChanged = { playingAudioKey = it },
                                 onReply = { replyTarget = msg },
                                 onToggleLike = { onToggleLike(msg) },
                                 onTogglePin = { onTogglePin(msg) },
@@ -262,6 +342,7 @@ fun ForumGroupChatTab(
                                 onReport = { onReportMessage(msg) },
                                 onMuteAuthor = { onModerateAuthor(msg.authorId, AccountStatus.MUTED) },
                                 onBanAuthor = { onModerateAuthor(msg.authorId, AccountStatus.BANNED) },
+                                onNotify = onNotify,
                             )
                         }
                     }
@@ -347,6 +428,13 @@ fun ForumGroupChatTab(
                         }
                     }
                 } else {
+                    ForumAttachmentControls(
+                        pendingAttachment = pendingAttachment,
+                        onAttachmentReady = { pendingAttachment = it },
+                        onNotify = onNotify,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val canSubmit = draft.isNotBlank() || pendingAttachment != null
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -357,7 +445,7 @@ fun ForumGroupChatTab(
                             onValueChange = { if (it.length <= 800) draft = it },
                             placeholder = {
                                 Text(
-                                    text = if (chatLocked && isAdmin) "إرسال كمشرف (الغرفة مقفلة للطلاب)..." else "اكتب رسالتك للطلاب...",
+                                    text = if (chatLocked && isAdmin) "إرسال كمشرف (الغرفة مقفلة للطلاب)..." else "اكتب رسالتك أو أرفق صورة/ملف/صوت...",
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             },
@@ -369,15 +457,16 @@ fun ForumGroupChatTab(
                         )
                         Surface(
                             shape = CircleShape,
-                            color = if (draft.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (canSubmit) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = draft.isNotBlank()) {
-                                    onSendMessage(draft, replyTarget)
+                                .clickable(enabled = canSubmit) {
+                                    onSendMessage(draft, replyTarget, pendingAttachment)
                                     draft = ""
                                     replyTarget = null
+                                    pendingAttachment = null
                                 }
                                 .testTag("send_chat_message_button"),
                         ) {
@@ -385,7 +474,7 @@ fun ForumGroupChatTab(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "إرسال الرسالة",
-                                    tint = if (draft.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (canSubmit) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -403,6 +492,9 @@ private fun ChatBubbleItem(
     isMine: Boolean,
     isLiked: Boolean,
     isAdmin: Boolean,
+    playingAudioKey: String?,
+    audioPlayer: VoiceNotePlayer,
+    onPlayingAudioChanged: (String?) -> Unit,
     onReply: () -> Unit,
     onToggleLike: () -> Unit,
     onTogglePin: () -> Unit,
@@ -411,11 +503,11 @@ private fun ChatBubbleItem(
     onReport: () -> Unit,
     onMuteAuthor: () -> Unit,
     onBanAuthor: () -> Unit,
+    onNotify: (String) -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val timeText = remember(message.createdAt) {
-        val date = message.createdAt?.toDate() ?: return@remember "الآن"
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+        formatArabicRelativeTime(message.createdAt)
     }
 
     val bubbleColor = when {
@@ -447,6 +539,9 @@ private fun ChatBubbleItem(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (!isMine) {
+                        AuthorAvatarCircle(name = message.authorName, size = 24.dp)
+                    }
                     Text(
                         text = if (isMine) "أنت" else message.authorName,
                         style = MaterialTheme.typography.labelMedium,
@@ -585,6 +680,18 @@ private fun ChatBubbleItem(
                     }
                 }
 
+                message.attachment?.let { attachment ->
+                    ForumAttachmentViewer(
+                        attachment = attachment,
+                        itemKey = "chat_${message.id}",
+                        playingAudioKey = playingAudioKey,
+                        audioPlayer = audioPlayer,
+                        onPlayingAudioChanged = onPlayingAudioChanged,
+                        onNotify = onNotify,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
+                    )
+                }
+
                 Text(
                     text = message.text,
                     style = MaterialTheme.typography.bodyMedium,
@@ -631,6 +738,22 @@ private fun ChatBubbleItem(
                                 )
                             }
                         }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(50))
+                            .clickable(onClick = onReply)
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Reply,
+                            contentDescription = "رد سريع",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
                 }
             }

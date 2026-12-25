@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MenuBook
@@ -67,16 +69,20 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.AiHistoryRepository
+import com.example.data.AiRepository
 import com.example.data.AppRepository
 import com.example.data.CommunityRepository
+import com.example.data.CompetitionRepository
 import com.example.data.LessonPriority
+import com.example.data.LibraryRepository
 import com.example.data.LiveAppConfig
 import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.ui.auth.signOutFromGoogle
-import com.example.ui.screens.AdminWebScreen
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.BacklogScreen
+import com.example.ui.screens.CompetitionsScreen
 import com.example.ui.screens.ControlPanelScreen
 import com.example.ui.screens.FocusTimerScreen
 import com.example.ui.screens.ForceUpdateScreen
@@ -86,6 +92,8 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.viewmodel.AiViewModel
 import com.example.ui.viewmodel.CommunityViewModel
+import com.example.ui.viewmodel.CompetitionViewModel
+import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MainViewModel
 import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
@@ -104,6 +112,7 @@ enum class AppTab(
     LIBRARY("library", "المكتبة", Icons.Filled.MenuBook, Icons.Outlined.MenuBook, "nav_library"),
     SCHEDULE("schedule", "الجدول", Icons.Filled.Schedule, Icons.Outlined.Schedule, "nav_schedule"),
     FORUM("forum", "المنتدى", Icons.Filled.Groups, Icons.Outlined.Groups, "nav_forum"),
+    COMPETITIONS("competitions", "المسابقات", Icons.Filled.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_competitions"),
     AI("ai", "الذكي", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
     FOCUS("focus", "التركيز", Icons.Filled.Timer, Icons.Outlined.Timer, "nav_focus"),
     CONTROL("control", "التحكم", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "nav_control"),
@@ -151,20 +160,52 @@ fun AppRoot(
         },
     )
 
-    val aiViewModel: AiViewModel = viewModel(
-        key = "ai_$currentUserId",
+    val aiRepository = remember { AiRepository() }
+
+    val competitionViewModel: CompetitionViewModel = viewModel(
+        key = "comp_$currentUserId",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                AiViewModel(
-                    userId = currentUserId,
-                    databaseId = app.getString(R.string.firestore_database_id),
-                )
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = CompetitionRepository(FirebaseFirestore.getInstance(databaseId))
+                CompetitionViewModel(repo, aiRepository, currentUserId) { msg ->
+                    mainViewModel.showMessage(msg)
+                }
             }
         },
     )
+
+    val libraryViewModel: LibraryViewModel = viewModel(
+        key = "lib_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = LibraryRepository(FirebaseFirestore.getInstance(databaseId))
+                LibraryViewModel(repo, currentUserId) { msg ->
+                    mainViewModel.showMessage(msg)
+                }
+            }
+        },
+    )
+
+    val aiViewModel: AiViewModel = viewModel(
+        key = "ai_$currentUserId",
+        factory = viewModelFactory {
+            initializer { AiViewModel(aiRepository) }
+        },
+    )
+
+    LaunchedEffect(currentUserId) {
+        val databaseId = context.getString(R.string.firestore_database_id)
+        val historyRepo = AiHistoryRepository(FirebaseFirestore.getInstance(databaseId))
+        aiViewModel.attachHistory(historyRepo, currentUserId)
+    }
 
     val profileState by mainViewModel.profileState.collectAsStateWithLifecycle()
     val lessonsState by mainViewModel.lessonsState.collectAsStateWithLifecycle()
@@ -179,6 +220,8 @@ fun AppRoot(
 
     LaunchedEffect(isAdmin) {
         communityViewModel.setAdminAccess(isAdmin)
+        competitionViewModel.setAdminAccess(isAdmin)
+        libraryViewModel.setAdminAccess(isAdmin)
     }
 
     val activeRoomId by communityViewModel.activeRoomId.collectAsStateWithLifecycle()
@@ -188,11 +231,25 @@ fun AppRoot(
     val selectedPostId by communityViewModel.selectedPostId.collectAsStateWithLifecycle()
     val reportsState by communityViewModel.reportsState.collectAsStateWithLifecycle()
 
+    val competitionsState by competitionViewModel.competitionsState.collectAsStateWithLifecycle()
+    val selectedCompetitionId by competitionViewModel.selectedCompetitionId.collectAsStateWithLifecycle()
+    val competitionQuestionsState by competitionViewModel.selectedQuestionsState.collectAsStateWithLifecycle()
+    val competitionLeaderboardState by competitionViewModel.selectedLeaderboardState.collectAsStateWithLifecycle()
+    val isGeneratingAiQuestions by competitionViewModel.isGeneratingAiQuestions.collectAsStateWithLifecycle()
+
+    val libraryBooksState by libraryViewModel.booksState.collectAsStateWithLifecycle()
+    val savedBooksState by libraryViewModel.savedBooksState.collectAsStateWithLifecycle()
+    val localPdfs by libraryViewModel.localPdfs.collectAsStateWithLifecycle()
+
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
     val isChatLoading by aiViewModel.isChatLoading.collectAsStateWithLifecycle()
     val chatError by aiViewModel.chatError.collectAsStateWithLifecycle()
     val hasUsedAi by aiViewModel.hasUsedAi.collectAsStateWithLifecycle()
     val studyMode by aiViewModel.studyMode.collectAsStateWithLifecycle()
+    val fastMode by aiViewModel.fastMode.collectAsStateWithLifecycle()
+    val conversationsState by aiViewModel.conversationsState.collectAsStateWithLifecycle()
+    val activeConversationId by aiViewModel.activeConversationId.collectAsStateWithLifecycle()
+    val isHistoryLoading by aiViewModel.isHistoryLoading.collectAsStateWithLifecycle()
     val quizState by aiViewModel.quizState.collectAsStateWithLifecycle()
     val flashcardsState by aiViewModel.flashcardsState.collectAsStateWithLifecycle()
     val summaryState by aiViewModel.summaryState.collectAsStateWithLifecycle()
@@ -246,9 +303,7 @@ fun AppRoot(
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
-    // The site's admin panel, opened as a full screen over everything else.
-    var showAdminPanel by remember { mutableStateOf(false) }
-    var libraryRefreshKey by remember { mutableStateOf(0) }
+    var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = currentTab != AppTab.HOME) {
         currentTab = AppTab.HOME
@@ -261,6 +316,7 @@ fun AppRoot(
             AppTab.LIBRARY,
             AppTab.SCHEDULE,
             AppTab.FORUM,
+            AppTab.COMPETITIONS,
             AppTab.AI,
             AppTab.FOCUS,
             AppTab.CONTROL,
@@ -296,9 +352,39 @@ fun AppRoot(
                 onGoToBacklog = { currentTab = AppTab.BACKLOG },
                 onGoToSchedule = { currentTab = AppTab.SCHEDULE },
                 onGoToForum = { currentTab = AppTab.FORUM },
+                onGoToCompetitions = { currentTab = AppTab.COMPETITIONS },
+                onGoToLibrary = { currentTab = AppTab.LIBRARY },
                 onGoToAiTutor = { currentTab = AppTab.AI },
                 onGoToFocus = { currentTab = AppTab.FOCUS },
                 onGoToControlPanel = { currentTab = AppTab.CONTROL },
+            )
+
+            AppTab.LIBRARY -> LibraryScreen(
+                booksState = libraryBooksState,
+                savedBooksState = savedBooksState,
+                localPdfs = localPdfs,
+                onAddLocalPdf = { uri, title -> libraryViewModel.addLocalPdf(uri, title) },
+                onRemoveLocalPdf = { uri -> libraryViewModel.removeLocalPdf(uri) },
+                onToggleBookmark = { bookId, saved -> libraryViewModel.toggleBookmark(bookId, saved) },
+                onRecordDownload = { book -> libraryViewModel.recordDownload(book) },
+                onAskAiAboutBook = { book ->
+                    prefilledSubject = book.subject
+                    prefilledTopic = book.title
+                    prefilledChatPrompt = "اشرح لي أهم موضوعات وقوانين «${book.title}» (${book.subject} - ${book.grade} - ${book.term}) وأهم نقاط الامتحان فيه."
+                    currentTab = AppTab.AI
+                },
+                onAddBookToBacklog = { book ->
+                    mainViewModel.addLesson(
+                        subject = book.subject,
+                        title = book.title,
+                        unitName = "${book.academicYear} • ${book.term}",
+                        priority = LessonPriority.MEDIUM,
+                        estimatedMinutes = 60L,
+                        notes = book.description.ifBlank { "ملزمة من مكتبة PDF" },
+                        resourceUrl = book.pdfUrl,
+                    )
+                },
+                onNotify = { mainViewModel.showMessage(it) },
             )
 
             AppTab.BACKLOG -> BacklogScreen(
@@ -321,12 +407,6 @@ fun AppRoot(
                     prefilledTopic = lesson.title
                     currentTab = AppTab.FOCUS
                 },
-            )
-
-            AppTab.LIBRARY -> LibraryScreen(
-                isOwner = isAdmin,
-                onOpenAdmin = { showAdminPanel = true },
-                refreshKey = libraryRefreshKey,
             )
 
             AppTab.SCHEDULE -> ScheduleScreen(
@@ -358,7 +438,7 @@ fun AppRoot(
                 isAdmin = isAdmin,
                 onSelectRoom = { communityViewModel.selectRoom(it) },
                 onSelectPost = { communityViewModel.selectPost(it) },
-                onSendMessage = { roomId, text, replyTo ->
+                onSendMessage = { roomId, text, replyTo, attachment ->
                     communityViewModel.sendChatMessage(
                         roomId = roomId,
                         authorName = profile?.displayName ?: defaultDisplayName,
@@ -366,12 +446,13 @@ fun AppRoot(
                         authorRole = callerRole,
                         text = text,
                         replyTo = replyTo,
+                        attachment = attachment,
                     )
                 },
                 onToggleChatLike = { communityViewModel.toggleChatLike(it) },
                 onToggleChatPin = { communityViewModel.toggleChatPin(it) },
                 onDeleteChatMessage = { communityViewModel.deleteChatMessage(it) },
-                onCreatePost = { subj, title, body ->
+                onCreatePost = { subj, title, body, attachment ->
                     communityViewModel.createForumPost(
                         authorName = profile?.displayName ?: defaultDisplayName,
                         authorTrack = profile?.studentTrack ?: "علمي علوم",
@@ -379,19 +460,24 @@ fun AppRoot(
                         subject = subj,
                         title = title,
                         body = body,
+                        attachment = attachment,
                     )
+                },
+                onUpdatePost = { postId, subj, title, body ->
+                    communityViewModel.updateForumPost(postId, subj, title, body)
                 },
                 onTogglePostUpvote = { communityViewModel.togglePostUpvote(it) },
                 onTogglePostSolved = { communityViewModel.togglePostSolved(it) },
                 onTogglePostPinned = { communityViewModel.togglePostPinned(it) },
                 onDeletePost = { communityViewModel.deleteForumPost(it) },
-                onAddReply = { postId, text ->
+                onAddReply = { postId, text, attachment ->
                     communityViewModel.addForumReply(
                         postId = postId,
                         authorName = profile?.displayName ?: defaultDisplayName,
                         authorTrack = profile?.studentTrack ?: "علمي علوم",
                         authorRole = callerRole,
                         text = text,
+                        attachment = attachment,
                     )
                 },
                 onDeleteReply = { postId, replyId -> communityViewModel.deleteForumReply(postId, replyId) },
@@ -410,6 +496,35 @@ fun AppRoot(
                 onModerateAuthor = { authorId, status ->
                     mainViewModel.updateUserAccountStatus(authorId, status)
                 },
+                onOpenCompetitions = { currentTab = AppTab.COMPETITIONS },
+                onAskAiAboutPost = { post ->
+                    prefilledSubject = post.subject
+                    prefilledTopic = post.title
+                    prefilledChatPrompt = "اشرح لي هذا السؤال من منتدى الطلاب خطوة بخطوة (${post.subject}): ${post.title}\n${post.body}"
+                    currentTab = AppTab.AI
+                },
+                onNotify = { mainViewModel.showMessage(it) },
+            )
+
+            AppTab.COMPETITIONS -> CompetitionsScreen(
+                competitionsState = competitionsState,
+                selectedCompetitionId = selectedCompetitionId,
+                questionsState = competitionQuestionsState,
+                leaderboardState = competitionLeaderboardState,
+                currentUserId = currentUserId,
+                isAdmin = isAdmin,
+                onSelectCompetition = { competitionViewModel.selectCompetition(it) },
+                onSubmitEntry = { compId, score, total, points, elapsed ->
+                    competitionViewModel.submitEntry(
+                        competitionId = compId,
+                        displayName = profile?.displayName ?: defaultDisplayName,
+                        studentTrack = profile?.studentTrack ?: "علمي علوم",
+                        score = score,
+                        totalQuestions = total,
+                        pointsEarned = points,
+                        elapsedSeconds = elapsed,
+                    )
+                },
                 onNotify = { mainViewModel.showMessage(it) },
             )
 
@@ -418,15 +533,28 @@ fun AppRoot(
                 isChatLoading = isChatLoading,
                 chatError = chatError,
                 studyMode = studyMode,
+                fastMode = fastMode,
+                conversationsState = conversationsState,
+                activeConversationId = activeConversationId,
+                isHistoryLoading = isHistoryLoading,
                 quizState = quizState,
                 flashcardsState = flashcardsState,
                 summaryState = summaryState,
                 prefilledSubject = prefilledSubject,
                 prefilledTopic = prefilledTopic,
+                prefilledChatPrompt = prefilledChatPrompt,
+                onConsumePrefilledChatPrompt = { prefilledChatPrompt = null },
                 aiEnabled = liveConfig.aiTutorEnabled,
                 onSelectStudyMode = { aiViewModel.selectStudyMode(it) },
+                onToggleFastMode = { aiViewModel.toggleFastMode(it) },
                 onSendMessage = { text, bitmap -> aiViewModel.sendMessage(text, bitmap) },
-                onClearChat = { aiViewModel.clearChat() },
+                onCancelStreaming = { aiViewModel.cancelStreaming() },
+                onRetryLastMessage = { aiViewModel.retryLastMessage() },
+                onNewChat = { aiViewModel.startNewConversation() },
+                onLoadConversation = { aiViewModel.loadConversation(it) },
+                onTogglePinConversation = { aiViewModel.togglePinConversation(it) },
+                onRenameConversation = { id, newTitle -> aiViewModel.renameConversation(id, newTitle) },
+                onDeleteConversation = { id -> aiViewModel.deleteConversation(id) },
                 onGenerateQuiz = { subj, topic, count, diff -> aiViewModel.generateQuiz(subj, topic, count, diff) },
                 onGenerateFlashcards = { subj, topic, count -> aiViewModel.generateFlashcards(subj, topic, count) },
                 onSummarizeLesson = { subj, title, notes -> aiViewModel.summarizeLesson(subj, title, notes) },
@@ -442,9 +570,6 @@ fun AppRoot(
                     )
                 },
                 onNotify = { msg -> mainViewModel.showMessage(msg) },
-                currentUserId = currentUserId,
-                databaseId = context.getString(R.string.firestore_database_id),
-                onOpenConversation = { chatId -> aiViewModel.openConversation(chatId) },
             )
 
             AppTab.FOCUS -> FocusTimerScreen(
@@ -504,6 +629,57 @@ fun AppRoot(
                         else -> communityViewModel.deleteForumPost(report.targetId)
                     }
                 },
+                competitionsState = competitionsState,
+                selectedCompetitionId = selectedCompetitionId,
+                competitionQuestionsState = competitionQuestionsState,
+                competitionLeaderboardState = competitionLeaderboardState,
+                isGeneratingAiQuestions = isGeneratingAiQuestions,
+                onSelectCompetition = { competitionViewModel.selectCompetition(it) },
+                onCreateCompetition = { title, subj, desc, track, mins ->
+                    competitionViewModel.createCompetition(title, subj, desc, track, mins)
+                },
+                onToggleCompetitionActive = { id, active ->
+                    competitionViewModel.toggleCompetitionActive(id, active)
+                },
+                onDeleteCompetition = { id -> competitionViewModel.deleteCompetition(id) },
+                onAddCompetitionQuestion = { compId, q, opts, correctIdx, exp, pts, orderIdx ->
+                    competitionViewModel.addQuestion(compId, q, opts, correctIdx, exp, pts, orderIdx)
+                },
+                onUploadCompetitionQuestionsBatch = { compId, qs, pts, orderIdx ->
+                    competitionViewModel.uploadQuestionsBatch(compId, qs, pts, orderIdx)
+                },
+                onGenerateCompetitionAiQuestions = { compId, subj, topic, count, diff, pts, orderIdx ->
+                    competitionViewModel.generateAndUploadAiQuestions(compId, subj, topic, count, diff, pts, orderIdx)
+                },
+                onDeleteCompetitionQuestion = { compId, qId ->
+                    competitionViewModel.deleteQuestion(compId, qId)
+                },
+                onResetCompetitionEntry = { compId, uid ->
+                    competitionViewModel.resetStudentEntry(compId, uid)
+                },
+                libraryBooksState = libraryBooksState,
+                onSaveLibraryBook = { id, title, subj, year, grade, term, track, cat, desc, pdfUrl, coverUrl, theme, sizeLbl, pages, pub, onDone ->
+                    libraryViewModel.saveBook(
+                        existingBookId = id,
+                        title = title,
+                        subject = subj,
+                        academicYear = year,
+                        grade = grade,
+                        term = term,
+                        track = track,
+                        category = cat,
+                        description = desc,
+                        pdfUrl = pdfUrl,
+                        coverUrl = coverUrl,
+                        coverTheme = theme,
+                        fileSizeLabel = sizeLbl,
+                        pagesCount = pages,
+                        published = pub,
+                        onDone = onDone,
+                    )
+                },
+                onToggleLibraryBookPublished = { book -> libraryViewModel.toggleBookPublished(book) },
+                onDeleteLibraryBook = { id -> libraryViewModel.deleteBook(id) },
                 onShareReport = {
                     shareStudyReport(
                         context = context,
@@ -522,133 +698,122 @@ fun AppRoot(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
 
-            if (useRail) {
-                Scaffold(
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    containerColor = MaterialTheme.colorScheme.background,
-                    contentWindowInsets = WindowInsets.safeDrawing,
-                ) { innerPadding ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding),
+        if (useRail) {
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                ) {
+                    NavigationRail(
+                        modifier = Modifier.fillMaxHeight(),
+                        containerColor = MaterialTheme.colorScheme.surface,
                     ) {
-                        NavigationRail(
-                            modifier = Modifier.fillMaxHeight(),
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ) {
-                            Spacer(modifier = Modifier.weight(1f))
-                            allTabs.forEach { tab ->
-                                val selected = currentTab == tab
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { currentTab = tab },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    ),
-                                    icon = {
-                                        NavTabIcon(
-                                            tab = tab,
-                                            selected = selected,
-                                            showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
-                                        )
-                                    },
-                                    label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    modifier = Modifier.testTag(tab.testTag),
-                                )
-                            }
-                            Spacer(modifier = Modifier.weight(1f))
+                        Spacer(modifier = Modifier.weight(1f))
+                        allTabs.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                icon = {
+                                    NavTabIcon(
+                                        tab = tab,
+                                        selected = selected,
+                                        showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                    )
+                                },
+                                label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
                         }
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                            screenContent()
-                        }
+                        Spacer(modifier = Modifier.weight(1f))
                     }
-                }
-            } else {
-                Scaffold(
-                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                    containerColor = MaterialTheme.colorScheme.background,
-                    contentWindowInsets = WindowInsets.safeDrawing,
-                    bottomBar = {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = 8.dp,
-                        ) {
-                            Column {
-                                HorizontalDivider(
-                                    thickness = 0.7.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                )
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surface,
-                                    tonalElevation = 0.dp,
-                                ) {
-                                    // Show 5 crisp items on phone bar; Schedule & Focus are one tap from Home dock
-                                    val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.LIBRARY, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
-                                    compactTabs.forEach { tab ->
-                                        val selected = currentTab == tab ||
-                                            ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE) && tab == AppTab.HOME)
-                                        NavigationBarItem(
-                                            selected = selected,
-                                            onClick = { currentTab = tab },
-                                            colors = NavigationBarItemDefaults.colors(
-                                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            ),
-                                            icon = {
-                                                NavTabIcon(
-                                                    tab = tab,
-                                                    selected = selected,
-                                                    showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
-                                                )
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = tab.labelAr,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                )
-                                            },
-                                            modifier = Modifier.testTag(tab.testTag),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    },
-                ) { innerPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(innerPadding)
-                            .windowInsetsPadding(WindowInsets(0, 0, 0, 0)),
-                    ) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
                         screenContent()
                     }
                 }
             }
-        }
-
-        // Admin panel, drawn over the whole app so the panel owns the screen while it is open.
-        if (showAdminPanel) {
-            AdminWebScreen(
-                onClose = {
-                    showAdminPanel = false
-                    libraryRefreshKey += 1
+        } else {
+            Scaffold(
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                bottomBar = {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 8.dp,
+                    ) {
+                        Column {
+                            HorizontalDivider(
+                                thickness = 0.7.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp,
+                            ) {
+                                // Show 5 crisp items on phone bar; Schedule & Focus are one tap from Home dock
+                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
+                                compactTabs.forEach { tab ->
+                                    val selected = currentTab == tab ||
+                                        ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY) && tab == AppTab.HOME) ||
+                                        (currentTab == AppTab.COMPETITIONS && tab == AppTab.FORUM)
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { currentTab = tab },
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        ),
+                                        icon = {
+                                            NavTabIcon(
+                                                tab = tab,
+                                                selected = selected,
+                                                showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = tab.labelAr,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                style = MaterialTheme.typography.labelSmall,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag(tab.testTag),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
-            )
+            ) { innerPadding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .windowInsetsPadding(WindowInsets(0, 0, 0, 0)),
+                ) {
+                    screenContent()
+                }
+            }
         }
     }
 }

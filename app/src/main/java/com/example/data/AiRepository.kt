@@ -8,8 +8,10 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.TextPart
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
@@ -21,17 +23,26 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
+import java.net.UnknownHostException
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 private const val TAG = "AiRepository"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-// Chat answers go to the fast model first: a student waiting on a reply cares more
-// about the first words arriving quickly than about the last word being perfect.
-private const val CHAT_MODEL = "gemini-3.5-flash-lite"
-private const val CHAT_FALLBACK_MODEL = "gemini-4-hydrogen"
+private const val FAST_MODEL = "gemini-3.5-flash-lite"
+
+// Split per-attempt timeouts keeping total retry budget <= 60s
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val FAST_FIRST_TIMEOUT_MS = 16_000L
+private const val FAST_JSON_TIMEOUT_MS = 20_000L
+private const val ADVICE_TIMEOUT_MS = 14_000L
+
+private const val MAX_HISTORY_TURNS = 12
+private const val MAX_IMAGE_DIMENSION = 1024
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -48,29 +59,119 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 )
 
 private const val TUTOR_SYSTEM_PROMPT =
-    "أنت معلم ذكي ومساعد دراسي متقدم لطلاب البكالوريا والثانوية العامة داخل تطبيق «متراكم البكالوريا» " +
-        "برعاية وتطوير محمد رمضان الحرباوي. تحدث باللغة العربية الواضحة المشجعة والمنظمة. " +
-        "استخدم نقاطاً قصيرة وخطوات مرقمة سهلة القراءة على الهاتف، مع ذكر القوانين والنصائح الامتحانية عند الحاجة."
+    "أنت معلم ذكي سريع ودقيق لطلاب البكالوريا والثانوية العامة داخل تطبيق «متراكم البكالوريا» " +
+        "برعاية وتطوير محمد رمضان الحرباوي. أجب بالعربية الواضحة والمختصرة والمنظمة مباشرة بدون مقدمات طويلة. " +
+        "استخدم خطوات مرقمة ونقاطاً قصيرة وعناوين واضحة بالخط العريض (**عنوان**) لتسهيل القراءة على الهاتف، مع ذكر القوانين والنصائح الامتحانية العملية."
+
+/**
+ * Ensures chat history sent to Gemini strictly alternates user -> model -> user -> model,
+ * contains no blank turns, never starts with "model", and never ends with "user"
+ * (because the next message sent is always "user").
+ */
+fun normalizeChatHistory(raw: List<Content>, maxTurns: Int = MAX_HISTORY_TURNS): List<Content> {
+    if (raw.isEmpty()) return emptyList()
+
+    val cleaned = mutableListOf<Pair<String, String>>()
+    for (entry in raw) {
+        val role = entry.role?.lowercase()?.trim() ?: continue
+        if (role != "user" && role != "model") continue
+        val text = entry.parts
+            .filterIsInstance<TextPart>()
+            .joinToString("\n") { it.text.trim() }
+            .trim()
+        if (text.isEmpty()) continue
+
+        val last = cleaned.lastOrNull()
+        if (last != null && last.first == role) {
+            // Merge consecutive same-role messages so role alternation stays valid
+            cleaned[cleaned.lastIndex] = role to (last.second + "\n" + text)
+        } else {
+            cleaned.add(role to text)
+        }
+    }
+
+    // Must start with "user"
+    while (cleaned.isNotEmpty() && cleaned.first().first != "user") {
+        cleaned.removeAt(0)
+    }
+
+    // Keep the last maxTurns items, still starting with "user" and ending with "model"
+    val sliced = cleaned.takeLast(maxTurns).toMutableList()
+    while (sliced.isNotEmpty() && sliced.first().first != "user") {
+        sliced.removeAt(0)
+    }
+    while (sliced.isNotEmpty() && sliced.last().first != "model") {
+        sliced.removeAt(sliced.lastIndex)
+    }
+
+    return sliced.map { (role, text) ->
+        content(role) { text(text) }
+    }
+}
+
+/**
+ * Translates Firebase AI / network exceptions into clear, honest Arabic diagnostics.
+ */
+fun friendlyAiError(error: Throwable): String {
+    val message = error.message.orEmpty()
+    val lower = message.lowercase()
+    return when {
+        error is TimeoutCancellationException || error is RequestTimeoutException || "deadline exceeded" in lower ->
+            "استغرق الخادم وقتاً أطول من اللازم. جرّب الوضع السريع ⚡ أو أعد المحاولة."
+        error is QuotaExceededException || "429" in lower || "resource_exhausted" in lower || "quota" in lower ->
+            "تم الوصول للحد المؤقت لاستخدام الذكاء الاصطناعي. انتظر لحظات ثم أعد المحاولة."
+        "app check" in lower || "403" in lower || "permission_denied" in lower || "attestation" in lower ->
+            "تعذر التحقق الأمني للذكاء الاصطناعي (App Check / HTTP 403). تأكد من تحديث التطبيق وتفعيل الخدمة."
+        "401" in lower || "unauthenticated" in lower ->
+            "يلزم إعادة تسجيل الدخول للوصول للمعلم الذكي (HTTP 401)."
+        "400" in lower || "invalid_argument" in lower || "invalid argument" in lower ->
+            "تعذر معالجة صيغة الطلب (HTTP 400). ابدأ محادثة جديدة وحاول مرة أخرى."
+        "not found" in lower || "404" in lower ->
+            "نموذج الذكاء الاصطناعي غير متاح مؤقتاً على الخادم. حاول مجدداً لاحقاً."
+        error is ResponseStoppedException ->
+            "توقف الرد قبل اكتماله بسبب طول الإجابة. اطلب اختصار الإجابة أو قسّم السؤال."
+        error is JSONException ->
+            "لم تصل النتيجة بالتنسيق المتوقع. أعد المحاولة الآن."
+        error is UnknownHostException || error is IOException || "unable to resolve host" in lower || "network" in lower ->
+            "لا يوجد اتصال مستقر بالإنترنت. تحقق من الشبكة ثم أعد المحاولة."
+        "503" in lower || "overloaded" in lower || "high demand" in lower || "unavailable" in lower ->
+            "خادم الذكاء الاصطناعي مزدحم حالياً. حاول مرة أخرى خلال ثوانٍ."
+        else -> {
+            val detail = message.take(90).takeIf { it.isNotBlank() }
+            if (detail != null) "تعذر تشغيل المساعد الذكي: $detail"
+            else "تعذر الاتصال بالمساعد الذكي. يرجى المحاولة مرة أخرى."
+        }
+    }
+}
 
 class AiRepository {
 
-    private fun buildTextModel(modelName: String, level: ThinkingLevel, systemPrompt: String): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            systemInstruction = content { text(systemPrompt) },
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-        )
+    private fun buildTextModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemPrompt: String,
+        maxTokens: Int? = null,
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        systemInstruction = content { text(systemPrompt) },
+        generationConfig = generationConfig {
+            if (maxTokens != null) {
+                maxOutputTokens = maxTokens
+            }
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        },
+    )
 
+    // Flagship accuracy (ThinkingLevel.LOW only — MINIMAL throws HTTP 400 on gemini-4-hydrogen)
     private val primaryTutorModel by lazy {
-        buildTextModel(CHAT_MODEL, ThinkingLevel.MINIMAL, TUTOR_SYSTEM_PROMPT)
+        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, TUTOR_SYSTEM_PROMPT, maxTokens = 4096)
     }
 
-    private val fallbackTutorModel by lazy {
-        buildTextModel(CHAT_FALLBACK_MODEL, ThinkingLevel.LOW, TUTOR_SYSTEM_PROMPT)
+    // Ultra-fast interactive model (ThinkingLevel.MINIMAL default)
+    private val fastTutorModel by lazy {
+        buildTextModel(FAST_MODEL, ThinkingLevel.MINIMAL, TUTOR_SYSTEM_PROMPT, maxTokens = 4096)
     }
 
     private val quizSchema by lazy {
@@ -146,13 +247,13 @@ class AiRepository {
         )
 
     private val primaryQuizModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, quizSchema) }
-    private val fallbackQuizModel by lazy { buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, quizSchema) }
+    private val fastQuizModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, quizSchema) }
 
     private val primaryFlashcardModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, flashcardsSchema) }
-    private val fallbackFlashcardModel by lazy { buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, flashcardsSchema) }
+    private val fastFlashcardModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, flashcardsSchema) }
 
     private val primaryScheduleModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, scheduleSchema) }
-    private val fallbackScheduleModel by lazy { buildJsonModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, scheduleSchema) }
+    private val fastScheduleModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, scheduleSchema) }
 
     private fun isTransientFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
@@ -169,35 +270,53 @@ class AiRepository {
         return false
     }
 
+    private fun prepareBitmapForAi(source: Bitmap): Bitmap {
+        val largest = max(source.width, source.height)
+        if (largest <= MAX_IMAGE_DIMENSION || source.width <= 0 || source.height <= 0) {
+            return source
+        }
+        val scale = MAX_IMAGE_DIMENSION.toFloat() / largest.toFloat()
+        val newW = max(1, (source.width * scale).roundToInt())
+        val newH = max(1, (source.height * scale).roundToInt())
+        return runCatching { Bitmap.createScaledBitmap(source, newW, newH, true) }.getOrDefault(source)
+    }
+
     private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
+        firstModel: GenerativeModel,
+        secondModel: GenerativeModel,
+        firstTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        secondTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T,
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(firstTimeoutMs) { block(firstModel) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "First model timed out after ${firstTimeoutMs}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientFailure(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient failure; falling back", e)
+            Log.w(TAG, "First model hit transient failure; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(secondTimeoutMs) { block(secondModel) }
     }
 
     private suspend fun streamWithFallback(
+        fastMode: Boolean,
         block: suspend (GenerativeModel, suspend (String) -> Unit) -> Unit,
         emitChunk: suspend (String) -> Unit,
     ) {
+        val firstModel = if (fastMode) fastTutorModel else primaryTutorModel
+        val secondModel = if (fastMode) primaryTutorModel else fastTutorModel
+        val firstTimeout = if (fastMode) FAST_FIRST_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        val secondTimeout = if (fastMode) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
         var emittedAny = false
         try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                block(primaryTutorModel) { text ->
+            withTimeout(firstTimeout) {
+                block(firstModel) { text ->
                     emittedAny = true
                     emitChunk(text)
                 }
@@ -205,9 +324,9 @@ class AiRepository {
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             if (!emittedAny) {
-                Log.w(TAG, "Primary stream timed out before first token; falling back", e)
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    block(fallbackTutorModel, emitChunk)
+                Log.w(TAG, "First stream timed out before first token (${firstTimeout}ms); falling back", e)
+                withTimeout(secondTimeout) {
+                    block(secondModel, emitChunk)
                 }
             } else {
                 throw e
@@ -216,9 +335,9 @@ class AiRepository {
             throw e
         } catch (e: Exception) {
             if (!emittedAny && isTransientFailure(e)) {
-                Log.w(TAG, "Primary stream hit transient error; falling back", e)
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    block(fallbackTutorModel, emitChunk)
+                Log.w(TAG, "First stream hit transient error before first token; falling back", e)
+                withTimeout(secondTimeout) {
+                    block(secondModel, emitChunk)
                 }
             } else {
                 throw e
@@ -231,21 +350,26 @@ class AiRepository {
         userMessage: String,
         studyMode: AiStudyMode = AiStudyMode.EXPLAIN,
         imageBitmap: Bitmap? = null,
+        fastMode: Boolean = true,
     ): Flow<String> = flow {
         val enrichedPrompt = buildString {
-            appendLine("[أسلوب الرد المطلوب: ${studyMode.instructionAr}]")
+            appendLine("[أسلوب الرد: ${studyMode.instructionAr}]")
             if (userMessage.isNotBlank()) {
-                append(userMessage)
+                append(userMessage.trim())
             } else if (imageBitmap != null) {
                 append("اقرأ السؤال أو المسألة الموجودة في الصورة واشرح حلها خطوة بخطوة باللغة العربية.")
             }
         }
-        val accumulated = StringBuilder()
+        val safeHistory = normalizeChatHistory(history, MAX_HISTORY_TURNS)
+        val safeBitmap = imageBitmap?.let(::prepareBitmapForAi)
+
         streamWithFallback(
+            fastMode = fastMode,
             block = { model, onDelta ->
-                if (imageBitmap != null) {
+                val accumulated = StringBuilder()
+                if (safeBitmap != null) {
                     val promptContent = content {
-                        image(imageBitmap)
+                        image(safeBitmap)
                         text(enrichedPrompt)
                     }
                     model.generateContentStream(promptContent).collect { chunk ->
@@ -255,8 +379,17 @@ class AiRepository {
                             onDelta(accumulated.toString())
                         }
                     }
+                } else if (safeHistory.isEmpty()) {
+                    // Faster single-turn call when no history exists
+                    model.generateContentStream(enrichedPrompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            accumulated.append(delta)
+                            onDelta(accumulated.toString())
+                        }
+                    }
                 } else {
-                    val chat = model.startChat(history = history)
+                    val chat = model.startChat(history = safeHistory)
                     chat.sendMessageStream(enrichedPrompt).collect { chunk ->
                         val delta = chunk.text
                         if (!delta.isNullOrEmpty()) {
@@ -284,9 +417,10 @@ class AiRepository {
             appendLine("3) أكثر 3 أخطاء شائعة في الامتحان وكيف تتجنبها")
             appendLine("4) خطة مراجعة عملية في 15 دقيقة")
         }
-        val accumulated = StringBuilder()
         streamWithFallback(
+            fastMode = true,
             block = { model, onDelta ->
+                val accumulated = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
@@ -309,11 +443,16 @@ class AiRepository {
             val prompt = "طالب بكالوريا شعبة «$track» لديه $pendingCount درس متراكم " +
                 "($highPriorityCount بأولوية قصوى)، ومتبقي $examDaysLeft يوم على الامتحانات. " +
                 "اكتب نصيحة دراسية مركزة وعملية ومشجعة في سطرين فقط (بحد أقصى 35 كلمة)."
-            val response = runWithFallback(primaryTutorModel, fallbackTutorModel) { model ->
+            val response = runWithFallback(
+                firstModel = fastTutorModel,
+                secondModel = primaryTutorModel,
+                firstTimeoutMs = ADVICE_TIMEOUT_MS,
+                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+            ) { model ->
                 model.generateContent(prompt)
             }
             val text = response.text?.trim().orEmpty()
-            if (text.isBlank()) Result.failure(IllegalStateException("رد فارغ")) else Result.success(text)
+            if (text.isBlank()) Result.failure(IllegalStateException("رد فارغ من النموذج")) else Result.success(text)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -328,7 +467,12 @@ class AiRepository {
             val prompt = "أنشئ $safeCount بطاقات مراجعة سريعة (Flashcards) بمستوى البكالوريا " +
                 "في مادة «$subject» حول درس «$topic». اجعل الوجه الأمامي سؤالاً أو قانوناً أو مصطلحاً، " +
                 "والوجه الخلفي إجابة مختصرة ودقيقة، مع تلميح قصير للحفظ السريع."
-            val jsonString = runWithFallback(primaryFlashcardModel, fallbackFlashcardModel) { model ->
+            val jsonString = runWithFallback(
+                firstModel = fastFlashcardModel,
+                secondModel = primaryFlashcardModel,
+                firstTimeoutMs = FAST_JSON_TIMEOUT_MS,
+                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+            ) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
                     buffer.append(chunk.text.orEmpty())
@@ -373,7 +517,12 @@ class AiRepository {
             val safeCount = questionCount.coerceIn(3, 8)
             val prompt = "أنشئ $safeCount أسئلة اختيار من متعدد (${difficulty.promptLabel}) " +
                 "في مادة «$subject» حول موضوع «$topic». لكل سؤال 4 خيارات فقط باللغة العربية مع مؤشر الإجابة الصحيحة وشرح مختصر."
-            val jsonString = runWithFallback(primaryQuizModel, fallbackQuizModel) { model ->
+            val jsonString = runWithFallback(
+                firstModel = fastQuizModel,
+                secondModel = primaryQuizModel,
+                firstTimeoutMs = FAST_JSON_TIMEOUT_MS,
+                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+            ) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
                     buffer.append(chunk.text.orEmpty())
@@ -436,7 +585,12 @@ class AiRepository {
                 appendLine("الهدف اليومي التقريبي للطالب: $dailyGoalMinutes دقيقة.")
                 appendLine("اقترح من 5 إلى 8 جلسات مذاكرة موزعة على أيام الأسبوع (1=السبت ... 7=الجمعة) مع أوقات واضحة مثل 16:00 و18:00 ونصيحة مختصرة لكل جلسة.")
             }
-            val jsonString = runWithFallback(primaryScheduleModel, fallbackScheduleModel) { model ->
+            val jsonString = runWithFallback(
+                firstModel = fastScheduleModel,
+                secondModel = primaryScheduleModel,
+                firstTimeoutMs = FAST_JSON_TIMEOUT_MS,
+                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+            ) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
                     buffer.append(chunk.text.orEmpty())
