@@ -405,6 +405,13 @@ fun AppRoot(
                 },
                 onNotify = { mainViewModel.showMessage(it) },
                 blobRepository = fileBlobRepository,
+                aiRepository = aiRepository,
+                onOpenAiPrompt = { subj, topic, prompt ->
+                    prefilledSubject = subj
+                    prefilledTopic = topic
+                    prefilledChatPrompt = prompt
+                    currentTab = AppTab.AI
+                },
             )
 
             AppTab.BACKLOG -> BacklogScreen(
@@ -471,7 +478,11 @@ fun AppRoot(
                 },
                 onToggleChatLike = { communityViewModel.toggleChatLike(it) },
                 onToggleChatPin = { communityViewModel.toggleChatPin(it) },
-                onDeleteChatMessage = { communityViewModel.deleteChatMessage(it) },
+                onDeleteChatMessage = { msgId ->
+                    val blobId = (chatMessagesState as? UiState.Success)?.data
+                        ?.firstOrNull { it.id == msgId }?.attachmentBlobId
+                    communityViewModel.deleteChatMessage(msgId, blobId)
+                },
                 onDeleteChatMessagesBatch = { communityViewModel.deleteChatMessagesBatch(it) },
                 onCreatePost = { subj, title, body, attachment ->
                     communityViewModel.createForumPost(
@@ -490,7 +501,11 @@ fun AppRoot(
                 onTogglePostUpvote = { communityViewModel.togglePostUpvote(it) },
                 onTogglePostSolved = { communityViewModel.togglePostSolved(it) },
                 onTogglePostPinned = { communityViewModel.togglePostPinned(it) },
-                onDeletePost = { communityViewModel.deleteForumPost(it) },
+                onDeletePost = { postId ->
+                    val blobId = (forumPostsState as? UiState.Success)?.data
+                        ?.firstOrNull { it.id == postId }?.attachmentBlobId
+                    communityViewModel.deleteForumPost(postId, blobId)
+                },
                 onAddReply = { postId, text, attachment ->
                     communityViewModel.addForumReply(
                         postId = postId,
@@ -501,7 +516,11 @@ fun AppRoot(
                         attachment = attachment,
                     )
                 },
-                onDeleteReply = { postId, replyId -> communityViewModel.deleteForumReply(postId, replyId) },
+                onDeleteReply = { postId, replyId ->
+                    val blobId = (activeRepliesState as? UiState.Success)?.data
+                        ?.firstOrNull { it.id == replyId }?.attachmentBlobId
+                    communityViewModel.deleteForumReply(postId, replyId, blobId)
+                },
                 onSubmitReport = { type, id, parentPostId, authorId, authorName, snippet, reason ->
                     communityViewModel.submitReport(
                         reporterName = profile?.displayName ?: defaultDisplayName,
@@ -524,6 +543,9 @@ fun AppRoot(
                     prefilledChatPrompt = "اشرح لي هذا السؤال من منتدى الطلاب خطوة بخطوة (${post.subject}): ${post.title}\n${post.body}"
                     currentTab = AppTab.AI
                 },
+                onRetryChat = { communityViewModel.retryChat() },
+                onRetryPosts = { communityViewModel.retryPosts() },
+                onRetryReplies = { communityViewModel.retryReplies() },
                 onNotify = { mainViewModel.showMessage(it) },
                 blobRepository = fileBlobRepository,
                 autoDownloadMedia = appSettings.autoDownloadForumMedia,
@@ -579,6 +601,7 @@ fun AppRoot(
                 onTogglePinConversation = { aiViewModel.togglePinConversation(it) },
                 onRenameConversation = { id, newTitle -> aiViewModel.renameConversation(id, newTitle) },
                 onDeleteConversation = { id -> aiViewModel.deleteConversation(id) },
+                onRetryHistory = { aiViewModel.retryHistory() },
                 onGenerateQuiz = { subj, topic, count, diff -> aiViewModel.generateQuiz(subj, topic, count, diff) },
                 onGenerateFlashcards = { subj, topic, count -> aiViewModel.generateFlashcards(subj, topic, count) },
                 onSummarizeLesson = { subj, title, notes -> aiViewModel.summarizeLesson(subj, title, notes) },

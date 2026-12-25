@@ -461,16 +461,24 @@ class CommunityRepository(
         val path = "forum_posts/$postId/replies/$replyId"
         return try {
             requireUserId()
-            db.collection("forum_posts").document(postId).collection("replies").document(replyId).delete().await()
+            val postRef = db.collection("forum_posts").document(postId)
+            val replyRef = postRef.collection("replies").document(replyId)
+            replyRef.delete().await()
             runCatching {
-                db.collection("forum_posts").document(postId)
-                    .update(
-                        mapOf(
-                            "replyCount" to FieldValue.increment(-1L),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        ),
-                    )
-                    .await()
+                db.runTransaction { tx ->
+                    val snap = tx.get(postRef)
+                    if (snap.exists()) {
+                        val current = snap.getLong("replyCount") ?: 0L
+                        val next = (current - 1L).coerceAtLeast(0L)
+                        tx.update(
+                            postRef,
+                            mapOf(
+                                "replyCount" to next,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                }.await()
             }
             if (!attachmentBlobId.isNullOrBlank()) {
                 runCatching { blobRepository?.deleteBlob(attachmentBlobId) }

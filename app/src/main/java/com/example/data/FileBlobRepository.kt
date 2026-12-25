@@ -13,11 +13,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 
 object FileBlobLimits {
@@ -43,6 +46,11 @@ class FileBlobRepository(
     private val auth: FirebaseAuth = Firebase.auth,
 ) {
     private val blobsCollection = db.collection("file_blobs")
+    private val blobLocks = ConcurrentHashMap<String, Mutex>()
+    private val resolvedCacheFiles = ConcurrentHashMap<String, File>()
+
+    private fun lockFor(blobId: String): Mutex =
+        blobLocks.getOrPut(blobId) { Mutex() }
 
     private fun requireUserId(): String =
         auth.currentUser?.uid
@@ -167,66 +175,132 @@ class FileBlobRepository(
         }
     }
 
+    /**
+     * Stores freshly uploaded bytes in local cache immediately so previews appear without re-downloading.
+     */
+    fun preCacheUploadedBlob(context: Context, blobId: String, name: String, bytes: ByteArray) {
+        runCatching {
+            val cacheDir = blobCacheDir(context)
+            val safeName = sanitizeFileName(name.ifBlank { "blob_$blobId" })
+            val file = File(cacheDir, "${blobId}_$safeName")
+            file.writeBytes(bytes)
+            resolvedCacheFiles[blobId] = file
+        }
+    }
+
+    /**
+     * Deletes any cached files belonging to [blobId] so the next download fetches a clean copy.
+     */
+    fun invalidateCachedBlob(context: Context, blobId: String) {
+        resolvedCacheFiles.remove(blobId)
+        runCatching {
+            val cacheDir = blobCacheDir(context)
+            cacheDir.listFiles()?.forEach { f ->
+                if (f.name.startsWith("${blobId}_")) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
     suspend fun downloadBlobToCache(
         context: Context,
         blobId: String,
         fileNameHint: String? = null,
         onProgress: (downloadedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
     ): Result<File> = withContext(Dispatchers.IO) {
-        try {
-            require(blobId.isNotBlank()) { "معرف الملف غير صالح." }
-            val cacheDir = blobCacheDir(context)
-            val safeHint = sanitizeFileName(fileNameHint ?: "blob_$blobId")
-            val target = File(cacheDir, "${blobId}_$safeHint")
-            if (target.exists() && target.length() > 0L) {
-                onProgress(1, 1)
-                return@withContext Result.success(target)
-            }
-
-            val metaSnap = blobsCollection.document(blobId).get().await()
-            if (!metaSnap.exists()) {
-                return@withContext Result.failure(IllegalStateException("الملف غير موجود أو تم حذفه."))
-            }
-            val expectedName = sanitizeFileName(metaSnap.getString("name") ?: safeHint)
-            val finalFile = File(cacheDir, "${blobId}_$expectedName")
-            if (finalFile.exists() && finalFile.length() > 0L) {
-                onProgress(1, 1)
-                return@withContext Result.success(finalFile)
-            }
-
-            val chunksSnap = blobsCollection.document(blobId).collection("chunks").get().await()
-            val orderedChunks = chunksSnap.documents
-                .mapNotNull { doc ->
-                    val idx = (doc.get("index") as? Number)?.toInt() ?: doc.id.toIntOrNull() ?: return@mapNotNull null
-                    val b64 = doc.getString("data") ?: return@mapNotNull null
-                    idx to b64
+        if (blobId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("معرف الملف غير صالح."))
+        }
+        lockFor(blobId).withLock {
+            try {
+                // 1) Fast in-memory hit
+                resolvedCacheFiles[blobId]?.let { cached ->
+                    if (cached.exists() && cached.length() > 0L) {
+                        onProgress(1, 1)
+                        return@withContext Result.success(cached)
+                    } else {
+                        resolvedCacheFiles.remove(blobId)
+                    }
                 }
-                .sortedBy { it.first }
 
-            require(orderedChunks.isNotEmpty()) { "بيانات الملف فارغة أو تالفة." }
-
-            val tmpFile = File(cacheDir, "${blobId}_$expectedName.tmp")
-            tmpFile.outputStream().buffered().use { out ->
-                orderedChunks.forEachIndexed { i, (_, b64) ->
-                    val raw = Base64.decode(b64, Base64.DEFAULT)
-                    out.write(raw)
-                    onProgress(i + 1, orderedChunks.size)
+                val cacheDir = blobCacheDir(context)
+                // 2) Prefix hit on disk (handles hint mismatch like cover_id.jpg vs real filename)
+                val existingOnDisk = cacheDir.listFiles()?.firstOrNull { f ->
+                    f.isFile && !f.name.endsWith(".tmp") && f.name.startsWith("${blobId}_") && f.length() > 0L
                 }
+                if (existingOnDisk != null) {
+                    resolvedCacheFiles[blobId] = existingOnDisk
+                    onProgress(1, 1)
+                    return@withContext Result.success(existingOnDisk)
+                }
+
+                val safeHint = sanitizeFileName(fileNameHint ?: "blob_$blobId")
+                val metaSnap = blobsCollection.document(blobId).get().await()
+                if (!metaSnap.exists()) {
+                    return@withContext Result.failure(IllegalStateException("الملف غير موجود أو تم حذفه."))
+                }
+                val expectedName = sanitizeFileName(metaSnap.getString("name") ?: safeHint)
+                val expectedChunks = (metaSnap.get("chunkCount") as? Number)?.toInt() ?: 0
+                val finalFile = File(cacheDir, "${blobId}_$expectedName")
+                if (finalFile.exists() && finalFile.length() > 0L) {
+                    resolvedCacheFiles[blobId] = finalFile
+                    onProgress(1, 1)
+                    return@withContext Result.success(finalFile)
+                }
+
+                val chunksSnap = blobsCollection.document(blobId).collection("chunks").get().await()
+                val orderedChunks = chunksSnap.documents
+                    .mapNotNull { doc ->
+                        val idx = (doc.get("index") as? Number)?.toInt() ?: doc.id.toIntOrNull() ?: return@mapNotNull null
+                        val b64 = doc.getString("data") ?: return@mapNotNull null
+                        idx to b64
+                    }
+                    .sortedBy { it.first }
+
+                require(orderedChunks.isNotEmpty()) { "بيانات الملف فارغة أو تالفة." }
+                if (expectedChunks > 0 && orderedChunks.size < expectedChunks) {
+                    error("بيانات الملف غير مكتملة (${orderedChunks.size}/$expectedChunks). يرجى إعادة رفعه.")
+                }
+
+                val tmpFile = File(cacheDir, "${blobId}_${UUID.randomUUID().toString().take(8)}.tmp")
+                try {
+                    tmpFile.outputStream().buffered().use { out ->
+                        orderedChunks.forEachIndexed { i, (_, b64) ->
+                            val raw = Base64.decode(b64, Base64.DEFAULT)
+                            out.write(raw)
+                            onProgress(i + 1, orderedChunks.size)
+                        }
+                    }
+                    require(tmpFile.length() > 0L) { "فشل تجهيز الملف المحمّل." }
+                    if (finalFile.exists()) finalFile.delete()
+                    val moved = tmpFile.renameTo(finalFile)
+                    if (!moved) {
+                        tmpFile.copyTo(finalFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                } finally {
+                    if (tmpFile.exists()) runCatching { tmpFile.delete() }
+                }
+
+                if (!finalFile.exists() || finalFile.length() <= 0L) {
+                    error("تعذر حفظ الملف مؤقتاً على الجهاز.")
+                }
+                resolvedCacheFiles[blobId] = finalFile
+                Result.success(finalFile)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.GET, "file_blobs/$blobId")
+                Result.failure(e)
             }
-            if (finalFile.exists()) finalFile.delete()
-            tmpFile.renameTo(finalFile)
-            Result.success(finalFile)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, "file_blobs/$blobId")
-            Result.failure(e)
         }
     }
 
     suspend fun deleteBlob(blobId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (blobId.isBlank()) return@withContext Result.success(Unit)
+            resolvedCacheFiles.remove(blobId)
             val ref = blobsCollection.document(blobId)
             val chunks = runCatching { ref.collection("chunks").get().await().documents }.getOrDefault(emptyList())
             for (batch in chunks.chunked(20)) {

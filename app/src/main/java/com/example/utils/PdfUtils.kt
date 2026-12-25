@@ -26,15 +26,40 @@ fun normalizeCoverImageUrl(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isBlank()) return ""
     val id = extractDriveFileId(trimmed)
-    return if (id != null && "uc?export=view" !in trimmed) {
-        "https://drive.google.com/uc?export=view&id=$id"
+    return if (id != null) {
+        "https://drive.google.com/thumbnail?id=$id&sz=w1000"
     } else {
         trimmed
     }
 }
 
+/**
+ * Returns ordered candidate URLs to try when loading a book cover image.
+ * Google Drive share links often fail with `uc?export=view`, so we try thumbnail and lh3 endpoints first.
+ */
+fun coverImageCandidateUrls(raw: String?): List<String> {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isBlank() || !isValidHttpUrl(trimmed)) return emptyList()
+    val id = extractDriveFileId(trimmed)
+    return if (id != null) {
+        listOf(
+            "https://drive.google.com/thumbnail?id=$id&sz=w1000",
+            "https://lh3.googleusercontent.com/d/$id=w1000",
+            "https://drive.google.com/uc?export=view&id=$id",
+            "https://drive.google.com/uc?export=download&id=$id",
+        )
+    } else {
+        val httpsVariant = if (trimmed.startsWith("http://", ignoreCase = true)) {
+            "https://" + trimmed.substring(7)
+        } else {
+            null
+        }
+        listOfNotNull(trimmed, httpsVariant).distinct()
+    }
+}
+
 private fun extractDriveFileId(url: String): String? {
-    if ("drive.google.com" !in url) return null
+    if ("drive.google.com" !in url && "docs.google.com" !in url) return null
     DRIVE_FILE_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { return it }
     DRIVE_ID_PARAM_REGEX.find(url)?.groupValues?.getOrNull(1)?.let { return it }
     return null

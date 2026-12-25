@@ -131,6 +131,7 @@ fun AiTutorScreen(
     onTogglePinConversation: (AiConversation) -> Unit = {},
     onRenameConversation: (String, String) -> Unit = { _, _ -> },
     onDeleteConversation: (String) -> Unit = {},
+    onRetryHistory: () -> Unit = {},
     onGenerateQuiz: (subject: String, topic: String, count: Int, difficulty: QuizDifficulty) -> Unit,
     onGenerateFlashcards: (subject: String, topic: String, count: Int) -> Unit,
     onSummarizeLesson: (subject: String, title: String, notes: String) -> Unit,
@@ -368,6 +369,7 @@ fun AiTutorScreen(
             onTogglePin = onTogglePinConversation,
             onRename = onRenameConversation,
             onDelete = onDeleteConversation,
+            onRetry = onRetryHistory,
         )
     }
 }
@@ -811,8 +813,29 @@ private fun AiQuizTab(
         when (quizState) {
             is UiState.Error -> {
                 item {
-                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer) {
-                        Text(quizState.message, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(quizState.message, color = MaterialTheme.colorScheme.onErrorContainer)
+                            if (topic.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { onGenerate(subject, topic, questionCount, difficulty) },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("retry_quiz_button"),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("إعادة المحاولة")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -975,8 +998,29 @@ private fun AiSummaryTab(
         when (summaryState) {
             is UiState.Error -> {
                 item {
-                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.errorContainer) {
-                        Text(summaryState.message, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.padding(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(summaryState.message, color = MaterialTheme.colorScheme.onErrorContainer)
+                            if (title.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { onSummarize(subject, title, notes) },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("retry_summary_button"),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("إعادة المحاولة")
+                                }
+                            }
+                        }
                     }
                 }
             }

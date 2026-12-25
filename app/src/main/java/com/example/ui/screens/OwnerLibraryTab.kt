@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -69,12 +68,12 @@ import com.example.data.FileBlobRepository
 import com.example.data.LibraryBook
 import com.example.data.LibraryDefaults
 import com.example.data.UiState
+import com.example.utils.decodeSafeBitmapFromUri
 import com.example.utils.resolveDocumentDisplayName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
-import kotlin.math.max
 
 @Composable
 fun OwnerLibraryTab(
@@ -138,38 +137,19 @@ fun OwnerLibraryTab(
         scope.launch {
             isUploadingCover = true
             runCatching {
-                val displayName = resolveDocumentDisplayName(context, uri).ifBlank { "cover.jpg" }
+                val baseName = resolveDocumentDisplayName(context, uri)
+                    .substringBeforeLast(".")
+                    .ifBlank { "cover" }
+                val displayName = "${baseName}.jpg".take(140)
                 val bytes = withContext(Dispatchers.IO) {
-                    val resolver = context.contentResolver
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                        ?: error("تعذر قراءة صورة الغلاف.")
-                    val maxRaw = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-                    var sample = 1
-                    while (maxRaw / sample > 1600) sample *= 2
-                    val decoded = resolver.openInputStream(uri)?.use {
-                        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
-                    } ?: error("تعذر فتح صورة الغلاف.")
-                    val targetW: Int
-                    val targetH: Int
-                    if (decoded.width >= decoded.height && decoded.width > 1200) {
-                        targetW = 1200
-                        targetH = (decoded.height * (1200f / decoded.width)).toInt().coerceAtLeast(1)
-                    } else if (decoded.height > 1200) {
-                        targetH = 1200
-                        targetW = (decoded.width * (1200f / decoded.height)).toInt().coerceAtLeast(1)
-                    } else {
-                        targetW = decoded.width
-                        targetH = decoded.height
-                    }
-                    val scaled = if (targetW != decoded.width || targetH != decoded.height) {
-                        Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
-                    } else decoded
+                    val decoded = decodeSafeBitmapFromUri(context, uri, maxDimension = 1200)
+                        ?: error("تعذر قراءة صورة الغلاف. جرّب اختيار صورة بصيغة JPG أو PNG.")
                     val out = ByteArrayOutputStream()
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
-                    if (scaled !== decoded) decoded.recycle()
-                    scaled.recycle()
-                    out.toByteArray()
+                    decoded.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                    decoded.recycle()
+                    val encoded = out.toByteArray()
+                    require(encoded.isNotEmpty()) { "تعذر ضغط صورة الغلاف." }
+                    encoded
                 }
                 val uploaded = blobRepository.uploadBytes(
                     kind = "BOOK_COVER",
@@ -177,6 +157,7 @@ fun OwnerLibraryTab(
                     mime = "image/jpeg",
                     bytes = bytes,
                 ).getOrThrow()
+                blobRepository.preCacheUploadedBlob(context, uploaded.blobId, uploaded.name, bytes)
                 coverBlobId = uploaded.blobId
                 uploadedCoverName = uploaded.name
                 onNotify("تم رفع صورة الغلاف بنجاح ✨")
@@ -281,6 +262,7 @@ fun OwnerLibraryTab(
                 coverBlobId = coverBlobId,
                 blobRepository = blobRepository,
                 coverThemeKey = coverTheme,
+                showRetryOnFailure = true,
                 modifier = Modifier
                     .width(96.dp)
                     .aspectRatio(0.72f),

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
@@ -51,20 +52,25 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +111,7 @@ fun ForumGroupChatTab(
     onDeleteMessagesBatch: (List<GroupChatMessage>) -> Unit = {},
     onReportMessage: (GroupChatMessage) -> Unit,
     onModerateAuthor: (authorId: String, status: AccountStatus) -> Unit,
+    onRetry: () -> Unit = {},
     onNotify: (String) -> Unit,
     blobRepository: FileBlobRepository? = null,
     autoDownloadMedia: Boolean = true,
@@ -125,6 +132,7 @@ fun ForumGroupChatTab(
     val audioPlayer = remember(context) { VoiceNotePlayer(context) }
     var playingAudioKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
         onDispose { audioPlayer.release() }
@@ -143,9 +151,25 @@ fun ForumGroupChatTab(
     val pinnedMessage = messages.lastOrNull { it.pinned }
     val canSend = isAdmin || (!chatLocked && currentStatus == AccountStatus.ACTIVE)
 
-    LaunchedEffect(displayedMessages.size, activeRoomId) {
+    val showScrollToBottom by remember(displayedMessages.size) {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            displayedMessages.size > 4 && lastVisible < displayedMessages.lastIndex - 1
+        }
+    }
+
+    var lastScrolledRoom by remember { mutableStateOf<String?>(null) }
+    var forceScrollAfterSend by remember { mutableStateOf(false) }
+    LaunchedEffect(displayedMessages.size, activeRoomId, forceScrollAfterSend) {
         if (displayedMessages.isNotEmpty() && searchQuery.isBlank()) {
-            listState.animateScrollToItem(displayedMessages.lastIndex)
+            val switchedRoom = lastScrolledRoom != activeRoomId
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val nearBottom = lastVisible >= displayedMessages.lastIndex - 3
+            if (switchedRoom || nearBottom || forceScrollAfterSend) {
+                lastScrolledRoom = activeRoomId
+                forceScrollAfterSend = false
+                listState.animateScrollToItem(displayedMessages.lastIndex)
+            }
         }
     }
 
@@ -162,8 +186,13 @@ fun ForumGroupChatTab(
                 FilterChip(
                     selected = activeRoomId == room.id,
                     onClick = {
-                        replyTarget = null
-                        onSelectRoom(room.id)
+                        if (activeRoomId != room.id) {
+                            replyTarget = null
+                            selectionMode = false
+                            selectedIds = emptySet()
+                            audioPlayer.stop { playingAudioKey = it }
+                            onSelectRoom(room.id)
+                        }
                     },
                     label = {
                         Text(
@@ -208,15 +237,19 @@ fun ForumGroupChatTab(
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(
+                        enabled = displayedMessages.isNotEmpty(),
                         onClick = {
-                            selectedIds = if (selectedIds.size == displayedMessages.size) {
+                            selectedIds = if (displayedMessages.isNotEmpty() && selectedIds.size == displayedMessages.size) {
                                 emptySet()
                             } else {
                                 displayedMessages.map { it.id }.toSet()
                             }
                         },
                     ) {
-                        Text(if (selectedIds.size == displayedMessages.size) "إلغاء الكل" else "تحديد الكل")
+                        Text(
+                            if (displayedMessages.isNotEmpty() && selectedIds.size == displayedMessages.size) "إلغاء الكل"
+                            else "تحديد الكل",
+                        )
                     }
                     Button(
                         onClick = { showBatchDeleteConfirm = true },
@@ -363,15 +396,22 @@ fun ForumGroupChatTab(
                     CircularProgressIndicator(strokeWidth = 2.5.dp)
                 }
 
-                is UiState.Error -> Box(
+                is UiState.Error -> Column(
                     modifier = Modifier.fillMaxSize().padding(24.dp),
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                 ) {
                     Text(
                         text = messagesState.message,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    Button(
+                        onClick = onRetry,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("إعادة المحاولة")
+                    }
                 }
 
                 is UiState.Success -> if (displayedMessages.isEmpty()) {
@@ -459,6 +499,14 @@ fun ForumGroupChatTab(
                                 audioPlayer = audioPlayer,
                                 onPlayingAudioChanged = { playingAudioKey = it },
                                 onReply = { replyTarget = msg },
+                                onJumpToReply = { replyId ->
+                                    val targetIdx = displayedMessages.indexOfFirst { it.id == replyId }
+                                    if (targetIdx >= 0) {
+                                        scope.launch { listState.animateScrollToItem(targetIdx) }
+                                    } else {
+                                        onNotify("الرسالة الأصلية غير ظاهرة ضمن الفلتر الحالي.")
+                                    }
+                                },
                                 onToggleLike = { onToggleLike(msg) },
                                 onTogglePin = { onTogglePin(msg) },
                                 onCopy = {
@@ -472,6 +520,29 @@ fun ForumGroupChatTab(
                                 onNotify = onNotify,
                                 blobRepository = blobRepository,
                                 autoDownloadMedia = autoDownloadMedia,
+                            )
+                        }
+                    }
+                    if (showScrollToBottom) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                scope.launch {
+                                    if (displayedMessages.isNotEmpty()) {
+                                        listState.animateScrollToItem(displayedMessages.lastIndex)
+                                    }
+                                }
+                            },
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(12.dp)
+                                .testTag("chat_scroll_bottom_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "النزول لآخر الرسائل",
                             )
                         }
                     }
@@ -598,6 +669,7 @@ fun ForumGroupChatTab(
                                     draft = ""
                                     replyTarget = null
                                     pendingAttachment = null
+                                    forceScrollAfterSend = true
                                 }
                                 .testTag("send_chat_message_button"),
                         ) {
@@ -726,6 +798,7 @@ private fun ChatBubbleItem(
     audioPlayer: VoiceNotePlayer,
     onPlayingAudioChanged: (String?) -> Unit,
     onReply: () -> Unit,
+    onJumpToReply: (String) -> Unit = {},
     onToggleLike: () -> Unit,
     onTogglePin: () -> Unit,
     onCopy: () -> Unit,
@@ -806,6 +879,9 @@ private fun ChatBubbleItem(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     AuthorRoleBadge(role = message.authorRoleEnum)
                     if (message.authorRoleEnum == UserRole.STUDENT && message.authorTrack.isNotBlank()) {
@@ -813,6 +889,9 @@ private fun ChatBubbleItem(
                             text = "• ${message.authorTrack}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
@@ -909,14 +988,23 @@ private fun ChatBubbleItem(
                     }
                 }
 
-                // Reply preview quote
+                // Reply preview quote (tappable to jump to original message)
                 if (!message.replyToText.isNullOrBlank()) {
+                    val replyId = message.replyToId
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .then(
+                                if (!replyId.isNullOrBlank()) {
+                                    Modifier.clickable { onJumpToReply(replyId) }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                             Text(
@@ -1040,16 +1128,21 @@ private fun ChatBubbleItem(
 
 private fun formatArabicDayLabel(ts: com.google.firebase.Timestamp?): String? {
     if (ts == null) return null
-    val cal = java.util.Calendar.getInstance()
-    val todayYear = cal.get(java.util.Calendar.YEAR)
-    val todayDay = cal.get(java.util.Calendar.DAY_OF_YEAR)
-    cal.time = ts.toDate()
-    val year = cal.get(java.util.Calendar.YEAR)
-    val day = cal.get(java.util.Calendar.DAY_OF_YEAR)
+    val today = java.util.Calendar.getInstance()
+    val yesterday = java.util.Calendar.getInstance().apply {
+        add(java.util.Calendar.DAY_OF_YEAR, -1)
+    }
+    val msgCal = java.util.Calendar.getInstance().apply {
+        time = ts.toDate()
+    }
+    fun sameDay(a: java.util.Calendar, b: java.util.Calendar): Boolean =
+        a.get(java.util.Calendar.YEAR) == b.get(java.util.Calendar.YEAR) &&
+            a.get(java.util.Calendar.DAY_OF_YEAR) == b.get(java.util.Calendar.DAY_OF_YEAR)
+
     return when {
-        year == todayYear && day == todayDay -> "اليوم"
-        year == todayYear && day == todayDay - 1 -> "أمس"
-        else -> "${cal.get(java.util.Calendar.DAY_OF_MONTH)}/${cal.get(java.util.Calendar.MONTH) + 1}/$year"
+        sameDay(msgCal, today) -> "اليوم"
+        sameDay(msgCal, yesterday) -> "أمس"
+        else -> "${msgCal.get(java.util.Calendar.DAY_OF_MONTH)}/${msgCal.get(java.util.Calendar.MONTH) + 1}/${msgCal.get(java.util.Calendar.YEAR)}"
     }
 }
 

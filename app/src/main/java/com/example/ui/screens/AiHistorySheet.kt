@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -34,6 +35,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,6 +68,7 @@ fun AiHistoryDialog(
     onTogglePin: (AiConversation) -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
+    onRetry: () -> Unit = {},
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var renameTarget by remember { mutableStateOf<AiConversation?>(null) }
@@ -155,11 +158,22 @@ fun AiHistoryDialog(
                         CircularProgressIndicator(strokeWidth = 2.5.dp)
                     }
 
-                    is UiState.Error -> Box(
+                    is UiState.Error -> Column(
                         modifier = Modifier.fillMaxWidth().padding(24.dp),
-                        contentAlignment = Alignment.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(conversationsState.message, color = MaterialTheme.colorScheme.error)
+                        OutlinedButton(
+                            onClick = onRetry,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("retry_ai_history_button"),
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("إعادة المحاولة")
+                        }
                     }
 
                     is UiState.Success -> if (filtered.isEmpty()) {

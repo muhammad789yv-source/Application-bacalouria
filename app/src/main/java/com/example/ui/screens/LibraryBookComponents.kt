@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,11 +30,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,11 +69,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.data.FileBlobRepository
 import com.example.data.LibraryBook
 import com.example.data.LibraryDefaults
 import com.example.ui.components.SubjectChipBadge
+import com.example.utils.coverImageCandidateUrls
+import com.example.utils.decodeSafeBitmapFromFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -86,31 +91,62 @@ fun BookCoverArt(
     modifier: Modifier = Modifier,
     coverBlobId: String? = null,
     blobRepository: FileBlobRepository? = null,
+    showRetryOnFailure: Boolean = false,
 ) {
     val context = LocalContext.current
     val preset = LibraryDefaults.coverTheme(coverThemeKey)
     val inPreview = LocalInspectionMode.current
-    val hasBlobCover = !coverBlobId.isNullOrBlank() && blobRepository != null && !inPreview
-    var blobBitmap by remember(coverBlobId) { mutableStateOf<Bitmap?>(null) }
 
-    LaunchedEffect(coverBlobId, blobRepository) {
+    var retryNonce by remember(coverBlobId, coverUrl) { mutableIntStateOf(0) }
+    val hasBlobCover = !coverBlobId.isNullOrBlank() && blobRepository != null && !inPreview
+    var blobBitmap by remember(coverBlobId, blobRepository) { mutableStateOf<Bitmap?>(null) }
+    var isLoadingBlob by remember(coverBlobId, blobRepository) { mutableStateOf(hasBlobCover) }
+    var blobFailed by remember(coverBlobId, blobRepository) { mutableStateOf(false) }
+
+    LaunchedEffect(coverBlobId, blobRepository, retryNonce) {
         if (!hasBlobCover) {
             blobBitmap = null
+            isLoadingBlob = false
+            blobFailed = false
             return@LaunchedEffect
         }
-        val file = blobRepository.downloadBlobToCache(
-            context = context,
-            blobId = coverBlobId,
-            fileNameHint = "cover_${coverBlobId}.jpg",
-        ).getOrNull()
-        blobBitmap = if (file != null) {
-            withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        isLoadingBlob = true
+        blobFailed = false
+        var decoded: Bitmap? = null
+        // Attempt up to 2 times; invalidate corrupt cache between attempts
+        for (attempt in 0..1) {
+            val file = blobRepository.downloadBlobToCache(
+                context = context,
+                blobId = coverBlobId,
+                fileNameHint = "cover_${coverBlobId}.jpg",
+            ).getOrNull()
+            if (file != null) {
+                decoded = withContext(Dispatchers.IO) {
+                    decodeSafeBitmapFromFile(file, maxDimension = 1000)
+                }
+                if (decoded != null) break
+                // Cached file could not be decoded — purge and retry cleanly once
+                withContext(Dispatchers.IO) {
+                    blobRepository.invalidateCachedBlob(context, coverBlobId)
+                }
+            } else if (attempt == 0) {
+                withContext(Dispatchers.IO) {
+                    blobRepository.invalidateCachedBlob(context, coverBlobId)
+                }
             }
-        } else null
+        }
+        blobBitmap = decoded
+        blobFailed = decoded == null
+        isLoadingBlob = false
     }
 
-    val hasRemoteCover = blobBitmap == null && !coverUrl.isNullOrBlank() && coverUrl.startsWith("http") && !inPreview
+    val candidateUrls = remember(coverUrl, inPreview) {
+        if (inPreview) emptyList() else coverImageCandidateUrls(coverUrl)
+    }
+    var urlAttemptIndex by remember(coverUrl, retryNonce) { mutableIntStateOf(0) }
+    val activeRemoteUrl = candidateUrls.getOrNull(urlAttemptIndex)
+    val shouldTryRemote = blobBitmap == null && !isLoadingBlob && activeRemoteUrl != null
+    val allRemoteFailed = blobBitmap == null && !isLoadingBlob && candidateUrls.isNotEmpty() && activeRemoteUrl == null
 
     Box(
         modifier = modifier
@@ -134,55 +170,84 @@ fun BookCoverArt(
                 )
             },
     ) {
-        if (blobBitmap != null) {
-            Image(
-                bitmap = blobBitmap!!.asImageBitmap(),
-                contentDescription = "غلاف $title",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.12f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.56f),
+        when {
+            blobBitmap != null -> {
+                Image(
+                    bitmap = blobBitmap!!.asImageBitmap(),
+                    contentDescription = "غلاف $title",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.10f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.42f),
+                                ),
                             ),
                         ),
-                    ),
-            )
-        } else if (hasRemoteCover) {
-            AsyncImage(
-                model = coverUrl,
-                contentDescription = "غلاف $title",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.12f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.58f),
+                )
+            }
+
+            shouldTryRemote -> {
+                val request = remember(activeRemoteUrl, retryNonce) {
+                    ImageRequest.Builder(context)
+                        .data(activeRemoteUrl)
+                        .crossfade(true)
+                        .allowHardware(true)
+                        .build()
+                }
+                SubcomposeAsyncImage(
+                    model = request,
+                    contentDescription = "غلاف $title",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                    loading = {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
+                        }
+                    },
+                    error = {
+                        LaunchedEffect(activeRemoteUrl) {
+                            if (urlAttemptIndex < candidateUrls.size) {
+                                urlAttemptIndex += 1
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxSize())
+                    },
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.10f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.42f),
+                                ),
                             ),
                         ),
-                    ),
-            )
-        } else {
-            // Subtle book spine crease on the start edge
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(9.dp)
-                    .align(Alignment.CenterStart)
-                    .background(Color.Black.copy(alpha = 0.22f)),
-            )
+                )
+            }
+
+            else -> {
+                // Subtle book spine crease on the start edge
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(9.dp)
+                        .align(Alignment.CenterStart)
+                        .background(Color.Black.copy(alpha = 0.22f)),
+                )
 
             Column(
                 modifier = Modifier
@@ -252,6 +317,52 @@ fun BookCoverArt(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+            }
+
+            if (isLoadingBlob) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = Color.White,
+                    )
+                }
+            } else if (showRetryOnFailure && (blobFailed || allRemoteFailed)) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clickable {
+                            retryNonce += 1
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "إعادة تحميل الغلاف",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "إعادة",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
             }
         }
     }
@@ -489,6 +600,7 @@ fun LibraryBookDetailDialog(
                         coverBlobId = book.coverBlobId,
                         blobRepository = blobRepository,
                         coverThemeKey = book.coverTheme,
+                        showRetryOnFailure = true,
                         modifier = Modifier
                             .width(116.dp)
                             .aspectRatio(0.72f),

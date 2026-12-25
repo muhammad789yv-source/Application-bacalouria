@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -43,9 +44,13 @@ class AiViewModel(
 
     private var historyRepository: AiHistoryRepository? = null
     private val _historyUserId = MutableStateFlow<String?>(null)
+    private val _historyRetryNonce = MutableStateFlow(0)
 
     private val chatHistory = mutableListOf<Content>()
     private var activeStreamJob: Job? = null
+    private var flashcardsJob: Job? = null
+    private var quizJob: Job? = null
+    private var summaryJob: Job? = null
     private var lastPromptText: String = ""
     private var lastPromptBitmap: Bitmap? = null
 
@@ -89,22 +94,26 @@ class AiViewModel(
     val dailyAdviceState: StateFlow<UiState<String>?> = _dailyAdviceState.asStateFlow()
 
     val conversationsState: StateFlow<UiState<List<AiConversation>>> =
-        _historyUserId
+        combine(_historyUserId, _historyRetryNonce) { uid, _ -> uid }
             .flatMapLatest { uid ->
                 val repo = historyRepository
                 if (uid.isNullOrBlank() || repo == null) {
-                    flowOf(emptyList())
+                    flowOf<UiState<List<AiConversation>>>(UiState.Success(emptyList()))
                 } else {
                     repo.observeConversations(uid)
+                        .map<List<AiConversation>, UiState<List<AiConversation>>> { UiState.Success(it) }
+                        .catch { err ->
+                            if (err is CancellationException) throw err
+                            Log.w(TAG, "Error observing AI conversation history", err)
+                            emit(UiState.Error(friendlyArabicFirestoreError(err)))
+                        }
                 }
             }
-            .map<List<AiConversation>, UiState<List<AiConversation>>> { UiState.Success(it) }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                Log.w(TAG, "Error observing AI conversation history", err)
-                emit(UiState.Error(friendlyArabicFirestoreError(err)))
-            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+
+    fun retryHistory() {
+        _historyRetryNonce.value += 1
+    }
 
     fun attachHistory(repository: AiHistoryRepository, userId: String?) {
         historyRepository = repository
@@ -138,14 +147,15 @@ class AiViewModel(
     }
 
     fun retryLastMessage() {
-        if (lastPromptText.isBlank() && lastPromptBitmap == null) return
+        val safeBitmap = lastPromptBitmap?.takeIf { !it.isRecycled }
+        if (lastPromptText.isBlank() && safeBitmap == null) return
         // Avoid duplicating the failed user message bubble on retry
         val current = _messages.value
         val lastUserIdx = current.indexOfLast { it.isUser }
         if (lastUserIdx >= 0) {
             _messages.value = current.subList(0, lastUserIdx)
         }
-        sendMessage(lastPromptText, lastPromptBitmap)
+        sendMessage(lastPromptText, safeBitmap)
     }
 
     fun sendMessage(userText: String, imageBitmap: Bitmap? = null) {
@@ -190,10 +200,9 @@ class AiViewModel(
                     }
                 }
                 if (finalReply.isNotBlank()) {
-                    if (imageBitmap == null) {
-                        chatHistory.add(content("user") { text(displayUserText) })
-                        chatHistory.add(content("model") { text(finalReply) })
-                    }
+                    chatHistory.add(content("user") { text(displayUserText) })
+                    chatHistory.add(content("model") { text(finalReply) })
+                    lastPromptBitmap = null
                     _messages.value = _messages.value.map { msg ->
                         if (msg.id == assistantMsgId) msg.copy(text = finalReply, isStreaming = false) else msg
                     }
@@ -348,11 +357,15 @@ class AiViewModel(
             return
         }
         _hasUsedAi.value = true
-        viewModelScope.launch {
+        flashcardsJob?.cancel()
+        flashcardsJob = viewModelScope.launch {
             _flashcardsState.value = UiState.Loading
             aiRepository.generateFlashcards(subject, cleanTopic, count)
                 .onSuccess { cards -> _flashcardsState.value = UiState.Success(cards) }
-                .onFailure { err -> _flashcardsState.value = UiState.Error(friendlyAiError(err)) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _flashcardsState.value = UiState.Error(friendlyAiError(err))
+                }
         }
     }
 
@@ -368,11 +381,15 @@ class AiViewModel(
             return
         }
         _hasUsedAi.value = true
-        viewModelScope.launch {
+        quizJob?.cancel()
+        quizJob = viewModelScope.launch {
             _quizState.value = UiState.Loading
             aiRepository.generateQuickQuiz(subject, cleanTopic, count, difficulty)
                 .onSuccess { questions -> _quizState.value = UiState.Success(questions) }
-                .onFailure { err -> _quizState.value = UiState.Error(friendlyAiError(err)) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _quizState.value = UiState.Error(friendlyAiError(err))
+                }
         }
     }
 
@@ -383,7 +400,8 @@ class AiViewModel(
             return
         }
         _hasUsedAi.value = true
-        viewModelScope.launch {
+        summaryJob?.cancel()
+        summaryJob = viewModelScope.launch {
             _summaryState.value = UiState.Loading
             var gotText = false
             try {

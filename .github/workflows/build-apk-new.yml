@@ -67,6 +67,20 @@ jobs:
           AppUpdater.kt|app/src/main/java/com/example/update/AppUpdater.kt
           LibraryRepository.kt|app/src/main/java/com/example/data/LibraryRepository.kt
           LibraryScreen.kt|app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+          LibraryBookComponents.kt|app/src/main/java/com/example/ui/screens/LibraryBookComponents.kt
+          OwnerLibraryTab.kt|app/src/main/java/com/example/ui/screens/OwnerLibraryTab.kt
+          PdfViewerDialog.kt|app/src/main/java/com/example/ui/screens/PdfViewerDialog.kt
+          PdfAiSheet.kt|app/src/main/java/com/example/ui/components/PdfAiSheet.kt
+          PdfAnnotationStore.kt|app/src/main/java/com/example/utils/PdfAnnotationStore.kt
+          PdfUtils.kt|app/src/main/java/com/example/utils/PdfUtils.kt
+          FileBlobRepository.kt|app/src/main/java/com/example/data/FileBlobRepository.kt
+          CommunityRepository.kt|app/src/main/java/com/example/data/CommunityRepository.kt
+          CommunityViewModel.kt|app/src/main/java/com/example/ui/viewmodel/CommunityViewModel.kt
+          ForumScreen.kt|app/src/main/java/com/example/ui/screens/ForumScreen.kt
+          ForumGroupChatTab.kt|app/src/main/java/com/example/ui/screens/ForumGroupChatTab.kt
+          ForumPostsTab.kt|app/src/main/java/com/example/ui/screens/ForumPostsTab.kt
+          ForumMediaComponents.kt|app/src/main/java/com/example/ui/components/ForumMediaComponents.kt
+          ForumMediaHelper.kt|app/src/main/java/com/example/utils/ForumMediaHelper.kt
           AdminWebScreen.kt|app/src/main/java/com/example/ui/screens/AdminWebScreen.kt
           MarkdownText.kt|app/src/main/java/com/example/ui/components/MarkdownText.kt
           AiRepository.kt|app/src/main/java/com/example/data/AiRepository.kt

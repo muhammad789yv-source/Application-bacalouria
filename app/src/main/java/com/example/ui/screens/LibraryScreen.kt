@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.AiRepository
 import com.example.data.BaccalaureateDefaults
 import com.example.data.FileBlobRepository
 import com.example.data.LibraryBook
@@ -99,6 +100,8 @@ fun LibraryScreen(
     onAddBookToBacklog: (LibraryBook) -> Unit,
     onNotify: (String) -> Unit,
     blobRepository: FileBlobRepository? = null,
+    aiRepository: AiRepository? = null,
+    onOpenAiPrompt: ((subject: String?, topic: String?, prompt: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -563,9 +566,15 @@ fun LibraryScreen(
     }
 
     viewingLocalPdf?.let { item ->
+        val matchedBook = allBooks.firstOrNull { it.title == item.title }
         PdfViewerDialog(
             uri = Uri.parse(item.uriString),
             title = item.title,
+            subject = matchedBook?.subject,
+            aiRepository = aiRepository,
+            onAskInFullAi = onOpenAiPrompt?.let { callback ->
+                { prompt -> callback(matchedBook?.subject, item.title, prompt) }
+            },
             onDismiss = { viewingLocalPdf = null },
         )
     }

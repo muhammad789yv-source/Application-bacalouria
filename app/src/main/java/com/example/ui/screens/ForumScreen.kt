@@ -50,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountStatus
 import com.example.data.FileBlobRepository
@@ -107,6 +108,9 @@ fun ForumScreen(
     onModerateAuthor: (authorId: String, status: AccountStatus) -> Unit,
     onOpenCompetitions: () -> Unit = {},
     onAskAiAboutPost: (ForumPost) -> Unit = {},
+    onRetryChat: () -> Unit = {},
+    onRetryPosts: () -> Unit = {},
+    onRetryReplies: () -> Unit = {},
     onNotify: (String) -> Unit,
     blobRepository: FileBlobRepository? = null,
     autoDownloadMedia: Boolean = true,
@@ -217,28 +221,41 @@ fun ForumScreen(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface,
             ) {
+                val totalPostsCount = (postsState as? UiState.Success)?.data?.size ?: 0
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("المحادثة") },
+                    text = { Text("المحادثة", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     icon = { Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("الأسئلة") },
+                    text = {
+                        Text(
+                            text = if (totalPostsCount > 0) "الأسئلة ($totalPostsCount)" else "الأسئلة",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     icon = { Icon(Icons.Filled.QuestionAnswer, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("المثبّتات") },
+                    text = {
+                        Text(
+                            text = if (pinnedPosts.isNotEmpty()) "المثبّت (${pinnedPosts.size})" else "المثبّت",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
                     icon = { Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 )
                 Tab(
                     selected = false,
                     onClick = onOpenCompetitions,
-                    text = { Text("المسابقات") },
+                    text = { Text("المسابقات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     icon = { Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp)) },
                 )
             }
@@ -269,6 +286,7 @@ fun ForumScreen(
                             )
                         },
                         onModerateAuthor = onModerateAuthor,
+                        onRetry = onRetryChat,
                         onNotify = onNotify,
                         blobRepository = blobRepository,
                         autoDownloadMedia = autoDownloadMedia,
@@ -312,6 +330,8 @@ fun ForumScreen(
                             )
                         },
                         onAskAiAboutPost = onAskAiAboutPost,
+                        onRetryPosts = onRetryPosts,
+                        onRetryReplies = onRetryReplies,
                         onNotify = onNotify,
                         blobRepository = blobRepository,
                         autoDownloadMedia = autoDownloadMedia,

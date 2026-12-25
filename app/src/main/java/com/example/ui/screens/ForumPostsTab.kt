@@ -111,6 +111,8 @@ fun ForumPostsTab(
     onReportPost: (ForumPost) -> Unit,
     onReportReply: (ForumReply) -> Unit,
     onAskAiAboutPost: (ForumPost) -> Unit = {},
+    onRetryPosts: () -> Unit = {},
+    onRetryReplies: () -> Unit = {},
     onNotify: (String) -> Unit = {},
     blobRepository: FileBlobRepository? = null,
     autoDownloadMedia: Boolean = true,
@@ -138,6 +140,7 @@ fun ForumPostsTab(
             "منشوراتي" -> posts.filter { it.authorId == currentUserId }
             "مثبّت" -> posts.filter { it.pinned }
             "تم الحل" -> posts.filter { it.solved }
+            "بمرفقات" -> posts.filter { it.attachment != null }
             else -> posts.filter { it.subject == selectedSubject }
         }
         val q = searchQuery.trim()
@@ -224,7 +227,7 @@ fun ForumPostsTab(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val filters = listOf("الكل", "منشوراتي", "مثبّت", "تم الحل") + BaccalaureateDefaults.subjects
+                val filters = listOf("الكل", "بمرفقات", "منشوراتي", "مثبّت", "تم الحل") + BaccalaureateDefaults.subjects
                 items(filters) { f ->
                     FilterChip(
                         selected = selectedSubject == f,
@@ -254,11 +257,18 @@ fun ForumPostsTab(
                     CircularProgressIndicator(strokeWidth = 2.5.dp)
                 }
 
-                is UiState.Error -> Box(
+                is UiState.Error -> Column(
                     modifier = Modifier.fillMaxSize().padding(24.dp),
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                 ) {
                     Text(postsState.message, color = MaterialTheme.colorScheme.error)
+                    Button(
+                        onClick = onRetryPosts,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("إعادة المحاولة")
+                    }
                 }
 
                 is UiState.Success -> if (filteredPosts.isEmpty()) {
@@ -286,6 +296,18 @@ fun ForumPostsTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (selectedSubject != "الكل" || searchQuery.isNotBlank() || sortOrder != PostSortOrder.NEWEST) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            TextButton(
+                                onClick = {
+                                    selectedSubject = "الكل"
+                                    searchQuery = ""
+                                    sortOrder = PostSortOrder.NEWEST
+                                },
+                            ) {
+                                Text("مسح الفلاتر والبحث")
+                            }
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -304,6 +326,7 @@ fun ForumPostsTab(
                                 onOpen = { onSelectPost(post.id) },
                                 onToggleUpvote = { onToggleUpvote(post) },
                                 onTogglePin = { onTogglePin(post) },
+                                onAskAi = { onAskAiAboutPost(post) },
                                 onEdit = { editingPost = post },
                                 onShare = { sharePost(post) },
                                 onDelete = { pendingDeletePost = post },
@@ -389,6 +412,7 @@ fun ForumPostsTab(
                 onSelectPost(null)
                 onAskAiAboutPost(activePost)
             },
+            onRetryReplies = onRetryReplies,
             onNotify = onNotify,
             blobRepository = blobRepository,
             autoDownloadMedia = autoDownloadMedia,
@@ -481,6 +505,7 @@ private fun ForumPostCard(
     onOpen: () -> Unit,
     onToggleUpvote: () -> Unit,
     onTogglePin: () -> Unit,
+    onAskAi: () -> Unit = {},
     onEdit: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -599,6 +624,14 @@ private fun ForumPostCard(
                     )
                 }
 
+                IconButton(onClick = onAskAi) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = "اسأل المعلم الذكي",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
                 IconButton(onClick = onShare) {
                     Icon(
                         imageVector = Icons.Filled.Share,
@@ -805,6 +838,7 @@ private fun ForumPostDetailDialog(
     onReportPost: () -> Unit,
     onReportReply: (ForumReply) -> Unit,
     onAskAiAboutPost: () -> Unit,
+    onRetryReplies: () -> Unit = {},
     onNotify: (String) -> Unit,
     blobRepository: FileBlobRepository? = null,
     autoDownloadMedia: Boolean = true,
@@ -878,60 +912,75 @@ private fun ForumPostDetailDialog(
                                 )
                             }
 
-                            Row(
+                            LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                FilterChip(
-                                    selected = isUpvoted,
-                                    onClick = onToggleUpvote,
-                                    label = { Text("مفيد (${post.upvotedBy.size})") },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (isUpvoted) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    },
-                                )
-                                if (isMine || isAdmin) {
+                                item {
                                     FilterChip(
-                                        selected = post.solved,
-                                        onClick = onToggleSolved,
-                                        label = { Text(if (post.solved) "تم الحل" else "تحديد كمُجاب") },
+                                        selected = isUpvoted,
+                                        onClick = onToggleUpvote,
+                                        label = { Text("مفيد (${post.upvotedBy.size})") },
                                         leadingIcon = {
-                                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(
+                                                if (isUpvoted) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                            )
                                         },
                                     )
                                 }
-                                if (isAdmin) {
-                                    IconButton(onClick = onTogglePin) {
-                                        Icon(
-                                            Icons.Filled.PushPin,
-                                            contentDescription = "تثبيت",
-                                            tint = if (post.pinned) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                if (isMine || isAdmin) {
+                                    item {
+                                        FilterChip(
+                                            selected = post.solved,
+                                            onClick = onToggleSolved,
+                                            label = { Text(if (post.solved) "تم الحل" else "تحديد كمُجاب") },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            },
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.weight(1f))
+                                if (isAdmin) {
+                                    item {
+                                        IconButton(onClick = onTogglePin) {
+                                            Icon(
+                                                Icons.Filled.PushPin,
+                                                contentDescription = "تثبيت",
+                                                tint = if (post.pinned) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                                item {
                                     IconButton(onClick = onAskAiAboutPost) {
                                         Icon(Icons.Filled.AutoAwesome, contentDescription = "اسأل المعلم الذكي", tint = MaterialTheme.colorScheme.primary)
                                     }
+                                }
+                                item {
                                     IconButton(onClick = onSharePost) {
-                                    Icon(Icons.Filled.Share, contentDescription = "مشاركة السؤال", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(Icons.Filled.Share, contentDescription = "مشاركة السؤال", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                                 if (!isMine) {
-                                    IconButton(onClick = onReportPost) {
-                                        Icon(Icons.Filled.Flag, contentDescription = "إبلاغ عن المنشور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    item {
+                                        IconButton(onClick = onReportPost) {
+                                            Icon(Icons.Filled.Flag, contentDescription = "إبلاغ عن المنشور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
                                     }
                                 }
                                 if (isMine || isAdmin) {
-                                    IconButton(onClick = onEditPost) {
-                                        Icon(Icons.Filled.Edit, contentDescription = "تعديل المنشور", tint = MaterialTheme.colorScheme.primary)
+                                    item {
+                                        IconButton(onClick = onEditPost) {
+                                            Icon(Icons.Filled.Edit, contentDescription = "تعديل المنشور", tint = MaterialTheme.colorScheme.primary)
+                                        }
                                     }
-                                    IconButton(onClick = onDeletePost) {
-                                        Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف المنشور", tint = MaterialTheme.colorScheme.error)
+                                    item {
+                                        IconButton(onClick = onDeletePost) {
+                                            Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف المنشور", tint = MaterialTheme.colorScheme.error)
+                                        }
                                     }
                                 }
                             }
@@ -952,7 +1001,21 @@ private fun ForumPostDetailDialog(
                         }
 
                         is UiState.Error -> item {
-                            Text(repliesState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = repliesState.message,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = onRetryReplies) {
+                                    Text("إعادة")
+                                }
+                            }
                         }
 
                         is UiState.Success -> if (replies.isEmpty()) {

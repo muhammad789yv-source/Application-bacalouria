@@ -3,7 +3,6 @@ package com.example.ui.components
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -80,6 +79,7 @@ import com.example.utils.VoiceNotePlayer
 import com.example.utils.VoiceNoteRecorder
 import com.example.utils.buildLinkAttachment
 import com.example.utils.decodeBase64Bitmap
+import com.example.utils.decodeSafeBitmapFromFile
 import com.example.utils.encodeFileUriToAttachment
 import com.example.utils.encodeImageUriToAttachment
 import com.example.utils.formatDurationSeconds
@@ -455,7 +455,7 @@ private fun PendingAttachmentPreview(
             val file = blobRepository.downloadBlobToCache(context, attachment.blobId, attachment.name).getOrNull()
             if (file != null) {
                 thumb = withContext(Dispatchers.IO) {
-                    runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                    decodeSafeBitmapFromFile(file, maxDimension = 300)
                 }
             }
         }
@@ -607,10 +607,10 @@ fun ForumAttachmentViewer(
                 mutableStateOf(decodeBase64Bitmap(attachment.base64))
             }
             val needsBlobFetch = bitmap == null && !attachment.blobId.isNullOrBlank() && blobRepository != null
-            var manualLoadRequested by remember(attachment.blobId) { mutableStateOf(false) }
+            var retryNonce by remember(attachment.blobId) { mutableStateOf(0) }
 
-            LaunchedEffect(attachment.blobId, autoDownloadMedia, manualLoadRequested) {
-                if (!needsBlobFetch || (!autoDownloadMedia && !manualLoadRequested)) return@LaunchedEffect
+            LaunchedEffect(attachment.blobId, autoDownloadMedia, retryNonce) {
+                if (!needsBlobFetch || (!autoDownloadMedia && retryNonce == 0)) return@LaunchedEffect
                 isDownloading = true
                 downloadProgress = 0f
                 blobRepository.downloadBlobToCache(
@@ -621,8 +621,16 @@ fun ForumAttachmentViewer(
                         downloadProgress = if (total > 0) done.toFloat() / total.toFloat() else 1f
                     },
                 ).onSuccess { file ->
-                    bitmap = withContext(Dispatchers.IO) {
-                        runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                    val decoded = withContext(Dispatchers.IO) {
+                        decodeSafeBitmapFromFile(file, maxDimension = 1400)
+                    }
+                    if (decoded != null) {
+                        bitmap = decoded
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            blobRepository.invalidateCachedBlob(context, attachment.blobId)
+                        }
+                        onNotify("تعذر قراءة الصورة المرفقة — اضغط للمحاولة مرة أخرى.")
                     }
                 }.onFailure {
                     onNotify("تعذر تحميل الصورة المرفقة.")
@@ -684,7 +692,7 @@ fun ForumAttachmentViewer(
                     modifier = modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(enabled = !isDownloading) { manualLoadRequested = true },
+                        .clickable(enabled = !isDownloading) { retryNonce += 1 },
                 ) {
                     Row(
                         modifier = Modifier.padding(12.dp),

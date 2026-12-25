@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
@@ -28,6 +29,99 @@ object ForumMediaLimits {
     const val MAX_BASE64_CHARS = FileBlobLimits.MAX_INLINE_BASE64_CHARS
 }
 
+/**
+ * Decodes an image Uri safely across Android versions (supports HEIC/WebP/PNG/JPEG + EXIF orientation).
+ */
+fun decodeSafeBitmapFromUri(
+    context: Context,
+    uri: Uri,
+    maxDimension: Int = 1600,
+): Bitmap? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decoded = runCatching {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val w = info.size.width.coerceAtLeast(1)
+                val h = info.size.height.coerceAtLeast(1)
+                val longest = max(w, h)
+                if (longest > maxDimension) {
+                    val ratio = maxDimension.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (w * ratio).toInt().coerceAtLeast(1),
+                        (h * ratio).toInt().coerceAtLeast(1),
+                    )
+                }
+            }
+        }.getOrNull()
+        if (decoded != null) return decoded
+    }
+
+    return runCatching {
+        val resolver = context.contentResolver
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+        val maxRaw = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxRaw / sample > maxDimension * 2) sample *= 2
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val raw = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            ?: return@runCatching null
+        val scaled = scaleDownBitmap(raw, maxDimension)
+        if (scaled !== raw) raw.recycle()
+        scaled
+    }.getOrNull()
+}
+
+/**
+ * Decodes a local image file safely with ImageDecoder on API 28+ and downsampled BitmapFactory fallback.
+ */
+fun decodeSafeBitmapFromFile(
+    file: File,
+    maxDimension: Int = 1024,
+): Bitmap? {
+    if (!file.exists() || file.length() <= 0L) return null
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decoded = runCatching {
+            val source = ImageDecoder.createSource(file)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val w = info.size.width.coerceAtLeast(1)
+                val h = info.size.height.coerceAtLeast(1)
+                val longest = max(w, h)
+                if (longest > maxDimension) {
+                    val ratio = maxDimension.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (w * ratio).toInt().coerceAtLeast(1),
+                        (h * ratio).toInt().coerceAtLeast(1),
+                    )
+                }
+            }
+        }.getOrNull()
+        if (decoded != null) return decoded
+    }
+
+    return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            return@runCatching null
+        }
+        val maxRaw = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxRaw / sample > maxDimension * 2) sample *= 2
+        val raw = BitmapFactory.decodeFile(
+            file.absolutePath,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return@runCatching null
+        val scaled = scaleDownBitmap(raw, maxDimension)
+        if (scaled !== raw) raw.recycle()
+        scaled
+    }.getOrNull()
+}
+
 suspend fun encodeImageUriToAttachment(
     context: Context,
     uri: Uri,
@@ -36,25 +130,11 @@ suspend fun encodeImageUriToAttachment(
 ): Result<MediaAttachment> = withContext(Dispatchers.IO) {
     runCatching {
         val name = (queryDisplayName(context, uri) ?: "صورة_${System.currentTimeMillis()}.jpg").take(140)
-        val resolver = context.contentResolver
-
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
-            ?: error("تعذر قراءة الصورة المختارة.")
-
-        val maxRaw = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
-        var sample = 1
-        while (maxRaw / sample > 2400) sample *= 2
-
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-            ?: error("تعذر فتح الصورة المختارة.")
-
-        val scaled = scaleDownBitmap(decoded, maxDimension = 1600)
+        val scaled = decodeSafeBitmapFromUri(context, uri, maxDimension = 1600)
+            ?: error("تعذر قراءة الصورة المختارة. جرّب اختيار صورة أخرى بصيغة JPG أو PNG.")
         val out = ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
         val bytes = out.toByteArray()
-        if (scaled !== decoded) decoded.recycle()
         scaled.recycle()
 
         if (bytes.size <= ForumMediaLimits.INLINE_RAW_MAX_BYTES) {

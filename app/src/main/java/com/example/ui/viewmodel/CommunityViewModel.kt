@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -40,6 +41,9 @@ class CommunityViewModel(
     val selectedPostId: StateFlow<String?> = _selectedPostId.asStateFlow()
 
     private val _isAdminAccess = MutableStateFlow(false)
+    private val _chatRetryNonce = MutableStateFlow(0)
+    private val _postsRetryNonce = MutableStateFlow(0)
+    private val _repliesRetryNonce = MutableStateFlow(0)
 
     fun setAdminAccess(isAdmin: Boolean) {
         _isAdminAccess.value = isAdmin
@@ -53,6 +57,18 @@ class CommunityViewModel(
         _selectedPostId.value = postId
     }
 
+    fun retryChat() {
+        _chatRetryNonce.value += 1
+    }
+
+    fun retryPosts() {
+        _postsRetryNonce.value += 1
+    }
+
+    fun retryReplies() {
+        _repliesRetryNonce.value += 1
+    }
+
     private fun Throwable.unwrapFirestoreOrRethrow(): Throwable {
         val firestoreError = generateSequence(this) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -62,42 +78,45 @@ class CommunityViewModel(
     }
 
     val chatMessagesState: StateFlow<UiState<List<GroupChatMessage>>> =
-        _activeRoomId
+        combine(_activeRoomId, _chatRetryNonce) { roomId, _ -> roomId }
             .flatMapLatest { roomId ->
                 repository.observeChatMessages(currentUserId, roomId)
-            }
-            .map<List<GroupChatMessage>, UiState<List<GroupChatMessage>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing chat messages", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    .map<List<GroupChatMessage>, UiState<List<GroupChatMessage>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "Error observing chat messages", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val forumPostsState: StateFlow<UiState<List<ForumPost>>> =
-        repository.observeForumPosts(currentUserId)
-            .map<List<ForumPost>, UiState<List<ForumPost>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing forum posts", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
+        _postsRetryNonce
+            .flatMapLatest {
+                repository.observeForumPosts(currentUserId)
+                    .map<List<ForumPost>, UiState<List<ForumPost>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "Error observing forum posts", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val activeRepliesState: StateFlow<UiState<List<ForumReply>>> =
-        _selectedPostId
+        combine(_selectedPostId, _repliesRetryNonce) { postId, _ -> postId }
             .flatMapLatest { postId ->
                 if (postId.isNullOrBlank()) {
-                    flowOf(emptyList())
+                    flowOf(UiState.Success(emptyList()))
                 } else {
                     repository.observeForumReplies(currentUserId, postId)
+                        .map<List<ForumReply>, UiState<List<ForumReply>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val root = error.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "Error observing replies", root)
+                            emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                        }
                 }
-            }
-            .map<List<ForumReply>, UiState<List<ForumReply>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing replies", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
