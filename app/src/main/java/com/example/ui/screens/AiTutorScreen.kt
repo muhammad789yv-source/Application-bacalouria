@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -84,6 +87,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
@@ -411,7 +416,19 @@ private fun AiChatTab(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1024)
+            // 1568 نفس سقف صور المساعد الذكي، عشان نص السؤال في الكتب الممسوحة يفضل مقروء.
+            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1568)
+        }
+    }
+
+    // كاميرا: بيصوّر السؤال على طول من غير ما يخرج من التطبيق، ومحتاج FileProvider بس.
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { success ->
+        val uri = cameraUri
+        if (success && uri != null) {
+            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1568)
         }
     }
 
@@ -677,6 +694,22 @@ private fun AiChatTab(
                 Icon(
                     imageVector = Icons.Filled.AddPhotoAlternate,
                     contentDescription = "إرفاق صورة سؤال أو مسألة",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            IconButton(
+                onClick = {
+                    val uri = runCatching { createQuestionPhotoUri(context) }.getOrNull()
+                    if (uri != null) {
+                        cameraUri = uri
+                        cameraLauncher.launch(uri)
+                    }
+                },
+                modifier = Modifier.testTag("ai_camera_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PhotoCamera,
+                    contentDescription = "صوّر السؤال بالكاميرا",
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -1070,4 +1103,15 @@ private fun AiSummaryTab(
             else -> Unit
         }
     }
+}
+
+
+/**
+ * ملف مؤقت في الكاش للصورة اللي بتتصور بالكاميرا.
+ * الـ FileProvider في المانيفست بيغطي الكاش كله، فمش محتاجين صلاحية كاميرا ولا مسار زيادة.
+ */
+private fun createQuestionPhotoUri(context: Context): Uri {
+    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+    val file = File(dir, "question_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 }

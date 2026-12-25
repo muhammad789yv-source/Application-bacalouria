@@ -1,12 +1,18 @@
 package com.example.update
 
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
+import com.example.MainActivity
+import com.example.R
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -143,6 +149,63 @@ object AppUpdater {
             )
         } catch (_: Exception) {
             // Nothing else to do; the user can allow it from system settings.
+        }
+    }
+
+    private const val CHANNEL_ID = "app_updates"
+    private const val NOTIFICATION_ID = 4311
+    private const val PREFS_NAME = "app_updates_prefs"
+    private const val KEY_LAST_NOTIFIED = "last_notified_version"
+
+    /**
+     * تنبيه في شريط الإشعارات إن فيه نسخة أحدث متاحة، مرة واحدة لكل إصدار.
+     * مش بيعمل حاجة لو الإشعارات مقفولة، ولا لو نبهناه على نفس النسخة قبل كده.
+     */
+    fun notifyUpdateAvailable(context: Context, info: UpdateInfo) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getInt(KEY_LAST_NOTIFIED, 0) >= info.versionCode) return
+
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "تحديثات التطبيق",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply {
+                    description = "تنبيه لما ينزل إصدار جديد من التطبيق"
+                }
+                manager.createNotificationChannel(channel)
+            }
+
+            val openApp = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                context,
+                0,
+                openApp,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("تحديث جديد للتطبيق")
+                .setContentText("الإصدار #${info.versionCode} نزل. اضغط عشان تنزّله وتثبّته.")
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+
+            manager.notify(NOTIFICATION_ID, notification)
+            prefs.edit().putInt(KEY_LAST_NOTIFIED, info.versionCode).apply()
         }
     }
 

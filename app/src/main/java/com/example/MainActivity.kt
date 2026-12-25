@@ -168,7 +168,10 @@ private fun UpdateCheckHost(activity: Activity) {
     var waitingForPermission by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        available = AppUpdater.checkForUpdate()
+        val found = AppUpdater.checkForUpdate()
+        available = found
+        // تنبيه في شريط الإشعارات كمان، عشان يعرف إن فيه تحديث من غير ما يفتح التطبيق.
+        found?.let { AppUpdater.notifyUpdateAvailable(activity, it) }
     }
 
     fun downloadAndInstall(info: UpdateInfo) {
