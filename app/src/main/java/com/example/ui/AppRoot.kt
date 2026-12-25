@@ -1,9 +1,6 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -46,9 +43,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,7 +60,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -925,7 +921,7 @@ fun AppRoot(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val useRail = maxWidth >= 1300.dp
 
         if (useRail) {
             Scaffold(
@@ -942,39 +938,31 @@ fun AppRoot(
                         modifier = Modifier.fillMaxHeight(),
                         containerColor = MaterialTheme.colorScheme.surface,
                     ) {
-                        // القائمة الجانبية فيها 11 عنصر. لو اتسابت من غير تمرير بيتضغط ارتفاع كل عنصر،
-                        // فيطلع نص «مستخدم» فوق أيقونة «التحكم» اللي تحته. التمرير بيخلي كل عنصر بطوله الحقيقي.
-                        Column(
-                            modifier = Modifier
-                                .width(80.dp)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState()),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            allTabs.forEach { tab ->
-                                val selected = currentTab == tab
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { currentTab = tab },
-                                    colors = NavigationRailItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    ),
-                                    icon = {
-                                        NavTabIcon(
-                                            tab = tab,
-                                            selected = selected,
-                                            showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
-                                        )
-                                    },
-                                    label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    modifier = Modifier.testTag(tab.testTag),
-                                )
-                            }
+                        Spacer(modifier = Modifier.weight(1f))
+                        allTabs.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                icon = {
+                                    NavTabIcon(
+                                        tab = tab,
+                                        selected = selected,
+                                        showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                    )
+                                },
+                                label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.testTag(tab.testTag),
+                            )
                         }
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
                         screenContent()
@@ -1073,4 +1061,3 @@ private fun NavTabIcon(
         )
     }
 }
-
