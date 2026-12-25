@@ -111,6 +111,11 @@ jobs:
           ChallengeRepository.kt|app/src/main/java/com/example/data/ChallengeRepository.kt
           ChallengeViewModel.kt|app/src/main/java/com/example/ui/viewmodel/ChallengeViewModel.kt
           ChallengesScreen.kt|app/src/main/java/com/example/ui/screens/ChallengesScreen.kt
+          UserProfileScreen.kt|app/src/main/java/com/example/ui/screens/UserProfileScreen.kt
+          OwnerCompetitionsTab.kt|app/src/main/java/com/example/ui/screens/OwnerCompetitionsTab.kt
+          SettingsScreen.kt|app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+          AppRepository.kt|app/src/main/java/com/example/data/AppRepository.kt
+          MainViewModel.kt|app/src/main/java/com/example/ui/viewmodel/MainViewModel.kt
           "
 
           while IFS='|' read -r source destination; do
