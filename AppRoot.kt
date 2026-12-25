@@ -906,6 +906,16 @@ fun AppRoot(
                 onSyncDarkModeToProfile = { dark ->
                     mainViewModel.toggleDarkMode(dark)
                 },
+                onSaveGrade = { grade ->
+                    mainViewModel.updateProfile(
+                        displayName = profile?.displayName ?: defaultDisplayName,
+                        studentTrack = grade,
+                        dailyGoalMinutes = profile?.dailyGoalMinutes ?: 180L,
+                        examDateEpochDays = profile?.examDateEpochDays ?: 0L,
+                        schoolName = profile?.schoolName,
+                        preferredDarkMode = profile?.preferredDarkMode ?: false,
+                    )
+                },
             )
         }
     }
