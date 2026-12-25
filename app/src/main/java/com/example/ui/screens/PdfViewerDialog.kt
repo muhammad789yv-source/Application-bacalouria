@@ -1672,7 +1672,6 @@ fun PdfViewerDialog(
     }
 }
 
-@Composable
 private fun isShapeTool(tool: PdfTool): Boolean =
     tool == PdfTool.RECT || tool == PdfTool.CIRCLE || tool == PdfTool.ARROW || tool == PdfTool.LINE
 
@@ -1711,6 +1710,7 @@ private fun strokeHitTest(stroke: PdfStroke, nx: Float, ny: Float): Boolean {
     }
 }
 
+@Composable
 private fun ToolChip(
     selected: Boolean,
     label: String,

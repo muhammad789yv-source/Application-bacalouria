@@ -168,6 +168,8 @@ private fun UpdateCheckHost(activity: Activity) {
     var waitingForPermission by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        // الفحص الدوري بيتظبط مرة واحدة من هنا، وبيفضل شغال بعد كده لوحده.
+        AppUpdater.schedulePeriodicCheck(activity)
         val found = AppUpdater.checkForUpdate()
         available = found
         // تنبيه في شريط الإشعارات كمان، عشان يعرف إن فيه تحديث من غير ما يفتح التطبيق.

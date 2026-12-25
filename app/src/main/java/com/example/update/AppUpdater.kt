@@ -4,18 +4,25 @@ import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import com.example.MainActivity
 import com.example.R
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -163,6 +170,8 @@ object AppUpdater {
      */
     fun notifyUpdateAvailable(context: Context, info: UpdateInfo) {
         runCatching {
+            // لو الإشعارات مقفولة من إعدادات النظام، مفيش حاجة نعملها وخلاص.
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
                 android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -207,6 +216,47 @@ object AppUpdater {
             manager.notify(NOTIFICATION_ID, notification)
             prefs.edit().putInt(KEY_LAST_NOTIFIED, info.versionCode).apply()
         }
+    }
+
+    private const val JOB_ID = 4312
+    private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+
+    /**
+     * فحص دوري كل 6 ساعات، بيفضل شغال بعد إعادة تشغيل الموبايل من غير أي كود زيادة.
+     * النظام هو اللي بيحدد الميعاد بالظبط، فممكن يتأخر ساعات لو الموبايل في وضع التوفير.
+     */
+    fun schedulePeriodicCheck(context: Context) {
+        runCatching {
+            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+                ?: return
+            val component = ComponentName(context, UpdateCheckJobService::class.java)
+            if (scheduler.getPendingJob(JOB_ID) != null) return
+            val job = JobInfo.Builder(JOB_ID, component)
+                .setPeriodic(CHECK_INTERVAL_MS)
+                .setPersisted(true)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build()
+            scheduler.schedule(job)
+        }
+    }
+
+    /** الخدمة اللي النظام بينادي عليها في الفحص الدوري. */
+    class UpdateCheckJobService : JobService() {
+        override fun onStartJob(params: JobParameters?): Boolean {
+            val appContext = applicationContext
+            Thread {
+                runCatching {
+                    // نفس مسار الفحص بتاع فتح التطبيق، وبيشاركه نفس "آخر إصدار اتقال عليه"،
+                    // فمستحيل الاتنين ينبهوا على نفس النسخة مرتين.
+                    val found = runBlocking { checkForUpdate() }
+                    if (found != null) notifyUpdateAvailable(appContext, found)
+                }
+                jobFinished(params, false)
+            }.start()
+            return true
+        }
+
+        override fun onStopJob(params: JobParameters?): Boolean = true
     }
 
     /** Hands the downloaded APK to the system installer. */
