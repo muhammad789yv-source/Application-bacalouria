@@ -61,6 +61,18 @@ jobs:
           set -uo pipefail
           changed=0
 
+          # Sometimes the phone browser saves a second upload as "Name (1).kt".
+          # Put the real name back so the table below can find the file.
+          shopt -s nullglob
+          for dup in *" ("*")".kt *" ("*")".xml; do
+            [ -f "$dup" ] || continue
+            fixed="$(printf '%s' "$dup" | sed -E 's/ \([0-9]+\)//')"
+            [ "$dup" = "$fixed" ] && continue
+            mv -f "$dup" "$fixed"
+            echo "Renamed $dup to $fixed"
+          done
+          shopt -u nullglob
+
           # Root file name at the repo root | where it really lives in the project.
           # Add one line per new file; missing or identical root copies are skipped.
           FILES="
@@ -89,10 +101,16 @@ jobs:
           AiTutorScreen.kt|app/src/main/java/com/example/ui/screens/AiTutorScreen.kt
           ChatHistoryRepository.kt|app/src/main/java/com/example/data/ChatHistoryRepository.kt
           AppRoot.kt|app/src/main/java/com/example/ui/AppRoot.kt
+          ControlPanelScreen.kt|app/src/main/java/com/example/ui/screens/ControlPanelScreen.kt
+          CompetitionsScreen.kt|app/src/main/java/com/example/ui/screens/CompetitionsScreen.kt
           MainActivity.kt|app/src/main/java/com/example/MainActivity.kt
           AndroidManifest.xml|app/src/main/AndroidManifest.xml
           file_paths.xml|app/src/main/res/xml/file_paths.xml
           strings.xml|app/src/main/res/values/strings.xml
+          Models.kt|app/src/main/java/com/example/data/Models.kt
+          ChallengeRepository.kt|app/src/main/java/com/example/data/ChallengeRepository.kt
+          ChallengeViewModel.kt|app/src/main/java/com/example/ui/viewmodel/ChallengeViewModel.kt
+          ChallengesScreen.kt|app/src/main/java/com/example/ui/screens/ChallengesScreen.kt
           "
 
           while IFS='|' read -r source destination; do
