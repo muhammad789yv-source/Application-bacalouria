@@ -715,9 +715,13 @@ service cloud.firestore {
     // --- Student Challenges: a student writes a quiz with the AI, plays it, and another student accepts it ---
     match /challenges/{challengeId} {
       allow get: if isSignedIn() && isValidId(challengeId);
-      // التحدي «لصاحبي بس» مبيظهرش في قايمة حد، وبيتفتح بكود الدعوة (get) بس.
+
+      // القايمة بتتقري بثلاث استعلامات مقيّدة (عام / تحدياتي / اللي انضميت ليه)،
+      // عشان القواعد تقدر تحدد كل مستند لوحده.
       allow list: if isSignedIn() && (
-        resource.data.get('visibility', 'PUBLIC') == 'PUBLIC' ||
+        // تحديات قديمة من غير حقل الظهور = عامة (بنتحقق الأول عشان مفيش قراءة لحقل ناقص)
+        !resource.data.keys().hasAny(['visibility']) ||
+        resource.data.visibility == 'PUBLIC' ||
         resource.data.createdBy == request.auth.uid ||
         resource.data.opponentId == request.auth.uid
       );
@@ -726,7 +730,7 @@ service cloud.firestore {
         isUserActiveForCommunity() &&
         isValidId(challengeId) &&
         incoming().createdBy == request.auth.uid &&
-        incoming().status == 'OPEN' &&
+        (incoming().status == 'DRAFT' || incoming().status == 'OPEN') &&
         incoming().visibility in ['PUBLIC', 'FRIEND'] &&
         incoming().opponentId == '' &&
         incoming().winnerId == '' &&
@@ -746,19 +750,39 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
         isUserActiveForCommunity() &&
         isValidId(challengeId) &&
-        existing().status == 'OPEN' &&
-        existing().opponentId == '' &&
-        request.auth.uid != existing().createdBy &&
         incoming().createdBy == existing().createdBy &&
         incoming().questions == existing().questions &&
-        incoming().opponentId == request.auth.uid &&
-        incoming().status == 'FINISHED' &&
-        incoming().opponentScore >= 0 &&
-        incoming().opponentPoints >= 0 &&
-        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'status', 'winnerId', 'updatedAt']);
+        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) && (
+          // صاحب التحدي بيكمّل نتيجته: من مسودة لمفتوح
+          (request.auth.uid == existing().createdBy &&
+            existing().status == 'DRAFT' &&
+            incoming().status == 'OPEN' &&
+            incoming().visibility == existing().visibility &&
+            incoming().opponentId == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['challengerScore', 'challengerPoints', 'challengerSeconds', 'status', 'updatedAt'])) ||
+          // الخصم بيقبل التحدي ويسجل نتيجته
+          (request.auth.uid != existing().createdBy &&
+            existing().status == 'OPEN' &&
+            existing().opponentId == '' &&
+            incoming().status == 'FINISHED' &&
+            incoming().opponentId == request.auth.uid &&
+            incoming().opponentScore >= 0 &&
+            incoming().opponentPoints >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'status', 'winnerId', 'updatedAt'])) ||
+          // ترحيل التحديات القديمة: صاحبها بيحدد نوع الظهور قبل ما حد يقبلها
+          (request.auth.uid == existing().createdBy &&
+            existing().status == 'OPEN' &&
+            existing().opponentId == '' &&
+            incoming().status == existing().status &&
+            incoming().visibility in ['PUBLIC', 'FRIEND'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['visibility', 'updatedAt']))
+        );
 
-      allow delete: if isAdmin() && isValidId(challengeId);
+      allow delete: if isSignedIn() && isValidId(challengeId) && (
+        isAdmin() ||
+        request.auth.uid == existing().createdBy ||
+        request.auth.uid == existing().opponentId
+      );
     }
 
     // --- Digital PDF Library (Owner/Admin uploads links & covers, Students browse & download) ---
