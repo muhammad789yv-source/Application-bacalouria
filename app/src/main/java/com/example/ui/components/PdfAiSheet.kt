@@ -196,7 +196,8 @@ fun PdfAiSheet(
                     userMessage = fullPrompt,
                     studyMode = AiStudyMode.EXPLAIN,
                     imageBitmap = safeBitmapCopy,
-                    fastMode = true,
+                    // الصورة بتروح للموديل القوي؛ السرعة هنا بتاكل دقة قراءة النص الممسوح.
+                    fastMode = safeBitmapCopy == null,
                 ).catch { err ->
                     throw err
                 }.collect { accumulated ->

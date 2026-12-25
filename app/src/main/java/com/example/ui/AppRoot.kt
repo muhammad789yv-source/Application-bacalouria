@@ -76,6 +76,7 @@ import com.example.R
 import com.example.data.AiHistoryRepository
 import com.example.data.AiRepository
 import com.example.data.AppRepository
+import com.example.data.BookSource
 import com.example.data.CommunityRepository
 import com.example.data.ChallengeRepository
 import com.example.data.CompetitionRepository
@@ -259,6 +260,10 @@ fun AppRoot(
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
     val isPrimaryOwner by mainViewModel.isPrimaryOwner.collectAsStateWithLifecycle()
     val snackbarMessage by mainViewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val dailyPlan by mainViewModel.dailyPlan.collectAsStateWithLifecycle()
+    val planLoading by mainViewModel.planLoading.collectAsStateWithLifecycle()
+    val planGenerating by mainViewModel.planGenerating.collectAsStateWithLifecycle()
+    val planError by mainViewModel.planError.collectAsStateWithLifecycle()
 
     LaunchedEffect(isAdmin) {
         communityViewModel.setAdminAccess(isAdmin)
@@ -282,9 +287,7 @@ fun AppRoot(
     val isGeneratingChallenge by challengeViewModel.isGenerating.collectAsStateWithLifecycle()
     val isSubmittingChallenge by challengeViewModel.isSubmitting.collectAsStateWithLifecycle()
     val challengeLastError by challengeViewModel.lastError.collectAsStateWithLifecycle()
-    val challengeStage by challengeViewModel.stage.collectAsStateWithLifecycle()
-    val challengeQuiz by challengeViewModel.quiz.collectAsStateWithLifecycle()
-    val challengeOutcome by challengeViewModel.outcome.collectAsStateWithLifecycle()
+    val challengeGenerationProgress by challengeViewModel.generationProgress.collectAsStateWithLifecycle()
 
     val libraryBooksState by libraryViewModel.booksState.collectAsStateWithLifecycle()
     val savedBooksState by libraryViewModel.savedBooksState.collectAsStateWithLifecycle()
@@ -346,6 +349,13 @@ fun AppRoot(
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
+    // كتاب بوتي اللي الطالب عايز يمتحن فيه: بنفتح شاشة التحديات وهي بتسأله ٢٠ ولا ٤٠ سؤال.
+    var pendingBookQuiz by remember { mutableStateOf<BookSource?>(null) }
+    // لو التطبيق فتح قبل نص الليل وفضل مفتوح بعده، الخطة تتبع اليوم الجديد.
+    LaunchedEffect(currentTab) {
+        if (currentTab == AppTab.SCHEDULE) mainViewModel.refreshPlanDay()
+    }
+
 
     // تحديات الطلبة شاشة كاملة فوق التطبيق.
     if (showChallenges) {
@@ -357,15 +367,38 @@ fun AppRoot(
             isGenerating = isGeneratingChallenge,
             isSubmitting = isSubmittingChallenge,
             lastError = challengeLastError,
-            stage = challengeStage,
-            quiz = challengeQuiz,
-            outcome = challengeOutcome,
             onClearError = { challengeViewModel.clearError() },
             onGenerateQuestions = { subject, topic, count, difficulty, onReady ->
                 challengeViewModel.generateQuestions(subject, topic, count, difficulty, onReady)
             },
-            onBeginCreatorQuiz = { subject, topic, challengerName, opponentName, visibility, timeLimit, pointsPerQuestion, questions ->
-                challengeViewModel.beginCreatorQuiz(
+            onPublishChallenge = { subject, topic, challengerName, opponentName, visibility, timeLimit, questions, score, points, seconds, onPublished ->
+                challengeViewModel.publishChallenge(
+                    subject = subject,
+                    topic = topic,
+                    challengerName = challengerName,
+                    opponentName = opponentName,
+                    visibility = visibility,
+                    timeLimitMinutes = timeLimit,
+                    pointsPerQuestion = 10L,
+                    questions = questions,
+                    score = score,
+                    points = points,
+                    elapsedSeconds = seconds,
+                    onPublished = onPublished,
+                )
+            },
+            onAcceptChallenge = { challenge, score, points, seconds, onFinished ->
+                challengeViewModel.acceptChallenge(
+                    challenge = challenge,
+                    displayName = profile?.displayName ?: defaultDisplayName,
+                    score = score,
+                    points = points,
+                    elapsedSeconds = seconds,
+                    onFinished = onFinished,
+                )
+            },
+            onSaveDraft = { subject, topic, challengerName, opponentName, visibility, timeLimit, pointsPerQuestion, questions, onSaved ->
+                challengeViewModel.saveDraft(
                     subject = subject,
                     topic = topic,
                     challengerName = challengerName,
@@ -374,22 +407,33 @@ fun AppRoot(
                     timeLimitMinutes = timeLimit,
                     pointsPerQuestion = pointsPerQuestion,
                     questions = questions,
+                    onSaved = onSaved,
                 )
             },
-            onResumeQuiz = { challenge -> challengeViewModel.resumeCreatorQuiz(challenge) },
-            onBeginOpponentQuiz = { challenge ->
-                challengeViewModel.beginOpponentQuiz(
-                    challenge = challenge,
-                    displayName = profile?.displayName ?: defaultDisplayName,
+            onFinishDraft = { challengeId, score, points, seconds, visibility, onFinished ->
+                challengeViewModel.finishDraft(
+                    challengeId = challengeId,
+                    score = score,
+                    points = points,
+                    elapsedSeconds = seconds,
+                    visibility = visibility,
+                    onFinished = onFinished,
                 )
             },
-            onSelectAnswer = { optionIndex -> challengeViewModel.selectAnswer(optionIndex) },
-            onConfirmAnswer = { challengeViewModel.confirmAnswer() },
-            onCancelQuiz = { challengeViewModel.cancelQuiz() },
-            onRetrySave = { challengeViewModel.retrySave() },
             onJoinByCode = { code, onFound -> challengeViewModel.joinByCode(code, onFound) },
             onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
-            onStageChange = { stage -> challengeViewModel.setStage(stage) },
+            onGenerateBookQuestions = { book, count, difficulty, onReady ->
+                challengeViewModel.generateBookQuestions(context, book, count, difficulty, onReady)
+            },
+            onGenerateBookQuestionsFromDescription = { book, count, difficulty, onReady ->
+                challengeViewModel.generateBookQuestionsFromDescription(book, count, difficulty, onReady)
+            },
+            onGradeEssay = { question, answer, onGraded ->
+                challengeViewModel.gradeEssay(question, answer, onGraded)
+            },
+            pendingBookQuiz = pendingBookQuiz,
+            onConsumePendingBookQuiz = { pendingBookQuiz = null },
+            generationProgress = challengeGenerationProgress,
             onNotify = { mainViewModel.showMessage(it) },
             onClose = { showChallenges = false },
         )
@@ -422,6 +466,7 @@ fun AppRoot(
                 profileState = profileState,
                 lessonsState = lessonsState,
                 schedulesState = schedulesState,
+                sessionsState = sessionsState,
                 liveConfigState = liveConfigState,
                 hasUsedAi = hasUsedAi,
                 dailyAdviceState = dailyAdviceState,
@@ -467,6 +512,16 @@ fun AppRoot(
                     prefilledTopic = book.title
                     prefilledChatPrompt = "اشرح لي أهم موضوعات وقوانين «${book.title}» (${book.subject} - ${book.grade} - ${book.term}) وأهم نقاط الامتحان فيه."
                     currentTab = AppTab.AI
+                },
+                onQuizBotBook = { title, description, category, section, uriString ->
+                    pendingBookQuiz = BookSource(
+                        title = title,
+                        description = description,
+                        category = category,
+                        section = section,
+                        localUri = uriString,
+                    )
+                    showChallenges = true
                 },
                 onAddBookToBacklog = { book ->
                     mainViewModel.addLesson(
@@ -526,6 +581,14 @@ fun AppRoot(
                 onGenerateAiPlan = { pending, goal -> aiViewModel.generateRecoverySchedule(pending, goal) },
                 onImportAiPlan = { suggestions -> mainViewModel.importAiSchedule(suggestions) },
                 onClearAiPlan = { aiViewModel.clearSchedulePlan() },
+                dailyPlan = dailyPlan,
+                planLoading = planLoading,
+                planGenerating = planGenerating,
+                planError = planError,
+                examDateEpochDays = profile?.examDateEpochDays ?: 0L,
+                onGenerateDailyPlan = { mainViewModel.generateTodayPlan() },
+                onTogglePlanTask = { index -> mainViewModel.togglePlanTask(index) },
+                onSetExamDate = { epochDays -> mainViewModel.setExamDate(epochDays) },
             )
 
             AppTab.FORUM -> ForumScreen(
@@ -829,6 +892,7 @@ fun AppRoot(
                 profileState = profileState,
                 lessonsState = lessonsState,
                 schedulesState = schedulesState,
+                sessionsState = sessionsState,
                 liveConfig = liveConfig,
                 userEmail = Firebase.auth.currentUser?.email,
                 isAdmin = isAdmin,
@@ -887,12 +951,22 @@ fun AppRoot(
                 onSyncDarkModeToProfile = { dark ->
                     mainViewModel.toggleDarkMode(dark)
                 },
+                onSaveGrade = { grade ->
+                    mainViewModel.updateProfile(
+                        displayName = profile?.displayName ?: defaultDisplayName,
+                        studentTrack = grade,
+                        dailyGoalMinutes = profile?.dailyGoalMinutes ?: 180L,
+                        examDateEpochDays = profile?.examDateEpochDays ?: 0L,
+                        schoolName = profile?.schoolName,
+                        preferredDarkMode = profile?.preferredDarkMode ?: false,
+                    )
+                },
             )
         }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val useRail = maxWidth >= 1300.dp
 
         if (useRail) {
             Scaffold(

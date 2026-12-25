@@ -186,26 +186,23 @@ suspend fun encodeFileUriToAttachment(
         val name = (queryDisplayName(context, uri) ?: "ملف_مرفق.pdf").take(140)
         val mime = (resolver.getType(uri) ?: guessMimeFromName(name)).take(100)
 
-        val bytes = resolver.openInputStream(uri)?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buf = ByteArray(16_384)
-            var total = 0
-            while (true) {
-                val read = input.read(buf)
+        // Read a small head first. If the whole file fits, it can be inlined as base64;
+        // otherwise it is streamed to disk and uploaded chunk by chunk without filling RAM.
+        val head = resolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(ForumMediaLimits.INLINE_RAW_MAX_BYTES + 1)
+            var off = 0
+            while (off < buf.size) {
+                val read = input.read(buf, off, buf.size - off)
                 if (read <= 0) break
-                total += read
-                if (total > ForumMediaLimits.MAX_TOTAL_BYTES) {
-                    error("حجم الملف أكبر من 50 ميجابايت. للملفات الأكبر يمكنك إرفاق رابط Google Drive مباشر.")
-                }
-                out.write(buf, 0, read)
+                off += read
             }
-            out.toByteArray()
+            buf.copyOf(off)
         } ?: error("تعذر قراءة الملف المختار.")
 
-        require(bytes.isNotEmpty()) { "الملف المختار فارغ." }
+        require(head.isNotEmpty()) { "الملف المختار فارغ." }
 
-        if (bytes.size <= ForumMediaLimits.INLINE_RAW_MAX_BYTES) {
-            val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        if (head.size <= ForumMediaLimits.INLINE_RAW_MAX_BYTES) {
+            val base64 = Base64.encodeToString(head, Base64.NO_WRAP)
             if (base64.length <= ForumMediaLimits.MAX_BASE64_CHARS) {
                 onProgress(1f)
                 return@runCatching MediaAttachment(
@@ -213,17 +210,18 @@ suspend fun encodeFileUriToAttachment(
                     name = name,
                     mime = mime,
                     base64 = base64,
-                    sizeBytes = bytes.size.toLong(),
+                    sizeBytes = head.size.toLong(),
                 )
             }
         }
 
         val repo = blobRepository ?: error("تعذر رفع الملف الكبير حالياً. يمكنك وضع رابط Google Drive.")
-        val uploaded = repo.uploadBytes(
+        val uploaded = repo.uploadUri(
+            context = context,
+            uri = uri,
             kind = "FILE",
-            name = name,
+            displayName = name,
             mime = mime,
-            bytes = bytes,
             onProgress = { done, total ->
                 onProgress(if (total > 0) done.toFloat() / total.toFloat() else 1f)
             },

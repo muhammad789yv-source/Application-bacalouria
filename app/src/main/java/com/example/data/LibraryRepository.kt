@@ -2,6 +2,8 @@ package com.example.data
 
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -15,32 +17,65 @@ class LibraryRepository(private val db: FirebaseFirestore) {
     private fun savedBooksCollection(userId: String) =
         db.collection("users").document(userId).collection("saved_books")
 
+    private fun Throwable.isPermissionDenied(): Boolean =
+        generateSequence(this) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .any { it.code == FirebaseFirestoreException.Code.PERMISSION_DENIED }
+
+    /**
+     * قايمة الكتب.
+     *
+     * الطالب بيقرأ الكتب المنشورة بس. لو القواعد المستضافة على السيرفر لسه قديمة
+     * ورفضت الاستعلام المقيّد، بنقرأ المجموعة بطريقة القواعد القديمة ونفلتر
+     * «منشور» هنا. الفلترة دي بتشتغل على أي مسار، فالكتب غير المنشورة عمرها
+     * ما توصل للشاشة، ولو القواعد الجديدة اتسطبت الاستعلام الأول بينجح
+     * والخطة البديلة مبتشتغلش أصلاً.
+     */
     fun observeBooks(includeUnpublished: Boolean): Flow<List<LibraryBook>> = callbackFlow {
-        val query: Query = if (includeUnpublished) {
+        var registration: ListenerRegistration? = null
+        var usedFallback = false
+
+        fun attach(query: Query) {
+            registration?.remove()
+            registration = query.addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    if (!usedFallback && error?.isPermissionDenied() == true) {
+                        usedFallback = true
+                        attach(booksCollection)
+                        return@addSnapshotListener
+                    }
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents
+                    ?.mapNotNull { doc -> doc.toObject(LibraryBook::class.java) }
+                    .orEmpty()
+                    .filter { includeUnpublished || it.published }
+                    .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                trySend(list)
+            }
+        }
+
+        val firstQuery: Query = if (includeUnpublished) {
             booksCollection.orderBy("createdAt", Query.Direction.DESCENDING)
         } else {
             booksCollection.whereEqualTo("published", true)
         }
+        attach(firstQuery)
 
-        val registration = query.addSnapshotListener { snapshot, error ->
-            if (error != null) {
-                close(error)
-                return@addSnapshotListener
-            }
-            val list = snapshot?.documents
-                ?.mapNotNull { doc -> doc.toObject(LibraryBook::class.java) }
-                .orEmpty()
-                .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
-            trySend(list)
-        }
-
-        awaitClose { registration.remove() }
+        awaitClose { registration?.remove() }
     }
 
     fun observeSavedBooks(userId: String): Flow<List<SavedBook>> = callbackFlow {
         val registration = savedBooksCollection(userId)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
+                    // المحفوظات اختيارية: لو القواعد رفضتها، الشاشة تفضل شغالة بقايمة فاضية
+                    // بدل ما الطالب يشوف رسالة صلاحيات.
+                    if (error?.isPermissionDenied() == true) {
+                        trySend(emptyList())
+                        return@addSnapshotListener
+                    }
                     close(error)
                     return@addSnapshotListener
                 }

@@ -18,6 +18,10 @@ enum class PdfTool(val labelAr: String) {
     PEN("قلم"),
     HIGHLIGHTER("تلوين"),
     ERASER("ممحاة"),
+    RECT("مستطيل"),
+    CIRCLE("دايرة"),
+    ARROW("سهم"),
+    LINE("خط"),
 }
 
 /**

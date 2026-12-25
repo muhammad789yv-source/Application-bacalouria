@@ -40,9 +40,13 @@ private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val FAST_FIRST_TIMEOUT_MS = 16_000L
 private const val FAST_JSON_TIMEOUT_MS = 20_000L
 private const val ADVICE_TIMEOUT_MS = 14_000L
+// قراءة صور الصفحات أبطأ من النص، فبناخد وقت أطول قبل ما نعتبرها فشلت.
+private const val PAGES_TIMEOUT_MS = 75_000L
 
 private const val MAX_HISTORY_TURNS = 12
-private const val MAX_IMAGE_DIMENSION = 1024
+// 1568 هي أكبر دقة بيستخدمها جوجل في تحليل الصور؛ أقل من كده النص الصغير في
+// الكتب الممسوحة بيضيع. 1024 كانت بتخلي صفحة A4 توصل بعرض 724 بكسل بس.
+private const val MAX_IMAGE_DIMENSION = 1568
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -110,6 +114,43 @@ fun normalizeChatHistory(raw: List<Content>, maxTurns: Int = MAX_HISTORY_TURNS):
 }
 
 /**
+ * وصف تشخيصي قصير: نوع الخطأ ورسالته وسلسلة أسبابه.
+ * الـ SDK بيرجّع أحياناً رسالة عامة زي «Something unexpected happened»،
+ * والوصف ده بيمسك السبب الحقيقي من نوع الاستثناء.
+ */
+fun aiDiagnostic(error: Throwable): String {
+    val parts = ArrayList<String>()
+    var current: Throwable? = error
+    var depth = 0
+    while (current != null && depth < 4) {
+        val rawName = current.javaClass.simpleName.ifBlank {
+            current.javaClass.name.substringAfterLast('.')
+        }
+        val msg = current.message?.trim().orEmpty().take(120)
+        parts += if (msg.isBlank()) rawName else "$rawName: $msg"
+        val next = current.cause
+        current = if (next === current) null else next
+        depth += 1
+    }
+    // بعض أخطاء الـ SDK بتخبي كود الحالة في خاصية جوه الاستثناء.
+    val extras = ArrayList<String>()
+    var probe: Throwable? = error
+    var guard = 0
+    while (probe != null && guard < 3) {
+        for (name in listOf("getCode", "getStatusCode", "getHttpStatus")) {
+            runCatching {
+                val value = probe.javaClass.getMethod(name).invoke(probe)
+                if (value != null) extras += "$name=$value"
+            }
+        }
+        probe = probe.cause
+        guard += 1
+    }
+    val suffix = if (extras.isEmpty()) "" else " [${extras.joinToString(",")}]"
+    return (parts.joinToString(" ← ") + suffix).take(280)
+}
+
+/**
  * Translates Firebase AI / network exceptions into clear, honest Arabic diagnostics.
  */
 fun friendlyAiError(error: Throwable): String {
@@ -137,9 +178,16 @@ fun friendlyAiError(error: Throwable): String {
         "503" in lower || "overloaded" in lower || "high demand" in lower || "unavailable" in lower ->
             "خادم الذكاء الاصطناعي مزدحم حالياً. حاول مرة أخرى خلال ثوانٍ."
         else -> {
-            val detail = message.take(90).takeIf { it.isNotBlank() }
-            if (detail != null) "تعذر تشغيل المساعد الذكي: $detail"
-            else "تعذر الاتصال بالمساعد الذكي. يرجى المحاولة مرة أخرى."
+            val generic = message.isBlank() ||
+                lower.contains("something unexpected") ||
+                lower.contains("unknown error") ||
+                lower.contains("internal")
+            val kind = error.javaClass.simpleName
+            if (generic) {
+                "تعذر تشغيل المساعد الذكي ($kind). التفاصيل: ${aiDiagnostic(error)}"
+            } else {
+                "تعذر تشغيل المساعد الذكي: ${message.take(90)} ($kind)"
+            }
         }
     }
 }
@@ -252,6 +300,111 @@ class AiRepository {
     private val primaryFlashcardModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, flashcardsSchema) }
     private val fastFlashcardModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, flashcardsSchema) }
 
+    // ===== أسئلة من كتب بوتي (اختيار من متعدد + مقالي) =====
+
+    private val bookQuizSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "questions" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "type" to Schema.string(description = "mcq for a multiple-choice question, essay for an open written question"),
+                            "question" to Schema.string(description = "Arabic question text"),
+                            "options" to Schema.array(
+                                items = Schema.string(),
+                                description = "Exactly 4 short Arabic options for mcq; leave empty for essay",
+                            ),
+                            "correctIndex" to Schema.integer(description = "Zero-based correct option index for mcq, 0 for essay"),
+                            "explanation" to Schema.string(description = "Short Arabic explanation for mcq"),
+                            "keyPoints" to Schema.array(
+                                items = Schema.string(),
+                                description = "Arabic key points a full essay answer must mention",
+                            ),
+                            "modelAnswer" to Schema.string(description = "Short Arabic model answer for essay"),
+                        ),
+                    ),
+                    description = "Mixed Baccalaureate questions from one book",
+                ),
+            ),
+        )
+    }
+
+    private val essayGradeSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "score" to Schema.integer(description = "Score from 0 to 10"),
+                "verdict" to Schema.string(description = "One short Arabic sentence judging the answer"),
+                "missing" to Schema.array(
+                    items = Schema.string(),
+                    description = "Arabic key points the student answer missed",
+                ),
+                "modelAnswer" to Schema.string(description = "Short Arabic model answer"),
+            ),
+        )
+    }
+
+    private val fastBookQuizModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, bookQuizSchema) }
+    private val primaryBookQuizModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, bookQuizSchema) }
+    private val essayGradeModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, essayGradeSchema) }
+
+    // ===== خطة مذاكرة اليوم =====
+
+    private val dailyPlanSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "headline" to Schema.string(description = "Short Arabic headline for today's plan, one line"),
+                "tip" to Schema.string(description = "One short practical Arabic study tip for today"),
+                "tasks" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "subject" to Schema.string(description = "Arabic subject name, must be one of the subjects given"),
+                            "topic" to Schema.string(description = "Specific Arabic topic or lesson title to study"),
+                            "minutes" to Schema.integer(description = "Minutes for this task, between 20 and 90"),
+                            "reason" to Schema.string(description = "Short Arabic reason why this task today"),
+                        ),
+                    ),
+                    description = "Six to eight tasks that add up to roughly the daily goal",
+                ),
+            ),
+        )
+    }
+
+    private val dailyPlanModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, dailyPlanSchema) }
+    private val dailyPlanFastModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, dailyPlanSchema) }
+
+    // ===== أسئلة من صور صفحات الكتاب =====
+
+    private val bookPagesQuizSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "questions" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "type" to Schema.string(description = "mcq for a multiple-choice question, essay for an open written question"),
+                            "question" to Schema.string(description = "Arabic question text taken from the attached pages"),
+                            "page" to Schema.integer(description = "1-based page number the question came from"),
+                            "options" to Schema.array(
+                                items = Schema.string(),
+                                description = "Exactly 4 short Arabic options for mcq; leave empty for essay",
+                            ),
+                            "correctIndex" to Schema.integer(description = "Zero-based correct option index for mcq, 0 for essay"),
+                            "explanation" to Schema.string(description = "Short Arabic explanation for mcq"),
+                            "keyPoints" to Schema.array(
+                                items = Schema.string(),
+                                description = "Arabic key points a full essay answer must mention",
+                            ),
+                            "modelAnswer" to Schema.string(description = "Short Arabic model answer for essay"),
+                        ),
+                    ),
+                    description = "Questions written from the attached book page images",
+                ),
+            ),
+        )
+    }
+
+    private val pagesQuizModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, bookPagesQuizSchema) }
+    private val pagesQuizFastModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, bookPagesQuizSchema) }
+
     private val primaryScheduleModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, scheduleSchema) }
     private val fastScheduleModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, scheduleSchema) }
 
@@ -297,9 +450,12 @@ class AiRepository {
             throw e
         } catch (e: Exception) {
             if (!isTransientFailure(e)) {
-                throw e
+                // حتى لو الخطأ مش مؤقت، بنجرّب الموديل التاني: ممكن الإعداد ده
+                // مش مدعوم على الموديل الأول بس. لو التاني فشل كمان، خطؤه هو اللي بيطلع.
+                Log.w(TAG, "First model failed (non-transient), trying the second anyway: ${aiDiagnostic(e)}", e)
+            } else {
+                Log.w(TAG, "First model hit transient failure; falling back", e)
             }
-            Log.w(TAG, "First model hit transient failure; falling back", e)
         }
         return withTimeout(secondTimeoutMs) { block(secondModel) }
     }
@@ -362,9 +518,11 @@ class AiRepository {
         }
         val safeHistory = normalizeChatHistory(history, MAX_HISTORY_TURNS)
         val safeBitmap = imageBitmap?.let(::prepareBitmapForAi)
+        // أي صورة بتروح للموديل القوي: flash-lite أضعف بكتير في قراءة نص مطبوع أو ممسوح.
+        val effectiveFastMode = if (safeBitmap != null) false else fastMode
 
         streamWithFallback(
-            fastMode = fastMode,
+            fastMode = effectiveFastMode,
             block = { model, onDelta ->
                 val accumulated = StringBuilder()
                 if (safeBitmap != null) {
@@ -372,7 +530,14 @@ class AiRepository {
                         image(safeBitmap)
                         text(enrichedPrompt)
                     }
-                    model.generateContentStream(promptContent).collect { chunk ->
+                    // لو فيه كلام سابق، بنكمل المحادثة بدل ما نبدأ من الصفر،
+                    // عشان سؤال المتابعة بعد الصورة يفضل فاهم اللي قبله.
+                    val stream = if (safeHistory.isEmpty()) {
+                        model.generateContentStream(promptContent)
+                    } else {
+                        model.startChat(history = safeHistory).sendMessageStream(promptContent)
+                    }
+                    stream.collect { chunk ->
                         val delta = chunk.text
                         if (!delta.isNullOrEmpty()) {
                             accumulated.append(delta)
@@ -562,8 +727,8 @@ class AiRepository {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Quiz generation failed", e)
-            Result.failure(e)
+            Log.e(TAG, "Quiz generation failed: ${aiDiagnostic(e)}", e)
+            Result.failure(IllegalStateException(aiDiagnostic(e), e))
         }
     }
 
@@ -630,6 +795,395 @@ class AiRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Schedule generation failed", e)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * بيولّد أسئلة من كتاب في مكتبة بوتي: العدد اللي الطالب اختاره (20 أو 40)،
+     * مخلوطة بين اختيار من متعدد ومقالي. بنقسّمها دفعات عشان النموذج ميتوهش في طلب واحد كبير.
+     */
+    suspend fun generateQuestionsFromBook(
+        book: BookSource,
+        questionCount: Int,
+        difficulty: QuizDifficulty = QuizDifficulty.MEDIUM,
+        includeEssay: Boolean = true,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<List<QuizQuestion>> {
+        val total = questionCount.coerceIn(10, 40)
+        val batchSize = 10
+        val essayPerBatch = if (includeEssay) 2 else 0
+        val mcqPerBatch = batchSize - essayPerBatch
+        val batchCount = (total + batchSize - 1) / batchSize
+        val collected = ArrayList<QuizQuestion>(total)
+        var lastFailure: Throwable? = null
+        for (batch in 0 until batchCount) {
+            val wanted = minOf(batchSize, total - collected.size)
+            val essaysWanted = minOf(essayPerBatch, wanted)
+            val mcqWanted = wanted - essaysWanted
+            val prompt = buildString {
+                appendLine("أنت معلم بكالوريا خبير في وضع الامتحانات.")
+                appendLine("اكتب $mcqWanted سؤال اختيار من متعدد و$essaysWanted سؤال مقالي (إجابة مفتوحة) من الكتاب التالي، بمستوى ${difficulty.promptLabel}.")
+                appendLine("عنوان الكتاب: ${book.title}")
+                if (book.category.isNotBlank()) appendLine("المادة: ${book.category}")
+                if (book.section.isNotBlank()) appendLine("القسم: ${book.section}")
+                if (book.description.isNotBlank()) appendLine("وصف الكتاب: ${book.description.take(700)}")
+                appendLine("شروط:")
+                appendLine("- كل الأسئلة بالعربي الفصيح، ومربوطة بمحتوى الكتاب نفسه مش بمواضيع عامة.")
+                appendLine("- الاختيار من متعدد: 4 خيارات، خيار واحد صحيح بس، وشرح مختصر للإجابة.")
+                appendLine("- المقالي: سؤال يطلب شرح أو تحليل أو مقارنة، مع 3 نقاط أساسية لازم تتواجد في الإجابة وإجابة نموذجية قصيرة.")
+                appendLine("- دي الدفعة ${batch + 1} من $batchCount، فخلّي الأسئلة مختلفة ومتنوعة ومتتكررش.")
+            }
+            val jsonString = try {
+                runWithFallback(
+                    firstModel = fastBookQuizModel,
+                    secondModel = primaryBookQuizModel,
+                    firstTimeoutMs = FAST_JSON_TIMEOUT_MS,
+                    secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+                ) { model ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString()
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Book quiz batch timed out", e)
+                lastFailure = e
+                continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Book quiz batch failed: ${aiDiagnostic(e)}", e)
+                lastFailure = e
+                continue
+            }
+            if (jsonString.isBlank()) {
+                lastFailure = IllegalStateException("لم يُرجع النموذج أسئلة.")
+                continue
+            }
+            try {
+                val arr = JSONObject(jsonString).getJSONArray("questions")
+                for (i in 0 until arr.length()) {
+                    parseBookQuestion(arr.getJSONObject(i))?.let { collected.add(it) }
+                }
+            } catch (e: JSONException) {
+                Log.e(TAG, "Book quiz batch returned bad JSON", e)
+                lastFailure = e
+            }
+            onProgress(minOf(collected.size, total), total)
+        }
+        val unique = collected
+            .distinctBy { it.question.trim().replace(" ", "").take(120) }
+            .shuffled()
+            .take(total)
+        if (unique.isEmpty()) {
+            val cause = lastFailure ?: IllegalStateException("تعذر توليد أسئلة من الكتاب.")
+            return Result.failure(cause)
+        }
+        return Result.success(unique)
+    }
+
+    private fun parseBookQuestion(obj: JSONObject): QuizQuestion? {
+        val text = obj.optString("question", "").trim()
+        if (text.length < 8) return null
+        val type = obj.optString("type", "mcq").trim().lowercase()
+        val isEssay = type.startsWith("essay") || type.startsWith("مقال")
+        if (isEssay) {
+            val keyPoints = obj.optJSONArray("keyPoints")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotBlank() }.take(6)
+            } ?: emptyList()
+            return QuizQuestion(
+                question = text,
+                options = emptyList(),
+                correctIndex = 0,
+                explanation = "",
+                format = "essay",
+                keyPoints = keyPoints,
+                modelAnswer = obj.optString("modelAnswer", "").trim().take(600),
+                page = obj.optInt("page", 0).coerceAtLeast(0),
+            )
+        }
+        val options = obj.optJSONArray("options")?.let { arr ->
+            (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotBlank() }
+        } ?: emptyList()
+        if (options.size < 2) return null
+        return QuizQuestion(
+            question = text,
+            options = options,
+            correctIndex = obj.optInt("correctIndex", 0).coerceIn(0, options.lastIndex),
+            explanation = obj.optString("explanation", "").trim().take(500),
+            format = "mcq",
+            page = obj.optInt("page", 0).coerceAtLeast(0),
+        )
+    }
+
+    /**
+     * بيولّد أسئلة من صور صفحات الكتاب نفسه: الصفحات المختارة بتتبعت للنموذج
+     * في طلب واحد، وكل سؤال بيرجّع رقم الصفحة اللي جه منها.
+     */
+    suspend fun generateQuestionsFromBookPages(
+        book: BookSource,
+        pages: List<Pair<Int, Bitmap>>,
+        totalPages: Int,
+        questionCount: Int,
+        difficulty: QuizDifficulty = QuizDifficulty.MEDIUM,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): Result<List<QuizQuestion>> {
+        if (pages.isEmpty()) {
+            return Result.failure(IllegalStateException("مفيش صفحات اتقرأت من الكتاب."))
+        }
+        val total = questionCount.coerceIn(10, 40)
+        val essayTarget = (total * 0.2).roundToInt().coerceIn(2, (total / 2).coerceAtLeast(2))
+        val collected = ArrayList<QuizQuestion>(total)
+        var lastFailure: Throwable? = null
+        var attempt = 0
+        while (collected.size < total && attempt < 2) {
+            val missing = total - collected.size
+            val essayWanted = if (attempt == 0) {
+                essayTarget.coerceAtMost(missing)
+            } else {
+                (missing * 0.2).roundToInt().coerceIn(1, missing)
+            }
+            val mcqWanted = (missing - essayWanted).coerceAtLeast(0)
+            val alreadyAsked = collected.map { it.question }
+            val prompt = buildString {
+                appendLine("أنت معلم بكالوريا خبير.")
+                appendLine(
+                    "معاك صور صفحات من كتاب «${book.title}»" +
+                        (if (book.category.isNotBlank()) " (مادة ${book.category})" else "") +
+                        (if (book.section.isNotBlank()) " - ${book.section}" else "") +
+                        "، والكتاب كله $totalPages صفحة.",
+                )
+                appendLine("اقرا النص اللي في الصور المرفقة بس، واكتب $missing سؤال من محتواها الحقيقي.")
+                appendLine("الصفحات المرفقة أرقامها: ${pages.joinToString("، ") { it.first.toString() }}.")
+                appendLine("التوزيع المطلوب: $mcqWanted سؤال اختيار من متعدد و$essayWanted سؤال مقالي.")
+                appendLine("شروط:")
+                appendLine("- كل سؤال لازم يكون من نص مقروء في الصور، وممنوع تأليف محتوى مش موجود فيها.")
+                appendLine("- سجّل رقم الصفحة اللي السؤال جه منها في الحقل page، بنفس أرقام الصفحات اللي فوق.")
+                appendLine("- لو صفحة مفيهاش نص مقروء (رسومات أو صور بس)، متاخدش منها أسئلة.")
+                appendLine("- لو النص المقروء مش كافي للعدد المطلوب، ارجّع أقل عدد ممكن بدون اختراع.")
+                appendLine("- مستوى الصعوبة: ${difficulty.promptLabel}.")
+                appendLine("- كل الأسئلة بالعربي الفصيح. الاختيار من متعدد: 4 خيارات وشرح مختصر. المقالي: 3 نقاط أساسية وإجابة نموذجية قصيرة.")
+                if (alreadyAsked.isNotEmpty()) {
+                    appendLine("- دي أسئلة اتكتبت خلاص، متكررهاش:")
+                    alreadyAsked.take(20).forEach { appendLine("• $it") }
+                }
+            }
+            val jsonString = try {
+                runWithFallback(
+                    firstModel = pagesQuizModel,
+                    secondModel = pagesQuizFastModel,
+                    firstTimeoutMs = PAGES_TIMEOUT_MS,
+                    secondTimeoutMs = PAGES_TIMEOUT_MS,
+                ) { model ->
+                    val request = content {
+                        text(prompt)
+                        pages.forEach { (pageNumber, bitmap) ->
+                            text("صفحة $pageNumber:")
+                            image(bitmap)
+                        }
+                    }
+                    model.generateContent(request).text.orEmpty()
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Page quiz generation timed out", e)
+                lastFailure = e
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Page quiz generation failed: ${aiDiagnostic(e)}", e)
+                lastFailure = e
+                break
+            }
+            if (jsonString.isBlank()) {
+                lastFailure = IllegalStateException("لم يُرجع النموذج أسئلة.")
+                break
+            }
+            try {
+                val arr = JSONObject(jsonString).getJSONArray("questions")
+                for (i in 0 until arr.length()) {
+                    parseBookQuestion(arr.getJSONObject(i))?.let { collected.add(it) }
+                }
+            } catch (e: JSONException) {
+                Log.e(TAG, "Page quiz returned bad JSON", e)
+                lastFailure = e
+                break
+            }
+            attempt += 1
+            onProgress(minOf(collected.size, total), total)
+        }
+        val unique = collected
+            .distinctBy { it.question.trim().replace(" ", "").take(120) }
+            .take(total)
+        if (unique.isEmpty()) {
+            return Result.failure(lastFailure ?: IllegalStateException("تعذر توليد أسئلة من صفحات الكتاب."))
+        }
+        return Result.success(unique)
+    }
+
+    /**
+     * خطة مذاكرة لليوم من منهجه الحقيقي: مواده، متراكمه، وآخر 7 أيام من مذاكرته.
+     * مفيش اختراع لعدد أيام متبقي لو الطالب محدّدش تاريخ الامتحان.
+     */
+    suspend fun generateDailyPlan(
+        track: String,
+        subjects: List<String>,
+        examDaysLeft: Long?,
+        pendingLessons: List<BacklogLesson>,
+        lastSevenDaysMinutes: List<Pair<Long, Long>>,
+        dailyGoalMinutes: Long,
+    ): Result<DailyPlan> {
+        return try {
+            val subjectList = subjects.filter { it.isNotBlank() }.distinct().take(12)
+            if (subjectList.isEmpty()) {
+                return Result.failure(IllegalStateException("مفيش مواد معروفة عشان نبني عليها خطة."))
+            }
+            val studiedTotal = lastSevenDaysMinutes.sumOf { it.second }
+            val studiedDays = lastSevenDaysMinutes.count { it.second > 0L }
+            val prompt = buildString {
+                appendLine("أنت مخطط مذاكرة لطالب بكالوريا. اكتب خطة مذاكرة ليوم واحد بس، واقعية وقابلة للتنفيذ.")
+                appendLine("الشعبة: ${track.ifBlank { "غير محددة" }}.")
+                appendLine("المواد المتاحة: ${subjectList.joinToString("، ")}.")
+                appendLine("هدف الطالب اليومي: $dailyGoalMinutes دقيقة تقريباً.")
+                if (examDaysLeft != null) {
+                    appendLine("باقي $examDaysLeft يوم على الامتحان.")
+                } else {
+                    appendLine("الطالب لسه محددش تاريخ الامتحان، فمتبنيش الخطة على عدد أيام متبقي.")
+                }
+                appendLine("آخر 7 أيام: ذاكر $studiedDays يوم بإجمالي $studiedTotal دقيقة.")
+                if (pendingLessons.isNotEmpty()) {
+                    appendLine("دروسه المتراكمة (الأهم الأول):")
+                    pendingLessons.take(10).forEach { lesson ->
+                        appendLine("- ${lesson.subject}: ${lesson.title} (أولوية ${lesson.priorityEnum.labelAr})")
+                    }
+                }
+                appendLine("شروط:")
+                appendLine("- من 6 لـ 8 مهام، ومجموع دقايقها قريب من هدفه اليومي.")
+                appendLine("- كل مهمة بمادة من المواد اللي فوق، وموضوع محدد مش كلام عام.")
+                appendLine("- لو فيه متراكم، ابدأ بيه؛ ولو مذاكرته ضعيفة في مادة الأسبوع اللي فات، إدّيها وزن أكبر.")
+                appendLine("- سطر واحد لكل مهمة يوضح ليه النهاردة.")
+                appendLine("- كله بالعربي الفصيح والمختصر.")
+            }
+            val jsonString = runWithFallback(
+                firstModel = dailyPlanModel,
+                secondModel = dailyPlanFastModel,
+                firstTimeoutMs = PRIMARY_TIMEOUT_MS,
+                secondTimeoutMs = FAST_JSON_TIMEOUT_MS,
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+            if (jsonString.isBlank()) {
+                return Result.failure(IllegalStateException("لم يُرجع النموذج خطة."))
+            }
+            val root = JSONObject(jsonString)
+            val tasksArray = root.optJSONArray("tasks") ?: return Result.failure(IllegalStateException("الخطة رجعت فاضية."))
+            val tasks = buildList {
+                for (i in 0 until tasksArray.length()) {
+                    val obj = tasksArray.optJSONObject(i) ?: continue
+                    val subject = obj.optString("subject", "").trim().take(60)
+                    val topic = obj.optString("topic", "").trim().take(160)
+                    if (subject.isBlank() || topic.isBlank()) continue
+                    add(
+                        DailyPlanTask(
+                            subject = subject,
+                            topic = topic,
+                            minutes = obj.optInt("minutes", 30).coerceIn(15, 120).toLong(),
+                            reason = obj.optString("reason", "").trim().take(200),
+                        ),
+                    )
+                }
+            }.take(10)
+            if (tasks.isEmpty()) {
+                return Result.failure(IllegalStateException("الخطة رجعت من غير مهام صالحة."))
+            }
+            Result.success(
+                DailyPlan(
+                    epochDay = 0L,
+                    headline = root.optString("headline", "خطة النهاردة").trim().take(200),
+                    tip = root.optString("tip", "").trim().take(400),
+                    tasks = tasks,
+                ),
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Daily plan generation timed out", e)
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Daily plan generation failed: ${aiDiagnostic(e)}", e)
+            Result.failure(IllegalStateException(aiDiagnostic(e), e))
+        }
+    }
+
+    /** بيصحّح إجابة سؤال مقالي ويحدد الدرجة من 10 والنقاط اللي ناقصة. */
+    suspend fun gradeEssayAnswer(
+        question: String,
+        keyPoints: List<String>,
+        modelAnswer: String,
+        studentAnswer: String,
+    ): Result<EssayGrade> {
+        if (studentAnswer.isBlank()) {
+            return Result.success(
+                EssayGrade(
+                    score = 0,
+                    verdict = "مفيش إجابة، السؤال فاضي.",
+                    modelAnswer = modelAnswer,
+                ),
+            )
+        }
+        return try {
+            val prompt = buildString {
+                appendLine("أنت مصحّح امتحان بكالوريا، وصحّح إجابة الطالب على السؤال المقالي التالي بإنصاف ووضوح.")
+                appendLine("السؤال: $question")
+                if (keyPoints.isNotEmpty()) {
+                    appendLine("نقاط لازم تتواجد في الإجابة الكاملة: ${keyPoints.joinToString(" | ")}")
+                }
+                if (modelAnswer.isNotBlank()) appendLine("إجابة نموذجية مختصرة: ${modelAnswer.take(600)}")
+                appendLine("إجابة الطالب: ${studentAnswer.take(2000)}")
+                appendLine("إدّي درجة من 0 لـ 10، وحكم في جملة واحدة بالعربي، والنقاط اللي ناقصة في إجابته، وإجابة نموذجية قصيرة.")
+                appendLine("لو الإجابة بعيدة عن السؤال أو فاضية، ادّي درجة صفر واذكر السبب.")
+            }
+            val jsonString = runWithFallback(
+                firstModel = essayGradeModel,
+                secondModel = essayGradeModel,
+                firstTimeoutMs = PRIMARY_TIMEOUT_MS,
+                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+            if (jsonString.isBlank()) {
+                return Result.failure(IllegalStateException("لم يُرجع النموذج تصحيحاً."))
+            }
+            val root = JSONObject(jsonString)
+            val missing = root.optJSONArray("missing")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotBlank() }.take(6)
+            } ?: emptyList()
+            Result.success(
+                EssayGrade(
+                    score = root.optInt("score", 0).coerceIn(0, 10),
+                    maxScore = 10,
+                    verdict = root.optString("verdict", "").trim().take(400),
+                    missing = missing,
+                    modelAnswer = root.optString("modelAnswer", modelAnswer).trim().take(600),
+                ),
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Essay grading timed out", e)
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Essay grading failed: ${aiDiagnostic(e)}", e)
+            Result.failure(IllegalStateException(aiDiagnostic(e), e))
         }
     }
 }

@@ -152,6 +152,76 @@ data class StudySession(
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
+/** مهمة واحدة في خطة مذاكرة اليوم. */
+@Keep
+@IgnoreExtraProperties
+data class DailyPlanTask(
+    val subject: String = "",
+    val topic: String = "",
+    val minutes: Long = 30L,
+    val reason: String = "",
+    val done: Boolean = false,
+)
+
+/** خطة مذاكرة يوم واحد، متخزنة باسم رقم اليوم عشان تفضل موجودة لو قفل التطبيق. */
+@Keep
+@IgnoreExtraProperties
+data class DailyPlan(
+    @DocumentId val id: String = "",
+    val epochDay: Long = 0L,
+    val headline: String = "",
+    val tip: String = "",
+    val tasks: List<DailyPlanTask> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val totalMinutes: Long get() = tasks.sumOf { it.minutes }
+    val doneCount: Int get() = tasks.count { it.done }
+}
+
+/**
+ * تجميع جلسات المذاكرة بالأيام. شاشة اليوم وملف الطالب والتقرير الأسبوعي
+ * كلهم بيستخدموا الحساب ده، عشان الأرقام تبقى واحدة في كل مكان.
+ */
+object StudyStats {
+
+    /** رقم اليوم المحلي (منذ 1970) للوقت ده، بنفس حساب currentEpochDay في StudyHelpers. */
+    fun epochDayOf(millis: Long): Long {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = millis
+        val localMillis = cal.timeInMillis + cal.timeZone.getOffset(cal.timeInMillis)
+        return java.util.concurrent.TimeUnit.MILLISECONDS.toDays(localMillis)
+    }
+
+    fun epochDayOf(session: StudySession): Long? =
+        session.createdAt?.toDate()?.time?.let { epochDayOf(it) }
+
+    /** إجمالي دقائق كل يوم. */
+    fun minutesByDay(sessions: List<StudySession>): Map<Long, Long> =
+        sessions
+            .mapNotNull { session ->
+                val day = epochDayOf(session) ?: return@mapNotNull null
+                day to session.durationMinutes.coerceAtLeast(0L)
+            }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, minutes) -> minutes.sum() }
+
+    fun minutesOnDay(sessions: List<StudySession>, epochDay: Long): Long =
+        sessions.sumOf { session ->
+            if (epochDayOf(session) == epochDay) session.durationMinutes.coerceAtLeast(0L) else 0L
+        }
+
+    /** دقائق آخر [days] يوم شامل النهاردة، الأقدم الأول — أساس التقرير الأسبوعي. */
+    fun lastDaysMinutes(sessions: List<StudySession>, days: Int, todayEpoch: Long): List<Pair<Long, Long>> {
+        val wanted = days.coerceIn(1, 90)
+        val byDay = minutesByDay(sessions)
+        return (wanted - 1 downTo 0).map { offset ->
+            val day = todayEpoch - offset
+            day to (byDay[day] ?: 0L)
+        }
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class LiveAppConfig(
@@ -414,7 +484,7 @@ data class LibraryBook(
     val title: String = "",
     val subject: String = "فيزياء",
     val academicYear: String = "2025/2026",
-    val grade: String = "الصف الثالث الثانوي",
+    val grade: String = "تانية بكالوريا",
     val term: String = "الترم الأول",
     val track: String = "الكل",
     val category: String = "ملخص",
@@ -463,12 +533,67 @@ data class CoverThemePreset(
 
 object LibraryDefaults {
     val academicYears = listOf("2025/2026", "2024/2025", "2026/2027", "2023/2024")
+    // الصفوف المتاحة في التطبيق: أولى بكالوريا وتانية بكالوريا وأزهر.
     val grades = listOf(
-        "الصف الثالث الثانوي",
-        "الصف الثاني الثانوي",
-        "الصف الأول الثانوي",
-        "الثالث الأزهري",
+        "أولى بكالوريا",
+        "تانية بكالوريا",
+        "أزهر",
     )
+
+    // الكتب القديمة اتحفظت بأسماء صفوف قديمة. الدالة دي بترجّع أي قيمة قديمة
+    // لاسم من الأسماء الثلاثة، عشان الكتب ماتختفيش من الفلتر ولا نحتاج نعيد حفظها.
+    private val gradeAliases: Map<String, String> = mapOf(
+        "أولى بكالوريا" to "أولى بكالوريا",
+        "اولى بكالوريا" to "أولى بكالوريا",
+        "تانية بكالوريا" to "تانية بكالوريا",
+        "الثانية بكالوريا" to "تانية بكالوريا",
+        "ثانية بكالوريا" to "تانية بكالوريا",
+        "الصف الثالث الثانوي" to "تانية بكالوريا",
+        "الصف الثالث الثانوى" to "تانية بكالوريا",
+        "الثالث الثانوي" to "تانية بكالوريا",
+        "ثالثة ثانوي" to "تانية بكالوريا",
+        "تالتة ثانوي" to "تانية بكالوريا",
+        "الثانوية العامة" to "تانية بكالوريا",
+        "الصف الثاني الثانوي" to "أولى بكالوريا",
+        "الصف الثانى الثانوى" to "أولى بكالوريا",
+        "الثاني الثانوي" to "أولى بكالوريا",
+        "ثانية ثانوي" to "أولى بكالوريا",
+        "تانية ثانوي" to "أولى بكالوريا",
+        "الصف الأول الثانوي" to "أولى بكالوريا",
+        "الصف الاول الثانوي" to "أولى بكالوريا",
+        "الأول الثانوي" to "أولى بكالوريا",
+        "أولى ثانوي" to "أولى بكالوريا",
+        "اولى ثانوي" to "أولى بكالوريا",
+        "تانية عام" to "أولى بكالوريا",
+        "ثانية عام" to "أولى بكالوريا",
+        "أزهر" to "أزهر",
+        "ازهري" to "أزهر",
+        "أزهري" to "أزهر",
+        "الأزهري" to "أزهر",
+        "الثالث الأزهري" to "أزهر",
+        "الصف الثالث الأزهري" to "أزهر",
+        "أزهري علمي" to "أزهر",
+        "أزهري أدبي" to "أزهر",
+    )
+
+    /** بيرجّع الاسم الجديد لأي صف قديم، وأي قيمة مش معروفة بترجع زي ما هي. */
+    fun normalizeGrade(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return grades.first()
+        gradeAliases[clean]?.let { return it }
+        val compact = clean.replace("ال", "").replace(" ", "")
+        gradeAliases.entries.firstOrNull { (key, _) ->
+            key.replace("ال", "").replace(" ", "") == compact
+        }?.let { return it.value }
+        return when {
+            compact.contains("ازهر") || compact.contains("أزهر") -> "أزهر"
+            compact.contains("بكالوريا") -> "تانية بكالوريا"
+            compact.contains("ثالث") || compact.contains("تالت") -> "تانية بكالوريا"
+            compact.contains("اول") -> "أولى بكالوريا"
+            compact.contains("ثاني") || compact.contains("تاني") -> "تانية بكالوريا"
+            else -> clean
+        }
+    }
     val terms = listOf(
         "الترم الأول",
         "الترم الثاني",
@@ -503,12 +628,11 @@ object BaccalaureateDefaults {
     const val APP_CLIENT_VERSION = "1.1"
     const val LIVE_CONFIG_DOC_ID = "live"
 
+    // التطبيق مخصص للبكالوريا: شعب البكالوريا بس، من غير أي شعبة أزهرية.
     val tracks = listOf(
         "علمي علوم",
         "علمي رياضة",
         "أدبي",
-        "أزهري علمي",
-        "أزهري أدبي",
     )
 
     val subjects = listOf(
@@ -559,6 +683,14 @@ data class QuizQuestion(
     val options: List<String>,
     val correctIndex: Int,
     val explanation: String,
+    /** نوع السؤال: "mcq" اختيار من متعدد، أو "essay" سؤال مقالي مفتوح. */
+    val format: String = "mcq",
+    /** نقاط لازم تتواجد في الإجابة المقالية عشان تتقبل. */
+    val keyPoints: List<String> = emptyList(),
+    /** إجابة نموذجية مختصرة للسؤال المقالي. */
+    val modelAnswer: String = "",
+    /** رقم الصفحة اللي السؤال اتولد منها، 0 لو مش معروف. */
+    val page: Int = 0,
 )
 
 data class AiScheduleSuggestion(
@@ -626,7 +758,37 @@ data class ChallengeQuestion(
     val correctIndex: Long = 0L,
     val explanation: String = "",
     val points: Long = 10L,
+    /** "mcq" أو "essay". الوثائق القديمة مفيهاش الحقل ده فبتتقرأ كاختيار من متعدد. */
+    val format: String = "mcq",
+    /** نقاط الإجابة النموذجية للسؤال المقالي. */
+    val keyPoints: List<String> = emptyList(),
+    /** إجابة نموذجية مختصرة للسؤال المقالي. */
+    val modelAnswer: String = "",
+    /** رقم الصفحة اللي السؤال اتولد منها، 0 لو مش معروف. */
+    val page: Int = 0,
 )
+
+/** كتاب من مكتبة بوتي بنستخدمه مصدر لأسئلة الذكاء الاصطناعي. */
+data class BookSource(
+    val title: String,
+    val description: String = "",
+    val category: String = "",
+    val section: String = "",
+    /** مسار النسخة المنزّلة على الجهاز، اللي بنقرا منه الصفحات. */
+    val localUri: String = "",
+)
+
+/** تصحيح الذكاء الاصطناعي لإجابة سؤال مقالي. */
+data class EssayGrade(
+    val score: Int = 0,
+    val maxScore: Int = 10,
+    val verdict: String = "",
+    val missing: List<String> = emptyList(),
+    val modelAnswer: String = "",
+) {
+    /** الدرجة من 10 بتتحسب ناجحة من 6. */
+    val passed: Boolean get() = score >= 6
+}
 
 enum class QuizDifficulty(val labelAr: String, val promptLabel: String) {
     BASIC("أساسي", "مستوى أساسي لتثبيت الفهم"),

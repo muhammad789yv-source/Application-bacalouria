@@ -3,10 +3,15 @@ package com.example.utils
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.example.data.LibraryBook
+import java.io.File
 
 private val DRIVE_FILE_REGEX = Regex("""drive\.google\.com/file/d/([a-zA-Z0-9_-]+)""")
 private val DRIVE_ID_PARAM_REGEX = Regex("""[?&]id=([a-zA-Z0-9_-]+)""")
@@ -141,4 +146,74 @@ fun resolveDocumentDisplayName(context: Context, uri: Uri): String {
     }
     return uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".pdf")?.ifBlank { null }
         ?: "ملف PDF محلي"
+}
+
+/** صفحات مختارة من كتاب PDF بعد ما اترندرت كصور، عشان الذكاء الاصطناعي يقراها. */
+data class PdfPageSample(
+    val totalPages: Int,
+    val pages: List<Pair<Int, Bitmap>>,
+)
+
+/**
+ * بيختار أرقام صفحات موزّعة على الكتاب كله (أول صفحتين + الباقي بالتساوي)،
+ * عشان الأسئلة متبقاش كلها من المقدمة.
+ */
+fun samplePdfPageIndexes(totalPages: Int, wanted: Int): List<Int> {
+    if (totalPages <= 0) return emptyList()
+    val target = wanted.coerceAtLeast(1)
+    if (totalPages <= target) return (0 until totalPages).toList()
+    val picked = LinkedHashSet<Int>()
+    picked.add(0)
+    if (target >= 3) picked.add(1)
+    val remaining = target - picked.size
+    if (remaining > 0) {
+        val step = (totalPages - 1).toFloat() / (remaining + 1).toFloat()
+        for (i in 1..remaining) {
+            picked.add((i * step).toInt().coerceIn(0, totalPages - 1))
+        }
+    }
+    return picked.sorted()
+}
+
+/**
+ * بيفتح الكتاب ويرندر الصفحات المختارة عند عرض معيّن.
+ * الصفحات بتتحوّل لـ RGB_565 عشان الذاكرة، وبنرجّع (رقم الصفحة، الصورة).
+ */
+fun renderSampledPdfPages(
+    context: Context,
+    uriString: String,
+    wantedPages: Int,
+    targetWidthPx: Int = 1600,
+): Result<PdfPageSample> = runCatching {
+    require(uriString.isNotBlank()) { "مفيش نسخة من الكتاب على الجهاز." }
+    val uri = Uri.parse(uriString)
+    val descriptor = if (uri.scheme == "file") {
+        val path = uri.path ?: error("مسار الكتاب غير صالح.")
+        ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+    } else {
+        context.contentResolver.openFileDescriptor(uri, "r") ?: error("تعذر فتح ملف الكتاب.")
+    }
+    descriptor.use { fd ->
+        PdfRenderer(fd).use { renderer ->
+            val total = renderer.pageCount
+            if (total <= 0) error("الكتاب مفيهوش صفحات.")
+            val indexes = samplePdfPageIndexes(total, wantedPages)
+            val rendered = ArrayList<Pair<Int, Bitmap>>(indexes.size)
+            indexes.forEach { index ->
+                runCatching {
+                    renderer.openPage(index).use { page ->
+                        val ratio = page.height.toFloat() / page.width.toFloat().coerceAtLeast(1f)
+                        val width = targetWidthPx.coerceIn(600, 2400)
+                        val height = (width * ratio).toInt().coerceIn(1, 6000)
+                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+                        bitmap.eraseColor(Color.WHITE)
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        rendered.add((index + 1) to bitmap)
+                    }
+                }
+            }
+            if (rendered.isEmpty()) error("تعذر قراءة صفحات الكتاب.")
+            PdfPageSample(totalPages = total, pages = rendered)
+        }
+    }
 }

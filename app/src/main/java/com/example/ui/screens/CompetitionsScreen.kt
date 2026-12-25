@@ -295,12 +295,6 @@ private fun CompetitionCard(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = competition.track,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
 
             Text(

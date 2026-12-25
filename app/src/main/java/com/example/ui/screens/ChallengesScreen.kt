@@ -3,6 +3,14 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,9 +36,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -61,21 +75,26 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BaccalaureateDefaults
+import com.example.data.BookSource
 import com.example.data.Challenge
 import com.example.data.ChallengeQuestion
+import com.example.data.EssayGrade
 import com.example.data.QuizDifficulty
 import com.example.data.UiState
-import com.example.ui.viewmodel.ChallengeOutcome
-import com.example.ui.viewmodel.ChallengeQuizState
-import com.example.ui.viewmodel.ChallengeStage
-import com.example.ui.viewmodel.SECONDS_PER_QUESTION
+import kotlinx.coroutines.delay
+
+/** ثواني كل سؤال. */
+private const val SECONDS_PER_QUESTION = 30
+
+/** السؤال المقالي محتاج وقت أكتر من الاختيار من متعدد. */
+private const val ESSAY_SECONDS = 180
+
+/** بعد ما الوقت يخلص، بنسيب الإجابة الصح ظاهرة لحظة قبل ما ننقل لوحدنا للسؤال اللي بعده. */
+private const val TIMEOUT_PAUSE_MS = 1_600L
 
 /**
  * تحديات الطلبة: طالب يكتب اسمه واسم صاحبه، الذكاء الاصطناعي يكتب الأسئلة،
  * يجاوب، وبعدين يبعت الكود لصاحبه يدخل بيه ويجاوب نفس الأسئلة.
- *
- * كل حالة اللعب (السؤال الحالي، الإجابات، النقاط، العداد) عايشة في الـ ViewModel،
- * فالشاشة هنا بتعرض بس. أي recomposition أو رجوع للقايمة مش بيضيّع محاولة شغالة.
  */
 @Composable
 fun ChallengesScreen(
@@ -86,9 +105,6 @@ fun ChallengesScreen(
     isGenerating: Boolean,
     isSubmitting: Boolean,
     lastError: String?,
-    stage: ChallengeStage,
-    quiz: ChallengeQuizState?,
-    outcome: ChallengeOutcome?,
     onClearError: () -> Unit,
     onGenerateQuestions: (
         subject: String,
@@ -97,7 +113,27 @@ fun ChallengesScreen(
         difficulty: QuizDifficulty,
         onReady: (List<ChallengeQuestion>) -> Unit,
     ) -> Unit,
-    onBeginCreatorQuiz: (
+    onPublishChallenge: (
+        subject: String,
+        topic: String,
+        challengerName: String,
+        opponentName: String,
+        visibility: String,
+        timeLimitMinutes: Long,
+        questions: List<ChallengeQuestion>,
+        score: Long,
+        points: Long,
+        seconds: Long,
+        onPublished: (String) -> Unit,
+    ) -> Unit,
+    onAcceptChallenge: (
+        challenge: Challenge,
+        score: Long,
+        points: Long,
+        seconds: Long,
+        onFinished: (Boolean) -> Unit,
+    ) -> Unit,
+    onSaveDraft: (
         subject: String,
         topic: String,
         challengerName: String,
@@ -106,22 +142,69 @@ fun ChallengesScreen(
         timeLimitMinutes: Long,
         pointsPerQuestion: Long,
         questions: List<ChallengeQuestion>,
+        onSaved: (String) -> Unit,
     ) -> Unit,
-    onResumeQuiz: (Challenge) -> Unit,
-    onBeginOpponentQuiz: (Challenge) -> Unit,
-    onSelectAnswer: (Int) -> Unit,
-    onConfirmAnswer: () -> Unit,
-    onCancelQuiz: () -> Unit,
-    onRetrySave: () -> Unit,
+    onFinishDraft: (
+        challengeId: String,
+        score: Long,
+        points: Long,
+        seconds: Long,
+        visibility: String,
+        onFinished: (String) -> Unit,
+    ) -> Unit,
     onJoinByCode: (String, (Challenge) -> Unit) -> Unit,
     onDeleteChallenge: (String) -> Unit,
-    onStageChange: (ChallengeStage) -> Unit,
+    onGenerateBookQuestions: (
+        book: BookSource,
+        count: Int,
+        difficulty: QuizDifficulty,
+        onReady: (List<ChallengeQuestion>) -> Unit,
+    ) -> Unit,
+    onGenerateBookQuestionsFromDescription: (
+        book: BookSource,
+        count: Int,
+        difficulty: QuizDifficulty,
+        onReady: (List<ChallengeQuestion>) -> Unit,
+    ) -> Unit,
+    onGradeEssay: (
+        question: ChallengeQuestion,
+        answer: String,
+        onGraded: (EssayGrade) -> Unit,
+    ) -> Unit,
+    pendingBookQuiz: BookSource?,
+    onConsumePendingBookQuiz: () -> Unit,
+    generationProgress: Pair<Int, Int>?,
     onNotify: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val allChallenges = (challengesState as? UiState.Success)?.data.orEmpty()
 
+    // نسخ كود الدعوة من غير ما يحتاج يفتح شيت المشاركة.
+    fun copyInviteCode(code: String) {
+        runCatching {
+            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("invite-code", code))
+        }
+        onNotify("تم نسخ الكود: $code")
+    }
+
+    fun shareChallenge(challenge: Challenge) {
+        val text = "تحدي على متراكم البكالوريا بين ${challenge.createdByName} و" +
+            "${challenge.opponentName.ifBlank { "صاحبك" }}.\n" +
+            "الموضوع: ${challenge.topic.ifBlank { challenge.subject }}\n" +
+            "كود الدعوة: ${challenge.id}\n" +
+            "افتح التطبيق → المسابقات → تحديات الطلبة → الصق الكود في «عندك كود دعوة؟»."
+        runCatching {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(send, "ابعت الكود لصاحبك"))
+        }.onFailure { onNotify("تعذر فتح المشاركة.") }
+    }
+
+    var mode by remember { mutableStateOf("list") }
     var subject by remember { mutableStateOf(BaccalaureateDefaults.subjects.first()) }
     var topic by remember { mutableStateOf("") }
     var questionCount by remember { mutableStateOf(5) }
@@ -130,43 +213,124 @@ fun ChallengesScreen(
     var friendName by remember { mutableStateOf("") }
     var friendOnly by remember { mutableStateOf(false) }
     var inviteCode by remember { mutableStateOf("") }
+    var playQuestions by remember { mutableStateOf<List<ChallengeQuestion>>(emptyList()) }
+    var playTarget by remember { mutableStateOf<Challenge?>(null) }
+    var lastResult by remember { mutableStateOf<ChallengeResult?>(null) }
+    var publishedCode by remember { mutableStateOf<String?>(null) }
+    var draftId by remember { mutableStateOf<String?>(null) }
+    // امتحان فردي من كتاب بوتي: مفيش نشر ولا تحدي مع صاحب، والأسئلة المقالية بتتصحح بالذكاء الاصطناعي.
+    var soloBookQuiz by remember { mutableStateOf(false) }
+    // العدد اللي الطالب اختاره، عشان البديل الاحتياطي يستخدمه لو قراءة الصفحات فشلت.
+    var bookQuizCount by remember { mutableStateOf(0) }
 
-    // تحدّي بدأه الطالب واتقطع قبل ما يخلّص: المستند محفوظ والأسئلة موجودة،
-    // فبنعرضله يكمل بدل ما يبدأ من الأول.
-    val resumable = remember(allChallenges, currentUserId, stage) {
-        if (stage != ChallengeStage.LIST) {
-            null
-        } else {
-            allChallenges.firstOrNull { challenge ->
-                challenge.createdBy == currentUserId &&
-                    challenge.status == "DRAFT" &&
-                    challenge.questions.isNotEmpty()
-            }
-        }
-    }
-
-    fun startCreatorRun(questions: List<ChallengeQuestion>) {
-        onBeginCreatorQuiz(
-            subject,
-            topic,
-            myName,
-            friendName,
-            if (friendOnly) "FRIEND" else "PUBLIC",
-            10L,
-            10L,
-            questions,
-        )
+    fun backToList() {
+        mode = "list"
+        playQuestions = emptyList()
+        playTarget = null
+        lastResult = null
+        publishedCode = null
+        draftId = null
+        // امتحان الكتاب فردي؛ بنرجّع الوضع الطبيعي عشان التحدي اللي بعده مع صاحب ينشر عادي.
+        soloBookQuiz = false
+        // بنسيب رسالة الخطأ ظاهرة، عشان لو الكتابة اترفضت يشوف السبب حتى بعد ما يرجع للقايمة.
     }
 
     BackHandler(enabled = true) {
-        when (stage) {
-            ChallengeStage.LIST -> onClose()
-            ChallengeStage.PLAY -> onCancelQuiz()
-            else -> onStageChange(ChallengeStage.LIST)
-        }
+        if (mode == "list") onClose() else backToList()
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // الطالب جاي من كتاب في بوتي: بنسأله ٢٠ ولا ٤٠ سؤال قبل ما نولّد.
+    if (pendingBookQuiz != null) {
+        val book = pendingBookQuiz
+        val finishWith: (List<ChallengeQuestion>) -> Unit = { questions ->
+            playQuestions = questions
+            playTarget = null
+            mode = "play"
+            onConsumePendingBookQuiz()
+        }
+        val startQuiz: (Int) -> Unit = { count ->
+            soloBookQuiz = true
+            bookQuizCount = count
+            subject = book.category.ifBlank { subject }
+            topic = book.title
+            onGenerateBookQuestions(book, count, difficulty, finishWith)
+        }
+        val startFromDescription: () -> Unit = {
+            soloBookQuiz = true
+            onGenerateBookQuestionsFromDescription(
+                book,
+                if (bookQuizCount > 0) bookQuizCount else 20,
+                difficulty,
+                finishWith,
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { if (!isGenerating) onConsumePendingBookQuiz() },
+            title = { Text("امتحنّي في الكتاب") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "الأسئلة بتتولّد من صفحات الكتاب نفسه: بنقرا صفحات موزّعة على الكتاب " +
+                            "ونبعت صورها للذكاء الاصطناعي، وكل سؤال بيقول جه من صفحة كام. " +
+                            "المجموعة مخلوطة: اختيار من متعدد وأسئلة مقالية بتتصحّح بالذكاء الاصطناعي، " +
+                            "فالامتحان ده فردي مش تحدي مع صاحبك.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (isGenerating) {
+                        val progress = generationProgress
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = if (progress != null) {
+                                    "بنجهّز ${progress.first} من ${progress.second} سؤال…"
+                                } else {
+                                    "بنجهّز الأسئلة…"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                    if (!isGenerating && lastError != null) {
+                        OutlinedButton(
+                            onClick = startFromDescription,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("جرّب من وصف الكتاب بدل الصفحات", fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = "ده أضعف: الأسئلة هتتبنى على وصف الكتاب مش على نص صفحاته.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = !isGenerating, onClick = { startQuiz(20) }) { Text("٢٠ سؤال") }
+                    TextButton(enabled = !isGenerating, onClick = { startQuiz(40) }) { Text("٤٠ سؤال") }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isGenerating, onClick = { onConsumePendingBookQuiz() }) { Text("إلغاء") }
+            },
+        )
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -175,19 +339,23 @@ fun ChallengesScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             ChallengesHeader(
-                subtitle = when (stage) {
-                    ChallengeStage.CREATE -> "اكتب اسمك واسم صاحبك، والذكاء الاصطناعي هيكتب الأسئلة"
-                    ChallengeStage.MANUAL -> "اكتب الأسئلة بنفسك، من غير ذكاء اصطناعي"
-                    ChallengeStage.PLAY -> "كل سؤال ليه ٣٠ ثانية"
-                    ChallengeStage.DONE -> "النتيجة"
+                subtitle = when (mode) {
+                    "create" -> "اكتب اسمك واسم صاحبك، والذكاء الاصطناعي هيكتب الأسئلة"
+                    "manual" -> "اكتب الأسئلة بنفسك، من غير ذكاء اصطناعي"
+                    "play" -> if (soloBookQuiz) {
+                        "امتحان فردي من كتاب — المقالي بيتصحّح بالذكاء الاصطناعي"
+                    } else {
+                        "كل سؤال ليه ٣٠ ثانية"
+                    }
+                    "done" -> "النتيجة"
                     else -> "تحدَّ صاحبك في نفس الأسئلة، والنقاط تحدد الفائز"
                 },
-                onClose = {
-                    if (stage == ChallengeStage.LIST) onClose() else onStageChange(ChallengeStage.LIST)
-                },
+                onClose = { if (mode == "list") onClose() else backToList() },
+                showCreate = mode == "list",
+                onCreate = { mode = "create" },
             )
 
-            if (lastError != null && stage != ChallengeStage.DONE) {
+            if (lastError != null && mode != "done") {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth(),
@@ -212,8 +380,8 @@ fun ChallengesScreen(
                 }
             }
 
-            when (stage) {
-                ChallengeStage.CREATE -> CreateChallengeForm(
+            when (mode) {
+                "create" -> CreateChallengeForm(
                     subject = subject,
                     onSubjectChange = { subject = it },
                     topic = topic,
@@ -229,56 +397,114 @@ fun ChallengesScreen(
                     friendOnly = friendOnly,
                     onFriendOnlyChange = { friendOnly = it },
                     isGenerating = isGenerating,
-                    isSubmitting = isSubmitting,
-                    onManualEntry = { onStageChange(ChallengeStage.MANUAL) },
+                    onManualEntry = { mode = "manual" },
                     onGenerate = {
                         onGenerateQuestions(subject, topic, questionCount, difficulty) { questions ->
-                            startCreatorRun(questions)
+                            playQuestions = questions
+                            playTarget = null
+                            mode = "play"
+                            // بنحفظ مسودة فوراً، عشان لو التطبيق قفل في النص الأسئلة تفضل موجودة.
+                            onSaveDraft(
+                                subject,
+                                topic,
+                                myName,
+                                friendName,
+                                if (friendOnly) "FRIEND" else "PUBLIC",
+                                10L,
+                                10L,
+                                questions,
+                            ) { id -> draftId = id }
                         }
                     },
                 )
 
-                ChallengeStage.MANUAL -> ManualQuestionsEditor(
-                    onCancel = { onStageChange(ChallengeStage.CREATE) },
-                    onDone = { manualQuestions -> startCreatorRun(manualQuestions) },
+                "manual" -> ManualQuestionsEditor(
+                    onCancel = { mode = "create" },
+                    onDone = { manualQuestions ->
+                        playQuestions = manualQuestions
+                        playTarget = null
+                        mode = "play"
+                        onSaveDraft(
+                            subject,
+                            topic,
+                            myName,
+                            friendName,
+                            if (friendOnly) "FRIEND" else "PUBLIC",
+                            10L,
+                            10L,
+                            manualQuestions,
+                        ) { id -> draftId = id }
+                    },
                 )
 
-                ChallengeStage.PLAY -> {
-                    val activeQuiz = quiz
-                    if (activeQuiz == null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(strokeWidth = 2.5.dp)
-                                Spacer(Modifier.height(12.dp))
-                                Text("بنجهز التحدي…", style = MaterialTheme.typography.bodySmall)
+                "play" -> ChallengeQuiz(
+                    questions = playQuestions,
+                    isSubmitting = isSubmitting,
+                    soloMode = soloBookQuiz,
+                    onGradeEssay = onGradeEssay,
+                    onCancel = { backToList() },
+                    onFinished = { score, points, seconds ->
+                        val target = playTarget
+                        val draft = draftId
+                        val publishAs = if (friendOnly) "FRIEND" else "PUBLIC"
+                        fun finishPublished(newId: String) {
+                            draftId = null
+                            publishedCode = newId
+                            lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, null)
+                            mode = "done"
+                        }
+                        if (soloBookQuiz) {
+                            // امتحان فردي من كتاب: مفيش مسودة ولا نشر ولا كود دعوة.
+                            draftId = null
+                            lastResult = ChallengeResult(
+                                score = score,
+                                points = points,
+                                total = playQuestions.size.toLong(),
+                                seconds = seconds,
+                                won = null,
+                                solo = true,
+                            )
+                            mode = "done"
+                        } else when {
+                            // بنكمل مسودة (سواء اللي اتفتحت من القايمة أو اللي اتحفظت دلوقتي)
+                            target != null && target.createdBy == currentUserId -> {
+                                onFinishDraft(target.id, score, points, seconds, publishAs) { newId -> finishPublished(newId) }
+                            }
+                            target != null -> {
+                                onAcceptChallenge(target, score, points, seconds) { won ->
+                                    lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, won)
+                                    mode = "done"
+                                }
+                            }
+                            draft != null -> {
+                                onFinishDraft(draft, score, points, seconds, publishAs) { newId -> finishPublished(newId) }
+                            }
+                            else -> {
+                                onPublishChallenge(
+                                    subject,
+                                    topic,
+                                    myName,
+                                    friendName,
+                                    publishAs,
+                                    10L,
+                                    playQuestions,
+                                    score,
+                                    points,
+                                    seconds,
+                                ) { newId -> finishPublished(newId) }
                             }
                         }
-                    } else {
-                        ChallengeQuiz(
-                            quiz = activeQuiz,
-                            isSubmitting = isSubmitting,
-                            onSelect = onSelectAnswer,
-                            onConfirm = onConfirmAnswer,
-                            onCancel = onCancelQuiz,
-                        )
-                    }
-                }
+                    },
+                )
 
-                ChallengeStage.DONE -> ResultView(
-                    outcome = outcome,
-                    shareText = outcome?.code?.let { code ->
+                "done" -> ResultView(
+                    result = lastResult,
+                    shareText = publishedCode?.let { code ->
                         "تحدي على متراكم البكالوريا بين $myName و${friendName.ifBlank { "صاحبك" }}.\n" +
                             "الموضوع: ${topic.ifBlank { subject }}\n" +
                             "كود الدعوة: $code\n" +
                             "افتح التطبيق → المسابقات → تحديات الطلبة → الصق الكود في «عندك كود دعوة؟»."
                     },
-                    isSubmitting = isSubmitting,
-                    onRetrySave = onRetrySave,
                     onShare = { text ->
                         try {
                             val send = Intent(Intent.ACTION_SEND).apply {
@@ -290,7 +516,7 @@ fun ChallengesScreen(
                             onNotify("تعذر فتح المشاركة.")
                         }
                     },
-                    onDone = { onStageChange(ChallengeStage.LIST) },
+                    onDone = { backToList() },
                 )
 
                 else -> ChallengesList(
@@ -300,54 +526,355 @@ fun ChallengesScreen(
                     isAdmin = isAdmin,
                     isSubmitting = isSubmitting,
                     inviteCode = inviteCode,
-                    resumable = resumable,
-                    onResume = { resumable?.let(onResumeQuiz) },
                     onInviteCodeChange = { inviteCode = it },
                     onJoinByCode = {
                         onJoinByCode(inviteCode) { challenge ->
                             inviteCode = ""
-                            onBeginOpponentQuiz(challenge)
+                            playTarget = challenge
+                            playQuestions = challenge.questions
+                            mode = "play"
                         }
                     },
-                    onCreate = { onStageChange(ChallengeStage.CREATE) },
-                    onPlay = { challenge -> onBeginOpponentQuiz(challenge) },
+                    onCreate = { mode = "create" },
+                    onPlay = { challenge ->
+                        if (challenge.questions.isEmpty()) {
+                            onNotify("التحدي ده مافيهوش أسئلة، جرّب تحدّي تاني.")
+                        } else {
+                            playTarget = challenge
+                            playQuestions = challenge.questions
+                            mode = "play"
+                        }
+                    },
                     onDelete = onDeleteChallenge,
+                    onCopyCode = { copyInviteCode(it) },
+                    onShareCode = { shareChallenge(it) },
                 )
             }
         }
     }
 }
 
+private data class ChallengeResult(
+    val score: Long,
+    val points: Long,
+    val total: Long,
+    val seconds: Long,
+    val won: Boolean?,
+    /** امتحان فردي من كتاب بوتي: مفيش كود دعوة ولا نشر. */
+    val solo: Boolean = false,
+)
+
 @Composable
-private fun ChallengesHeader(subtitle: String, onClose: () -> Unit) {
-    Surface(color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Filled.EmojiEvents,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(26.dp),
+private fun ChallengesHeader(
+    subtitle: String,
+    onClose: () -> Unit,
+    showCreate: Boolean,
+    onCreate: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.linearGradient(
+                    listOf(Color(0xFF0B1B3A), Color(0xFF17316E)),
+                ),
             )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "تحديات الطلبة",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            .padding(horizontal = 16.dp, vertical = 18.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(Color(0xFF1E3A8A)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.EmojiEvents,
+                        contentDescription = null,
+                        tint = Color(0xFFFFD166),
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "المسابقات والتحديات",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                }
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Filled.Close, contentDescription = "إغلاق", tint = Color.White)
+                }
             }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Filled.Close, contentDescription = "إغلاق")
+
+            if (showCreate) {
+                Button(
+                    onClick = onCreate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF2F6BFF),
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("اعمل تحدّي جديد", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+private fun subjectPastel(subject: String): Color = when {
+    subject.contains("رياض") -> Color(0xFFE6F0FF)
+    subject.contains("فيزياء") -> Color(0xFFFFF1E6)
+    subject.contains("كيم") -> Color(0xFFEAF7EE)
+    subject.contains("أحياء") || subject.contains("احياء") -> Color(0xFFEAF7EE)
+    subject.contains("عرب") -> Color(0xFFFFF6DA)
+    subject.contains("إنجليز") || subject.contains("انجل") -> Color(0xFFF1E9FF)
+    subject.contains("تاريخ") -> Color(0xFFFFE9EC)
+    else -> Color(0xFFEFF2FA)
+}
+
+private fun subjectIcon(subject: String): ImageVector = when {
+    subject.contains("عرب") || subject.contains("إنجليز") || subject.contains("انجل") ->
+        Icons.Filled.LibraryBooks
+    subject.contains("تاريخ") -> Icons.Filled.Flag
+    else -> Icons.Filled.EmojiEvents
+}
+
+@Composable
+private fun ChallengeStatusPill(challenge: Challenge, isMine: Boolean) {
+    val label = when {
+        challenge.status == "DRAFT" -> "مسودة"
+        challenge.status == "FINISHED" -> "انتهى التحدي"
+        isMine -> "بانتظار مشاركتك"
+        else -> "متاح الآن"
+    }
+    val background = when {
+        challenge.status == "DRAFT" -> Color(0xFFFFF1CC)
+        challenge.status == "FINISHED" -> Color(0xFFE4F0FF)
+        isMine -> Color(0xFFFFEFE0)
+        else -> Color(0xFFDFF5E6)
+    }
+    val foreground = when {
+        challenge.status == "DRAFT" -> Color(0xFF8A5A00)
+        challenge.status == "FINISHED" -> Color(0xFF1D4ED8)
+        isMine -> Color(0xFF9A4A00)
+        else -> Color(0xFF137547)
+    }
+    Surface(shape = RoundedCornerShape(50), color = background) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = foreground,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+        )
+    }
+}
+
+@Composable
+private fun ChallengeCard(
+    challenge: Challenge,
+    isMine: Boolean,
+    isSubmitting: Boolean,
+    onPlay: () -> Unit,
+    canDelete: Boolean,
+    onDelete: () -> Unit,
+    onCopyCode: () -> Unit,
+    onShareCode: () -> Unit,
+) {
+    val opponentLabel = challenge.opponentName.ifBlank { "مستني طالب يقبل" }
+    val title = "${challenge.createdByName} × $opponentLabel"
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ChallengeStatusPill(challenge = challenge, isMine = isMine)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.EmojiEvents,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "+${challenge.challengerPoints + challenge.opponentPoints} نقطة",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${challenge.subject} • ${challenge.questionCount} سؤال • ${challenge.pointsPerQuestion} نقطة للسؤال",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(subjectPastel(challenge.subject)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = subjectIcon(challenge.subject),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp),
+                    )
+                }
+            }
+
+            when {
+                challenge.status == "FINISHED" -> {
+                    val winnerText = when {
+                        challenge.winnerId.isBlank() -> "تعادل"
+                        challenge.winnerId == challenge.createdBy -> "كسب ${challenge.createdByName}"
+                        else -> "كسب ${challenge.opponentName}"
+                    }
+                    Text(
+                        text = "${challenge.challengerPoints} : ${challenge.opponentPoints} — $winnerText",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                challenge.status == "DRAFT" -> Text(
+                    text = "الأسئلة محفوظة في مسودة، كمّل التحدي عشان ياخد كود ويتبعت لصاحبك.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+
+                isMine -> Text(
+                    text = "مستني صاحبك يدخل بالكود",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+
+                else -> Unit
+            }
+
+            if (isMine) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "كود الدعوة",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = challenge.id,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onCopyCode,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("انسخ الكود", maxLines = 1, softWrap = false)
+                            }
+                            OutlinedButton(
+                                onClick = onShareCode,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("شارك", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when {
+                    isMine && challenge.status == "DRAFT" -> Button(
+                        onClick = onPlay,
+                        enabled = !isSubmitting,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("كمّل التحدي", fontWeight = FontWeight.Bold)
+                    }
+
+                    !isMine && challenge.status == "OPEN" -> Button(
+                        onClick = onPlay,
+                        enabled = !isSubmitting,
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(if (isSubmitting) "بيتحسب…" else "اقبل التحدي والعب", fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (canDelete) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "حذف التحدي",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
             }
         }
     }
@@ -361,74 +888,55 @@ private fun ChallengesList(
     isAdmin: Boolean,
     isSubmitting: Boolean,
     inviteCode: String,
-    resumable: Challenge?,
-    onResume: () -> Unit,
     onInviteCodeChange: (String) -> Unit,
     onJoinByCode: () -> Unit,
     onCreate: () -> Unit,
     onPlay: (Challenge) -> Unit,
     onDelete: (String) -> Unit,
+    onCopyCode: (String) -> Unit,
+    onShareCode: (Challenge) -> Unit,
 ) {
-    val openForMe = remember(challenges, currentUserId) {
-        challenges.filter { it.status == "OPEN" && it.createdBy != currentUserId }
+    var subjectFilter by remember { mutableStateOf("الكل") }
+    val subjectOptions = remember(challenges) {
+        listOf("الكل") + challenges
+            .map { it.subject }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(8)
     }
-    val mine = remember(challenges, currentUserId) {
-        challenges.filter { it.createdBy == currentUserId || it.opponentId == currentUserId }
+    val openForMe = remember(challenges, currentUserId, subjectFilter) {
+        challenges.filter {
+            it.status == "OPEN" && it.createdBy != currentUserId &&
+                (subjectFilter == "الكل" || it.subject == subjectFilter)
+        }
+    }
+    val mine = remember(challenges, currentUserId, subjectFilter) {
+        challenges.filter {
+            (it.createdBy == currentUserId || it.opponentId == currentUserId) &&
+                (subjectFilter == "الكل" || it.subject == subjectFilter)
+        }
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Button(
-                onClick = onCreate,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("اعمل تحدّي جديد", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (resumable != null) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = "عندك تحدّي مش مكتمل",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "${resumable.createdByName} × ${resumable.opponentName.ifBlank { "صاحبك" }} • ${resumable.subject} • ${resumable.questions.size} سؤال",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "الأسئلة محفوظة في مسودة، تقدر تكمّل من أول السؤال ونتيجتك بتتسجل في الآخر.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Button(
-                            onClick = onResume,
-                            enabled = !isSubmitting,
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("كمّل التحدي")
-                        }
-                    }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(subjectOptions) { option ->
+                    FilterChip(
+                        selected = subjectFilter == option,
+                        onClick = { subjectFilter = option },
+                        label = { Text(option) },
+                        shape = RoundedCornerShape(50),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    )
                 }
             }
         }
@@ -436,27 +944,41 @@ private fun ChallengesList(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = "عندك كود دعوة؟",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "لديك كود دعوة؟",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                     OutlinedTextField(
                         value = inviteCode,
                         onValueChange = { if (it.length <= 120) onInviteCodeChange(it) },
-                        label = { Text("الصق الكود اللي صاحبك بعته") },
+                        placeholder = { Text("أدخل كود الدعوة هنا") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                     )
-                    OutlinedButton(
+                    Button(
                         onClick = onJoinByCode,
                         enabled = !isSubmitting && inviteCode.isNotBlank(),
                         modifier = Modifier
@@ -464,7 +986,10 @@ private fun ChallengesList(
                             .height(48.dp),
                         shape = RoundedCornerShape(14.dp),
                     ) {
-                        Text("ادخل التحدي")
+                        Text(
+                            text = if (isSubmitting) "بيدخل…" else "انضم إلى التحدي",
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -472,7 +997,12 @@ private fun ChallengesList(
 
         if (challengesState is UiState.Loading) {
             item {
-                Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     CircularProgressIndicator(strokeWidth = 2.5.dp)
                 }
             }
@@ -480,20 +1010,48 @@ private fun ChallengesList(
 
         if (challengesState is UiState.Error) {
             item {
-                Text(
-                    text = challengesState.message,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = (challengesState as UiState.Error).message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Text(
+                            text = "لو التحديات مش ظاهرة، جرّب تحديث القائمة.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
             }
         }
 
         item {
-            Text(
-                text = "تحديات مفتوحة تقدر تقبلها (${openForMe.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Person,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "التحديات المفتوحة (${openForMe.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
         }
 
         if (openForMe.isEmpty()) {
@@ -509,23 +1067,35 @@ private fun ChallengesList(
                 ChallengeCard(
                     challenge = challenge,
                     isMine = false,
-                    canDelete = isAdmin || challenge.createdBy == currentUserId || challenge.opponentId == currentUserId,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
+                    canDelete = isAdmin || challenge.createdBy == currentUserId || challenge.opponentId == currentUserId,
                     onDelete = { onDelete(challenge.id) },
+                    onCopyCode = { onCopyCode(challenge.id) },
+                    onShareCode = { onShareCode(challenge) },
                 )
             }
         }
 
         item {
             Spacer(Modifier.height(4.dp))
-            HorizontalDivider()
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "تحدياتي ونتايجها (${mine.size})",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.EmojiEvents,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "تحدياتي ونتائجها (${mine.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
         }
 
         if (mine.isEmpty()) {
@@ -541,10 +1111,12 @@ private fun ChallengesList(
                 ChallengeCard(
                     challenge = challenge,
                     isMine = true,
-                    canDelete = isAdmin || challenge.createdBy == currentUserId || challenge.opponentId == currentUserId,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
+                    canDelete = true,
                     onDelete = { onDelete(challenge.id) },
+                    onCopyCode = { onCopyCode(challenge.id) },
+                    onShareCode = { onShareCode(challenge) },
                 )
             }
         }
@@ -556,88 +1128,6 @@ private fun ChallengesList(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChallengeCard(
-    challenge: Challenge,
-    isMine: Boolean,
-    canDelete: Boolean,
-    isSubmitting: Boolean,
-    onPlay: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val opponentLabel = challenge.opponentName.ifBlank { "مستني طالب يقبل" }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = "${challenge.createdByName} × $opponentLabel",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${challenge.subject} • ${challenge.questionCount} سؤال • ${challenge.pointsPerQuestion} نقطة للسؤال",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "صاحب التحدي: ${challenge.challengerPoints} نقطة",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            when {
-                challenge.status == "FINISHED" -> {
-                    val winnerText = when {
-                        challenge.winnerId.isBlank() -> "تعادل"
-                        challenge.winnerId == challenge.createdBy -> "كسب ${challenge.createdByName}"
-                        else -> "كسب ${challenge.opponentName}"
-                    }
-                    Text(
-                        text = "${challenge.challengerPoints} : ${challenge.opponentPoints} — $winnerText",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-
-                isMine -> Text(
-                    text = "مستني صاحبك يدخل بالكود",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary,
-                )
-
-                else -> Unit
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!isMine && challenge.status == "OPEN") {
-                    Button(
-                        onClick = onPlay,
-                        enabled = !isSubmitting,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text(if (isSubmitting) "بيتحسب…" else "اقبل التحدي والعب")
-                    }
-                }
-                if (canDelete) {
-                    OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(12.dp)) {
-                        Text("حذف")
-                    }
-                }
             }
         }
     }
@@ -660,7 +1150,6 @@ private fun CreateChallengeForm(
     friendOnly: Boolean,
     onFriendOnlyChange: (Boolean) -> Unit,
     isGenerating: Boolean,
-    isSubmitting: Boolean,
     onManualEntry: () -> Unit,
     onGenerate: () -> Unit,
 ) {
@@ -765,22 +1254,13 @@ private fun CreateChallengeForm(
             )
         }
 
-        if (isSubmitting) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(
-                text = "بنحفظ التحدي ونبدأ…",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
         Button(
             onClick = onGenerate,
-            enabled = !isGenerating && !isSubmitting && topic.trim().isNotEmpty(),
+            enabled = !isGenerating && topic.trim().isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text("ولّد الأسئلة وابدأ", fontWeight = FontWeight.Bold)
         }
@@ -805,18 +1285,16 @@ private fun CreateChallengeForm(
 
 @Composable
 private fun ChallengeQuiz(
-    quiz: ChallengeQuizState,
+    questions: List<ChallengeQuestion>,
     isSubmitting: Boolean,
-    onSelect: (Int) -> Unit,
-    onConfirm: () -> Unit,
+    soloMode: Boolean,
+    onGradeEssay: (ChallengeQuestion, String, (EssayGrade) -> Unit) -> Unit,
     onCancel: () -> Unit,
+    onFinished: (score: Long, points: Long, seconds: Long) -> Unit,
 ) {
-    val question = quiz.question
-    if (question == null) {
+    if (questions.isEmpty()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
+            modifier = Modifier.fillMaxSize().padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -827,6 +1305,77 @@ private fun ChallengeQuiz(
         return
     }
 
+    var index by remember { mutableStateOf(0) }
+    var selected by remember { mutableStateOf<Int?>(null) }
+    var answered by remember { mutableStateOf(false) }
+    var timedOut by remember { mutableStateOf(false) }
+    var secondsLeft by remember { mutableStateOf(SECONDS_PER_QUESTION) }
+    var score by remember { mutableStateOf(0L) }
+    var points by remember { mutableStateOf(0L) }
+    // حالة السؤال المقالي: نص الإجابة، تصحيح الذكاء الاصطناعي، وعلامة إنه بيتصحّح دلوقتي.
+    var essayText by remember { mutableStateOf("") }
+    var essayGrade by remember { mutableStateOf<EssayGrade?>(null) }
+    var grading by remember { mutableStateOf(false) }
+    val startedAt = remember { System.currentTimeMillis() }
+    val question = questions[index]
+    val isEssay = question.format == "essay"
+    val questionSeconds = if (isEssay) ESSAY_SECONDS else SECONDS_PER_QUESTION
+
+    // بنسلّم إجابة المقالي للتصحيح. لو الإجابة فاضية بنسجّل صفر من غير ما نكلّم النموذج.
+    fun submitEssayAnswer() {
+        answered = true
+        val text = essayText.trim()
+        if (text.isEmpty()) {
+            essayGrade = EssayGrade(score = 0, verdict = "مفيش إجابة، السؤال فاضي.", modelAnswer = question.modelAnswer)
+            return
+        }
+        grading = true
+        onGradeEssay(question, text) { grade ->
+            essayGrade = grade
+            grading = false
+            if (grade.passed) score += 1L
+            points += grade.score.toLong()
+        }
+    }
+
+    // عداد لكل سؤال لوحده.
+    LaunchedEffect(index) {
+        secondsLeft = questionSeconds
+        timedOut = false
+        essayText = ""
+        essayGrade = null
+        grading = false
+        // الامتحان الفردي من كتاب من غير وقت، عشان المقالي محتاج تركيز مش استعجال.
+        if (soloMode) return@LaunchedEffect
+        while (secondsLeft > 0 && !answered) {
+            delay(1_000L)
+            if (!answered) secondsLeft -= 1
+        }
+        if (secondsLeft <= 0 && !answered) {
+            timedOut = true
+            if (question.format == "essay") {
+                submitEssayAnswer()
+            } else {
+                answered = true
+                // الوقت خلص: بنقفل السؤال، بنسيب الإجابة الصح ظاهرة لحظة، وبعدين
+                // بننقل لوحدنا للسؤال اللي بعده بدل ما نستنى الطالب يدوس.
+                val timedIndex = index
+                delay(TIMEOUT_PAUSE_MS)
+                if (index == timedIndex && timedOut) {
+                    if (timedIndex == questions.lastIndex) {
+                        val seconds = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
+                        onFinished(score, points, seconds)
+                    } else {
+                        index = timedIndex + 1
+                        selected = null
+                        answered = false
+                        timedOut = false
+                    }
+                }
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -835,7 +1384,7 @@ private fun ChallengeQuiz(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         LinearProgressIndicator(
-            progress = { (quiz.index + 1).toFloat() / quiz.questions.size.toFloat() },
+            progress = { (index + 1).toFloat() / questions.size.toFloat() },
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
@@ -844,19 +1393,19 @@ private fun ChallengeQuiz(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "سؤال ${quiz.index + 1} من ${quiz.questions.size}",
+                text = "سؤال ${index + 1} من ${questions.size}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 text = when {
-                    quiz.timedOut -> "الوقت خلص"
-                    quiz.answered -> "تم تأكيد الإجابة"
-                    else -> "⏱ ${quiz.secondsLeft} ثانية"
+                    soloMode -> "امتحان فردي بدون وقت"
+                    answered -> "الوقت خلص"
+                    else -> "⏱ ${secondsLeft} ثانية"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (!quiz.answered && quiz.secondsLeft <= 10) {
+                color = if (!soloMode && secondsLeft <= 10 && !answered) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.primary
@@ -868,65 +1417,157 @@ private fun ChallengeQuiz(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
         )
+        if (question.page > 0) {
+            Text(
+                text = "من صفحة ${question.page}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
 
-        question.options.forEachIndexed { optionIndex, option ->
-            val isCorrect = optionIndex.toLong() == question.correctIndex
-            val chosen = quiz.selected == optionIndex
-            val container = when {
-                !quiz.answered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                isCorrect -> MaterialTheme.colorScheme.primaryContainer
-                chosen -> MaterialTheme.colorScheme.errorContainer
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-            }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = container,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        if (isEssay) {
+            OutlinedTextField(
+                value = essayText,
+                onValueChange = { if (!answered) essayText = it },
+                enabled = !answered,
+                label = { Text("اكتب إجابتك بالتفصيل") },
+                minLines = 5,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                TextButton(
-                    enabled = !quiz.answered,
-                    onClick = { onSelect(optionIndex) },
+            )
+            if (grading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "الذكاء الاصطناعي بيصحّح إجابتك…",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            essayGrade?.let { grade ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (grade.passed) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = option,
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "تصحيح الذكاء الاصطناعي: ${grade.score} من ${grade.maxScore}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (grade.verdict.isNotBlank()) {
+                            Text(grade.verdict, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (grade.missing.isNotEmpty()) {
+                            Text(
+                                text = "ناقص في إجابتك: ${grade.missing.joinToString(" • ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        if (grade.modelAnswer.isNotBlank()) {
+                            Text(
+                                text = "إجابة نموذجية: ${grade.modelAnswer}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            question.options.forEachIndexed { optionIndex, option ->
+                val isCorrect = optionIndex.toLong() == question.correctIndex
+                val chosen = selected == optionIndex
+                val container = when {
+                    !answered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    isCorrect -> MaterialTheme.colorScheme.primaryContainer
+                    chosen -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = container,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(
+                        enabled = !answered,
+                        onClick = { selected = optionIndex },
                         modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Start,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                    ) {
+                        Text(
+                            text = option,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Start,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
         }
 
-        if (quiz.answered && question.explanation.isNotBlank()) {
+        if (!isEssay && answered && question.explanation.isNotBlank()) {
             Text(
                 text = question.explanation,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (quiz.timedOut) {
+        if (timedOut) {
             Text(
-                text = "الوقت خلص على السؤال ده، وبنجهز السؤال اللي بعده.",
+                text = "الوقت خلص على السؤال ده.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.error,
             )
         }
 
         Button(
-            enabled = !isSubmitting && (quiz.answered || quiz.selected != null),
-            onClick = onConfirm,
+            enabled = !isSubmitting && !grading,
+            onClick = {
+                if (!answered) {
+                    if (isEssay) {
+                        submitEssayAnswer()
+                    } else {
+                        val chosen = selected
+                        val correct = chosen != null && chosen.toLong() == question.correctIndex
+                        if (correct) {
+                            score += 1L
+                            points += question.points
+                        }
+                        answered = true
+                    }
+                } else {
+                    if (index == questions.lastIndex) {
+                        val seconds = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
+                        onFinished(score, points, seconds)
+                    } else {
+                        index += 1
+                        selected = null
+                        answered = false
+                        timedOut = false
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text(
                 text = when {
-                    isSubmitting -> "بيتحسب…"
-                    !quiz.answered -> "تأكيد الإجابة"
-                    quiz.isLastQuestion -> "خلّص التحدي"
+                    grading -> "بيتصحّح…"
+                    !answered -> if (isEssay) "سلّم الإجابة" else "تأكيد الإجابة"
+                    index == questions.lastIndex -> "خلّص التحدي"
                     else -> "السؤال اللي بعده"
                 },
                 fontWeight = FontWeight.Bold,
@@ -1095,8 +1736,8 @@ private fun ManualQuestionsEditor(
             enabled = added.isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text("ابدأ التحدي بالأسئلة دي", fontWeight = FontWeight.Bold)
         }
@@ -1108,10 +1749,8 @@ private fun ManualQuestionsEditor(
 
 @Composable
 private fun ResultView(
-    outcome: ChallengeOutcome?,
+    result: ChallengeResult?,
     shareText: String?,
-    isSubmitting: Boolean,
-    onRetrySave: () -> Unit,
     onShare: (String) -> Unit,
     onDone: () -> Unit,
 ) {
@@ -1130,59 +1769,34 @@ private fun ResultView(
             modifier = Modifier.size(56.dp),
         )
         Text(
-            text = when (outcome?.won) {
+            text = when (result?.won) {
                 true -> "مبروك! كسبت التحدي 🎉"
                 false -> "خسرت التحدي، جرّب تاني"
-                null -> if (outcome?.code != null) "تم نشر التحدي" else "خلصت التحدي"
+                null -> if (result?.solo == true) "خلصت الامتحان" else "تم نشر التحدي"
             },
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
-        if (outcome != null) {
+        if (result != null) {
             Text(
-                text = "${outcome.score} من ${outcome.total} صح • ${outcome.points} نقطة • ${outcome.seconds} ثانية",
+                text = "${result.score} من ${result.total} صح • ${result.points} نقطة • ${result.seconds} ثانية",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         }
 
-        if (outcome != null && !outcome.saved) {
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = "النتيجة دي معمولة على جهازك ولسه ما اتسجلتش على السيرفر. جرّب تحفظها تاني.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-            Button(
-                onClick = onRetrySave,
-                enabled = !isSubmitting,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp),
-                shape = RoundedCornerShape(14.dp),
-            ) {
-                Text(if (isSubmitting) "بيتحفظ…" else "حفظ النتيجة تاني", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (shareText != null && outcome?.saved == true) {
+        if (shareText != null) {
             Button(
                 onClick = { onShare(shareText) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .height(48.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text("ابعت الكود لصاحبك")
             }
         }
@@ -1191,11 +1805,11 @@ private fun ResultView(
             onClick = onDone,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp),
+                .height(48.dp),
             shape = RoundedCornerShape(14.dp),
         ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             Text("رجوع للتحديات")
         }
     }

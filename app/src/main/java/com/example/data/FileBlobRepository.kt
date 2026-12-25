@@ -19,6 +19,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
@@ -31,6 +32,8 @@ object FileBlobLimits {
     const val MAX_INLINE_BASE64_CHARS = 500_000
     const val MAX_AUDIO_DURATION_SEC = 600L // 10 minutes
     const val UPLOAD_PARALLELISM = 3
+    // Buffer used when copying a picked document to disk. Keeps peak memory flat for big PDFs.
+    const val STREAM_BUFFER_BYTES = 64 * 1024
 }
 
 data class UploadedBlob(
@@ -145,34 +148,147 @@ class FileBlobRepository(
         mime: String,
         onProgress: (uploadedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
     ): Result<UploadedBlob> = withContext(Dispatchers.IO) {
+        var tempFile: File? = null
         try {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16_384)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    total += read
-                    if (total > FileBlobLimits.MAX_TOTAL_BYTES) {
-                        error("حجم الملف أكبر من 50 ميجابايت. للملفات الأكبر يمكنك وضع رابط Google Drive مباشر.")
+            val uid = requireUserId()
+            val cleanName = displayName.trim().ifBlank { "file.bin" }.take(160)
+            val cleanMime = mime.trim().ifBlank { "application/octet-stream" }.take(100)
+
+            // Copy the picked document to a temp file first, in small buffers, so a 40 MB PDF
+            // never sits in RAM twice. The chunks are then read back from disk one at a time.
+            val uploadDir = File(context.cacheDir, "blob_upload").apply { mkdirs() }
+            val tmp = File.createTempFile("upload_", ".bin", uploadDir)
+            tempFile = tmp
+            val sizeBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(FileBlobLimits.STREAM_BUFFER_BYTES)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > FileBlobLimits.MAX_TOTAL_BYTES) {
+                            error("حجم الملف أكبر من 50 ميجابايت. للملفات الأكبر يمكنك وضع رابط Google Drive مباشر.")
+                        }
+                        out.write(buf, 0, read)
                     }
-                    out.write(buf, 0, read)
+                    total
                 }
-                out.toByteArray()
             } ?: error("تعذر قراءة الملف المختار.")
-            uploadBytes(
-                kind = kind,
-                name = displayName,
-                mime = mime,
-                bytes = bytes,
-                onProgress = onProgress,
+
+            require(sizeBytes > 0L) { "الملف المختار فارغ." }
+
+            Result.success(
+                uploadFileStreaming(
+                    uid = uid,
+                    kind = kind,
+                    name = cleanName,
+                    mime = cleanMime,
+                    file = tmp,
+                    sizeBytes = sizeBytes,
+                    durationSec = 0L,
+                    onProgress = onProgress,
+                ),
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            tempFile?.let { runCatching { it.delete() } }
         }
+    }
+
+    /**
+     * Same chunk layout as [uploadBytes], but every chunk is read from [file] on demand,
+     * so memory stays at a few hundred KB no matter how big the document is.
+     */
+    private suspend fun uploadFileStreaming(
+        uid: String,
+        kind: String,
+        name: String,
+        mime: String,
+        file: File,
+        sizeBytes: Long,
+        durationSec: Long,
+        onProgress: (uploadedChunks: Int, totalChunks: Int) -> Unit,
+    ): UploadedBlob {
+        val blobId = "b_${UUID.randomUUID().toString().replace("-", "").take(24)}"
+        val totalChunks = ceil(sizeBytes.toDouble() / FileBlobLimits.CHUNK_RAW_BYTES.toDouble()).toInt()
+        require(totalChunks in 1..FileBlobLimits.MAX_CHUNKS) {
+            "عدد أجزاء الملف كبير جداً. يرجى اختيار ملف أصغر أو إرفاق رابط خارجي."
+        }
+
+        val metaRef = blobsCollection.document(blobId)
+        val metaPayload = buildMap<String, Any> {
+            put("ownerId", uid)
+            put("kind", kind)
+            put("name", name)
+            put("mime", mime)
+            put("chunkCount", totalChunks)
+            put("totalBytes", sizeBytes)
+            if (durationSec > 0L) {
+                put("durationSec", durationSec.coerceIn(0L, 3600L))
+            }
+            put("createdAt", FieldValue.serverTimestamp())
+        }
+        metaRef.set(metaPayload).await()
+
+        try {
+            var uploadedCount = 0
+            val indices = (0 until totalChunks).toList()
+            for (batch in indices.chunked(FileBlobLimits.UPLOAD_PARALLELISM)) {
+                coroutineScope {
+                    batch.map { idx ->
+                        async {
+                            val start = idx.toLong() * FileBlobLimits.CHUNK_RAW_BYTES.toLong()
+                            val length = minOf(
+                                sizeBytes - start,
+                                FileBlobLimits.CHUNK_RAW_BYTES.toLong(),
+                            ).toInt()
+                            val raw = readRange(file, start, length)
+                            val chunkB64 = Base64.encodeToString(raw, Base64.NO_WRAP)
+                            val chunkPayload = mapOf(
+                                "ownerId" to uid,
+                                "index" to idx,
+                                "data" to chunkB64,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                            )
+                            metaRef.collection("chunks").document(idx.toString()).set(chunkPayload).await()
+                        }
+                    }.awaitAll()
+                }
+                uploadedCount += batch.size
+                onProgress(uploadedCount, totalChunks)
+            }
+        } catch (e: Exception) {
+            runCatching { metaRef.delete().await() }
+            throw e
+        }
+
+        return UploadedBlob(
+            blobId = blobId,
+            name = name,
+            mime = mime,
+            sizeBytes = sizeBytes,
+            durationSec = durationSec,
+        )
+    }
+
+    /** Reads exactly [length] bytes at [start] without holding the rest of the file in memory. */
+    private fun readRange(file: File, start: Long, length: Int): ByteArray {
+        val buffer = ByteArray(length)
+        FileInputStream(file).use { stream ->
+            stream.channel.position(start)
+            var offset = 0
+            while (offset < length) {
+                val read = stream.read(buffer, offset, length - offset)
+                if (read <= 0) break
+                offset += read
+            }
+            require(offset == length) { "تعذر قراءة جزء من الملف المختار." }
+        }
+        return buffer
     }
 
     /**

@@ -4,15 +4,19 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccountStatus
+import com.example.data.AiRepository
 import com.example.data.AiScheduleSuggestion
 import com.example.data.AppRepository
+import com.example.data.BaccalaureateDefaults
 import com.example.data.BacklogLesson
+import com.example.data.DailyPlan
 import com.example.data.LessonPriority
 import com.example.data.LessonStatus
 import com.example.data.LiveAppConfig
 import com.example.data.PublicResource
 import com.example.data.ScheduleItem
 import com.example.data.StudySession
+import com.example.data.StudyStats
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.friendlyArabicFirestoreError
@@ -35,6 +39,7 @@ class MainViewModel(
     private val repository: AppRepository,
     val currentUserId: String,
     private val defaultDisplayName: String,
+    private val aiRepository: AiRepository = AiRepository(),
 ) : ViewModel() {
 
     private val _isAdmin = MutableStateFlow(false)
@@ -63,6 +68,164 @@ class MainViewModel(
             }
         _isPrimaryOwner.value = repository.checkIsPrimaryOwner(currentUserId)
         _isAdmin.value = repository.checkIsAdmin(currentUserId)
+    }
+
+    // ===== خطة مذاكرة اليوم =====
+
+    /** رقم اليوم المحلي اللي خطة النهاردة متخزنة عليه. */
+    private val planEpochDay = MutableStateFlow(StudyStats.epochDayOf(System.currentTimeMillis()))
+
+    private val _dailyPlan = MutableStateFlow<DailyPlan?>(null)
+    val dailyPlan: StateFlow<DailyPlan?> = _dailyPlan.asStateFlow()
+
+    private val _planLoading = MutableStateFlow(true)
+    val planLoading: StateFlow<Boolean> = _planLoading.asStateFlow()
+
+    private val _planGenerating = MutableStateFlow(false)
+    val planGenerating: StateFlow<Boolean> = _planGenerating.asStateFlow()
+
+    /**
+     * رسالة عربية جاهزة لو قراءة الخطة اتقفلت (صلاحيات أو شبكة)، عشان الشاشة تعرض تنبيه
+     * وزر إعادة محاولة بدل تحميل ما بيخلصش أبداً.
+     */
+    private val _planError = MutableStateFlow<String?>(null)
+    val planError: StateFlow<String?> = _planError.asStateFlow()
+
+    /** عدد كتابات الخطة الشغالة، عشان تحديث السيرفر القديم ما يمسحش التبديل اللي المستخدم لسه عمله. */
+    private var planWritesInFlight = 0
+
+    init {
+        viewModelScope.launch {
+            planEpochDay
+                .flatMapLatest { day -> repository.observeDailyPlan(currentUserId, day) }
+                .catch { error ->
+                    val root = error.unwrapFirestoreOrRethrow()
+                    Log.w(TAG, "Error observing daily plan", root)
+                    _planLoading.value = false
+                    _planError.value = friendlyArabicFirestoreError(root)
+                }
+                .collect { incoming ->
+                    _planLoading.value = false
+                    _planError.value = null
+                    if (planWritesInFlight > 0) return@collect
+                    _dailyPlan.value = incoming
+                }
+        }
+    }
+
+    /** لو التطبيق فتح قبل نص الليل وفضل مفتوح بعده، بننقل الخطة ليوم جديد. */
+    fun refreshPlanDay() {
+        val today = StudyStats.epochDayOf(System.currentTimeMillis())
+        if (today != planEpochDay.value) {
+            _planLoading.value = true
+            planEpochDay.value = today
+        }
+    }
+
+    private fun subjectsForTrack(track: String): List<String> = when {
+        track.contains("رياضة") -> listOf(
+            "لغة عربية", "لغة إنجليزية", "رياضيات", "فيزياء", "كيمياء", "لغة ثانية", "تربية دينية",
+        )
+        track.contains("أدبي") -> listOf(
+            "لغة عربية", "لغة إنجليزية", "تاريخ", "جغرافيا", "فلسفة", "لغة ثانية", "تربية دينية",
+        )
+        else -> listOf(
+            "لغة عربية", "لغة إنجليزية", "فيزياء", "كيمياء", "أحياء", "جيولوجيا", "لغة ثانية", "تربية دينية",
+        )
+    }
+
+    fun generateTodayPlan() {
+        if (_planGenerating.value) return
+        refreshPlanDay()
+        viewModelScope.launch {
+            _planGenerating.value = true
+            try {
+                val profile = (profileState.value as? UiState.Success)?.data
+                val sessions = (sessionsState.value as? UiState.Success)?.data.orEmpty()
+                val lessons = (lessonsState.value as? UiState.Success)?.data.orEmpty()
+                val today = planEpochDay.value
+                val track = profile?.studentTrack?.trim().orEmpty()
+                    .ifBlank { BaccalaureateDefaults.tracks.first() }
+                val examDaysLeft = profile?.examDateEpochDays?.takeIf { it > today }?.minus(today)
+                val pending = lessons
+                    .filter { it.statusEnum == LessonStatus.PENDING }
+                    .sortedWith(
+                        compareBy<BacklogLesson> { it.priorityEnum.ordinal }
+                            .thenBy { it.createdAt?.seconds ?: Long.MAX_VALUE },
+                    )
+                val goal = profile?.dailyGoalMinutes?.takeIf { it in 30L..900L } ?: 180L
+                aiRepository.generateDailyPlan(
+                    track = track,
+                    subjects = subjectsForTrack(track),
+                    examDaysLeft = examDaysLeft,
+                    pendingLessons = pending,
+                    lastSevenDaysMinutes = StudyStats.lastDaysMinutes(sessions, 7, today),
+                    dailyGoalMinutes = goal,
+                )
+                    .onSuccess { plan ->
+                        persistPlan(
+                            plan = plan.copy(epochDay = today),
+                            restoreOnFailure = _dailyPlan.value,
+                            failurePrefix = "مش قادر أحفظ خطة النهاردة: ",
+                        )
+                    }
+                    .onFailure { err ->
+                        _snackbarMessage.value = "مش قادر أجهّز الخطة: " + friendlyArabicFirestoreError(err)
+                    }
+            } finally {
+                _planGenerating.value = false
+            }
+        }
+    }
+
+    /** تبديل المهمة بيتحسّ فوراً، والكتابة بعدها؛ ولو الكتابة اترفضت بنرجّع الشكل زي ما كان. */
+    fun togglePlanTask(index: Int) {
+        val current = _dailyPlan.value ?: return
+        if (index !in current.tasks.indices) return
+        val flipped = current.copy(
+            tasks = current.tasks.mapIndexed { i, task ->
+                if (i == index) task.copy(done = !task.done) else task
+            },
+        )
+        viewModelScope.launch {
+            persistPlan(
+                plan = flipped,
+                restoreOnFailure = current,
+                failurePrefix = "مش قادر أحفظ التعديل: ",
+            )
+        }
+    }
+
+    private suspend fun persistPlan(plan: DailyPlan, restoreOnFailure: DailyPlan?, failurePrefix: String) {
+        _dailyPlan.value = plan
+        planWritesInFlight++
+        try {
+            val result = repository.saveDailyPlan(currentUserId, plan)
+            if (result.isFailure) {
+                _dailyPlan.value = restoreOnFailure
+                _snackbarMessage.value = failurePrefix + friendlyArabicFirestoreError(
+                    result.exceptionOrNull() ?: IllegalStateException("فشل الحفظ"),
+                )
+            }
+        } finally {
+            planWritesInFlight--
+        }
+    }
+
+    /** لو الطالب مالوش تاريخ امتحان، بنسأله عنه ونحفظه من غير ما نغيّر باقي بياناته. */
+    fun setExamDate(epochDays: Long) {
+        val profile = (profileState.value as? UiState.Success)?.data ?: return
+        runMutation("تم حفظ تاريخ الامتحان") {
+            repository.updateProfile(
+                userId = currentUserId,
+                displayName = profile.displayName,
+                studentTrack = profile.studentTrack,
+                dailyGoalMinutes = profile.dailyGoalMinutes,
+                examDateEpochDays = epochDays,
+                schoolName = profile.schoolName,
+                preferredDarkMode = profile.preferredDarkMode,
+            )
+        }
     }
 
     private fun Throwable.unwrapFirestoreOrRethrow(): Throwable {

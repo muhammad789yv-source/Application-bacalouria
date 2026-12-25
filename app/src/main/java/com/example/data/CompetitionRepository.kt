@@ -8,6 +8,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +17,11 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+/** سقوف القراءة: من غيرها كل لقطة كانت بتحمّل المجموعة كلها. */
+private const val MAX_COMPETITIONS = 100L
+private const val MAX_COMPETITION_QUESTIONS = 200L
+private const val MAX_LEADERBOARD_ENTRIES = 200L
 
 class CompetitionRepository(
     private val db: FirebaseFirestore,
@@ -42,9 +48,9 @@ class CompetitionRepository(
     fun observeCompetitions(userId: String, includeInactive: Boolean): Flow<List<Competition>> = flow {
         val path = "competitions"
         val query = if (includeInactive) {
-            db.collection(path)
+            db.collection(path).limit(MAX_COMPETITIONS)
         } else {
-            db.collection(path).whereEqualTo("active", true)
+            db.collection(path).whereEqualTo("active", true).limit(MAX_COMPETITIONS)
         }
         emitAll(
             query.snapshots()
@@ -69,6 +75,7 @@ class CompetitionRepository(
         emitAll(
             db.collection("competitions").document(competitionId)
                 .collection("questions")
+                .limit(MAX_COMPETITION_QUESTIONS)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -91,6 +98,9 @@ class CompetitionRepository(
         emitAll(
             db.collection("competitions").document(competitionId)
                 .collection("entries")
+                // بنجيب أعلى النقاط بس، عشان اللوحة متبقاش بتقرا كل المشاركات مع كل تحديث.
+                .orderBy("pointsEarned", Query.Direction.DESCENDING)
+                .limit(MAX_LEADERBOARD_ENTRIES)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
