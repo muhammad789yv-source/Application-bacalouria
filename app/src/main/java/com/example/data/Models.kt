@@ -152,6 +152,49 @@ data class StudySession(
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
+/**
+ * تجميع جلسات المذاكرة بالأيام. شاشة اليوم وملف الطالب والتقرير الأسبوعي
+ * كلهم بيستخدموا الحساب ده، عشان الأرقام تبقى واحدة في كل مكان.
+ */
+object StudyStats {
+
+    /** رقم اليوم المحلي (منذ 1970) للوقت ده، بنفس حساب currentEpochDay في StudyHelpers. */
+    fun epochDayOf(millis: Long): Long {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = millis
+        val localMillis = cal.timeInMillis + cal.timeZone.getOffset(cal.timeInMillis)
+        return java.util.concurrent.TimeUnit.MILLISECONDS.toDays(localMillis)
+    }
+
+    fun epochDayOf(session: StudySession): Long? =
+        session.createdAt?.toDate()?.time?.let { epochDayOf(it) }
+
+    /** إجمالي دقائق كل يوم. */
+    fun minutesByDay(sessions: List<StudySession>): Map<Long, Long> =
+        sessions
+            .mapNotNull { session ->
+                val day = epochDayOf(session) ?: return@mapNotNull null
+                day to session.durationMinutes.coerceAtLeast(0L)
+            }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, minutes) -> minutes.sum() }
+
+    fun minutesOnDay(sessions: List<StudySession>, epochDay: Long): Long =
+        sessions.sumOf { session ->
+            if (epochDayOf(session) == epochDay) session.durationMinutes.coerceAtLeast(0L) else 0L
+        }
+
+    /** دقائق آخر [days] يوم شامل النهاردة، الأقدم الأول — أساس التقرير الأسبوعي. */
+    fun lastDaysMinutes(sessions: List<StudySession>, days: Int, todayEpoch: Long): List<Pair<Long, Long>> {
+        val wanted = days.coerceIn(1, 90)
+        val byDay = minutesByDay(sessions)
+        return (wanted - 1 downTo 0).map { offset ->
+            val day = todayEpoch - offset
+            day to (byDay[day] ?: 0L)
+        }
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class LiveAppConfig(

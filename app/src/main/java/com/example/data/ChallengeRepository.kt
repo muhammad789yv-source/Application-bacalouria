@@ -18,6 +18,12 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
 
 /**
+ * أقصى عدد أسئلة في التحدي الواحد. الرقم ده هو نفس أقصى مجموعة بيولّدها الذكاء الاصطناعي
+ * من كتاب (40)، وكان قبل كده 10 فالأسئلة الزيادة كانت بتتشال في صمت والنتيجة تتقصّر معاها.
+ */
+private const val MAX_CHALLENGE_QUESTIONS = 40
+
+/**
  * تحدي بين طالبين على نفس الأسئلة.
  *
  * صاحب التحدي بيكتب اسمه واسم صاحبه، بيلعب الأول، ونتيجته بتتحفظ مع التحدي.
@@ -142,7 +148,7 @@ class ChallengeRepository(
             val uid = requireUserId()
             val valid = questions
                 .filter { it.question.trim().length >= 3 && it.options.size >= 2 && it.options.all { o -> o.isNotBlank() } }
-                .take(10)
+                .take(MAX_CHALLENGE_QUESTIONS)
             require(valid.isNotEmpty()) {
                 "الأسئلة اللي اتولدت مش صالحة للحفظ (${questions.size} سؤال). جرّب توليدها تاني."
             }
@@ -283,7 +289,7 @@ class ChallengeRepository(
         val path = "challenges/$challengeId"
         return try {
             requireUserId()
-            val safeScore = score.coerceIn(0L, 10L)
+            val safeScore = score.coerceIn(0L, MAX_CHALLENGE_QUESTIONS.toLong())
             val safePoints = points.coerceIn(0L, 50_000L)
             val updates = hashMapOf<String, Any>(
                 "status" to "OPEN",

@@ -75,7 +75,6 @@ import com.example.data.BacklogLesson
 import com.example.data.LessonPriority
 import com.example.data.LessonStatus
 import com.example.data.StudySession
-import com.example.data.StudyStats
 import com.example.data.LiveAppConfig
 import com.example.data.ScheduleItem
 import com.example.data.ScheduleStatus
@@ -1388,4 +1387,45 @@ private fun WeeklyReportDialog(
             TextButton(onClick = onClose) { Text("تمام") }
         },
     )
+}
+
+/**
+ * حسابات أيام المذاكرة اللي التقرير الأسبوعي بيعتمد عليها.
+ * نسخة محلية هنا عشان الشاشة تشتغل على النسخة الحالية من Models.kt من غير ما تطلب ملف تاني.
+ */
+private object StudyStats {
+
+    /** رقم اليوم المحلي (منذ 1970) للوقت ده. */
+    fun epochDayOf(millis: Long): Long {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = millis
+        val localMillis = cal.timeInMillis + cal.timeZone.getOffset(cal.timeInMillis)
+        return java.util.concurrent.TimeUnit.MILLISECONDS.toDays(localMillis)
+    }
+
+    fun epochDayOf(session: StudySession): Long? =
+        session.createdAt?.toDate()?.time?.let { epochDayOf(it) }
+
+    fun minutesByDay(sessions: List<StudySession>): Map<Long, Long> =
+        sessions
+            .mapNotNull { session ->
+                val day = epochDayOf(session) ?: return@mapNotNull null
+                day to session.durationMinutes.coerceAtLeast(0L)
+            }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, minutes) -> minutes.sum() }
+
+    fun minutesOnDay(sessions: List<StudySession>, epochDay: Long): Long =
+        sessions.sumOf { session ->
+            if (epochDayOf(session) == epochDay) session.durationMinutes.coerceAtLeast(0L) else 0L
+        }
+
+    fun lastDaysMinutes(sessions: List<StudySession>, days: Int, todayEpoch: Long): List<Pair<Long, Long>> {
+        val wanted = days.coerceIn(1, 90)
+        val byDay = minutesByDay(sessions)
+        return (wanted - 1 downTo 0).map { offset ->
+            val day = todayEpoch - offset
+            day to (byDay[day] ?: 0L)
+        }
+    }
 }

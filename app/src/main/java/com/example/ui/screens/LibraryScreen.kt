@@ -62,6 +62,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1140,7 +1141,17 @@ private fun ColumnScope.BotLibraryTab(
     }
 
     val openSaved: (BotSavedBook) -> Unit = { saved ->
-        onOpenLocalPdf(LocalPdfItem(uriString = saved.uriString, title = saved.title))
+        // ممكن الطالب يمسح الملف من التنزيلات، فبنشوفه موجود فعلاً قبل ما نفتح.
+        val exists = runCatching {
+            context.contentResolver.openFileDescriptor(Uri.parse(saved.uriString), "r")?.use { true } ?: false
+        }.getOrDefault(false)
+        if (exists) {
+            onOpenLocalPdf(LocalPdfItem(uriString = saved.uriString, title = saved.title))
+        } else {
+            savedBooks = savedBooks.filterNot { it.id == saved.id }
+            BotDownloadsStore.save(context, savedBooks)
+            onNotify("ملف «${saved.title}» مش موجود في التنزيلات. نزّله تاني.")
+        }
     }
 
     val openInBot: (BotBook) -> Unit = { book ->
@@ -1478,6 +1489,10 @@ private fun ColumnScope.BotLibraryTab(
                             savedBooks.firstOrNull { it.id == book.id }?.let(openSaved)
                         },
                         onOpenInBot = { openInBot(book) },
+                        onRetryDownload = {
+                            tooBigIds = tooBigIds - book.id
+                            requestDownload(book)
+                        },
                         onQuiz = if (onQuizBook != null) {
                             { startQuiz(book) }
                         } else {
@@ -1500,6 +1515,7 @@ private fun BotBookCard(
     onDownload: () -> Unit,
     onOpen: () -> Unit,
     onOpenInBot: () -> Unit,
+    onRetryDownload: () -> Unit = {},
     onQuiz: (() -> Unit)? = null,
 ) {
     Card(
@@ -1568,7 +1584,13 @@ private fun BotBookCard(
                 ) {
                     Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("متاح من البوت", fontWeight = FontWeight.Bold)
+                    Text("أكبر من 20 ميجا — متاح من البوت", fontWeight = FontWeight.Bold)
+                }
+                TextButton(
+                    onClick = onRetryDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("جرّب التنزيل تاني", style = MaterialTheme.typography.labelMedium)
                 }
             } else {
                 Button(

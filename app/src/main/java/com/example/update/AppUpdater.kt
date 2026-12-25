@@ -51,17 +51,34 @@ object AppUpdater {
     private val VERSION_CODE_REGEX = Regex("versionCode\\s*:\\s*(\\d+)")
 
     /**
-     * Returns the newer release, or null when this build is up to date or the check failed.
-     * GitHub allows 60 anonymous calls an hour per network, so a busy shared network can
-     * answer 403; we try a few times before giving up quietly.
+     * نتيجة آخر فحص بتتخزن ساعة. الطالب اللي بيفتح التطبيق عشرين مرة في اليوم
+     * ماكانش بيستنزف حد GitHub (60 طلب في الساعة للشبكة الواحدة).
      */
-    suspend fun checkForUpdate(): UpdateInfo? {
-        repeat(3) { attempt ->
-            val found = checkOnce()
-            if (found != null) return found
-            if (attempt < 2) delay(1500L * (attempt + 1))
+    private const val KEY_LAST_CHECK_AT = "last_check_at_ms"
+    private const val KEY_LAST_CHECK_VERSION = "last_check_version"
+    private const val CHECK_CACHE_MS = 60L * 60L * 1000L
+
+    /**
+     * Returns the newer release, or null when this build is up to date or the check failed.
+     * One attempt only, and a result from the last hour is reused unless [force] is set.
+     */
+    suspend fun checkForUpdate(context: Context, force: Boolean = false): UpdateInfo? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val lastCheck = prefs.getLong(KEY_LAST_CHECK_AT, 0L)
+            val age = now - lastCheck
+            if (lastCheck > 0L && age in 0 until CHECK_CACHE_MS) {
+                // آخر فحص كان قريب ومفيش تحديث، فمفيش داعي نكلم الشبكة تاني.
+                if (prefs.getInt(KEY_LAST_CHECK_VERSION, 0) <= BuildConfig.VERSION_CODE) return null
+            }
         }
-        return null
+        val found = checkOnce()
+        prefs.edit()
+            .putLong(KEY_LAST_CHECK_AT, now)
+            .putInt(KEY_LAST_CHECK_VERSION, found?.versionCode ?: 0)
+            .apply()
+        return found
     }
 
     private suspend fun checkOnce(): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -205,7 +222,9 @@ object AppUpdater {
             )
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                // أيقونة مونوكروم من النظام: الأيقونة اللي كانت بتستخدم كانطباع اللونشير
+                // بتطلع مربع أبيض فاضي على أندرويد 8+.
+                .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle("تحديث جديد للتطبيق")
                 .setContentText("الإصدار #${info.versionCode} نزل. اضغط عشان تنزّله وتثبّته.")
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -248,7 +267,7 @@ object AppUpdater {
                 runCatching {
                     // نفس مسار الفحص بتاع فتح التطبيق، وبيشاركه نفس "آخر إصدار اتقال عليه"،
                     // فمستحيل الاتنين ينبهوا على نفس النسخة مرتين.
-                    val found = runBlocking { checkForUpdate() }
+                    val found = runBlocking { checkForUpdate(appContext, force = true) }
                     if (found != null) notifyUpdateAvailable(appContext, found)
                 }
                 jobFinished(params, false)

@@ -78,6 +78,8 @@ import com.example.data.BacklogLesson
 import com.example.data.LessonStatus
 import com.example.data.LiveAppConfig
 import com.example.data.ScheduleItem
+import com.example.data.StudySession
+import com.example.data.StudyStats
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
@@ -101,6 +103,7 @@ fun UserProfileScreen(
     profileState: UiState<UserProfile?>,
     lessonsState: UiState<List<BacklogLesson>>,
     schedulesState: UiState<List<ScheduleItem>>,
+    sessionsState: UiState<List<StudySession>> = UiState.Loading,
     liveConfig: LiveAppConfig,
     userEmail: String?,
     isAdmin: Boolean,
@@ -122,6 +125,7 @@ fun UserProfileScreen(
     val profile = (profileState as? UiState.Success)?.data
     val lessons = (lessonsState as? UiState.Success)?.data.orEmpty()
     val schedules = (schedulesState as? UiState.Success)?.data.orEmpty()
+    val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
 
     val totalLessons = lessons.size
     val completedLessons = lessons.count { it.statusEnum == LessonStatus.COMPLETED }
@@ -136,7 +140,9 @@ fun UserProfileScreen(
 
     val dailyGoalMinutes = max(30L, profile?.dailyGoalMinutes ?: 180L)
     val totalFocusMinutes = profile?.totalStudyMinutes ?: 0L
-    val goalProgress = (totalFocusMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
+    // شريط الهدف اليومي بيتقاس بدقايق النهاردة، مش برصيد العمر كله.
+    val todayFocusMinutes = StudyStats.minutesOnDay(sessions, todayEpoch)
+    val goalProgress = (todayFocusMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
 
     var displayName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "طالب بكالوريا") }
     var track by remember(profile?.studentTrack) { mutableStateOf(profile?.studentTrack ?: BaccalaureateDefaults.tracks.first()) }
@@ -480,7 +486,7 @@ fun UserProfileScreen(
                                 strokeCap = StrokeCap.Round,
                             )
                             Text(
-                                text = "الهدف اليومي: $totalFocusMinutes / $dailyGoalMinutes دقيقة",
+                                text = "الهدف اليومي: $todayFocusMinutes / $dailyGoalMinutes دقيقة",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.secondary,
                                 fontWeight = FontWeight.SemiBold,

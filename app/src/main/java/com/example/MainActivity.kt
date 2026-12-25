@@ -30,6 +30,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -167,10 +168,29 @@ private fun UpdateCheckHost(activity: Activity) {
     var status by remember { mutableStateOf<String?>(null) }
     var waitingForPermission by remember { mutableStateOf(false) }
 
+    // إذن الإشعارات كان بيتطلب من شاشة الإعدادات بس، فاللي مابيدخلش الإعدادات
+    // عمره ما كان بيوصله تنبيه تحديث على أندرويد 13+. بنطلبه مرة واحدة بس.
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val prefs = activity.getSharedPreferences("app_updates_prefs", android.content.Context.MODE_PRIVATE)
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                activity,
+                android.Manifest.permission.POST_NOTIFICATIONS,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted && !prefs.getBoolean("notif_permission_asked", false)) {
+                prefs.edit().putBoolean("notif_permission_asked", true).apply()
+                notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         // الفحص الدوري بيتظبط مرة واحدة من هنا، وبيفضل شغال بعد كده لوحده.
         AppUpdater.schedulePeriodicCheck(activity)
-        val found = AppUpdater.checkForUpdate()
+        val found = AppUpdater.checkForUpdate(activity)
         available = found
         // تنبيه في شريط الإشعارات كمان، عشان يعرف إن فيه تحديث من غير ما يفتح التطبيق.
         found?.let { AppUpdater.notifyUpdateAvailable(activity, it) }
