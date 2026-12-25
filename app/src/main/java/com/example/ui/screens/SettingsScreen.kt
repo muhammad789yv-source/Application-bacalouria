@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -49,7 +50,9 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -88,6 +91,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.FileBlobRepository
+import com.example.data.LibraryDefaults
 import com.example.data.UserProfile
 import com.example.data.UserRole
 import com.example.ui.components.AuthorAvatarCircle
@@ -117,6 +121,7 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
     onNotify: (String) -> Unit,
     onSyncDarkModeToProfile: ((Boolean) -> Unit)? = null,
+    onSaveGrade: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -487,6 +492,34 @@ fun SettingsScreen(
                     }
                 }
 
+                // الصف الدراسي: بيحدد الكتب والتحديات اللي تخصه.
+                item {
+                    SettingsSectionCard(
+                        icon = Icons.Filled.School,
+                        title = "الصف الدراسي",
+                        subtitle = "اختار صفك عشان الكتب والتحديات تظهر مناسبة ليك.",
+                    ) {
+                        val currentGrade = profile?.studentTrack
+                            ?.takeIf { it in LibraryDefaults.grades }
+                            ?: LibraryDefaults.grades.first()
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(LibraryDefaults.grades) { g ->
+                                FilterChip(
+                                    selected = currentGrade == g,
+                                    onClick = { onSaveGrade(g) },
+                                    label = { Text(g) },
+                                    shape = RoundedCornerShape(50),
+                                )
+                            }
+                        }
+                        Text(
+                            text = "الصف الحالي: $currentGrade",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
                 // 4. Account & Updates
                 item {
                     SettingsSectionCard(
@@ -541,25 +574,39 @@ fun SettingsScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             Button(
                                 onClick = onOpenControlPanel,
-                                modifier = Modifier.weight(1f).height(48.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("settings_control_panel_button"),
                                 shape = RoundedCornerShape(14.dp),
+                                elevation = ButtonDefaults.buttonElevation(
+                                    defaultElevation = 0.dp,
+                                    pressedElevation = 0.dp,
+                                    focusedElevation = 0.dp,
+                                    hoveredElevation = 0.dp,
+                                    disabledElevation = 0.dp,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("لوحة التحكم", maxLines = 1)
+                                Text("لوحة التحكم", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             OutlinedButton(
                                 onClick = onCheckForUpdate,
-                                modifier = Modifier.weight(1f).height(48.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("التحديثات", maxLines = 1)
+                                Text("التحديثات", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
