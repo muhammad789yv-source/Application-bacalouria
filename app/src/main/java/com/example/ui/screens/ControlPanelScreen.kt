@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -208,21 +214,19 @@ fun ControlPanelScreen(
                 }
             }
 
-            item {
-                OutlinedButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("open_app_settings_button"),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("إعدادات التطبيق والأذونات (الميكروفون والإشعارات)")
+            // Owner / Admin panel first so it is the first thing an admin sees
+            if (isAdmin) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "لوحة تحكم المالك والمشرف",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
-
             // Show Primary Owner / Admin full panel right at the top when authorized
             if (isAdmin) {
                 item {
@@ -264,6 +268,22 @@ fun ControlPanelScreen(
                 }
             }
 
+            item {
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("open_app_settings_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("إعدادات التطبيق والأذونات (الميكروفون والإشعارات)")
+                }
+            }
+
+
             // Live Version & OTA Update Info Card
             item {
                 Card(
@@ -304,13 +324,20 @@ fun ControlPanelScreen(
                                 onClick = onCheckForUpdate,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("check_update_button"),
                                 shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                             ) {
-                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("التحقق من التحديث")
+                                Text(
+                                    text = "التحقق من التحديث",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             if (hasNewerVersion && liveConfig.updateUrl.trim().startsWith("http")) {
                                 Button(
@@ -323,10 +350,11 @@ fun ControlPanelScreen(
                                             )
                                         }
                                     },
-                                    modifier = Modifier.height(48.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 ) {
-                                    Text("تحديث")
+                                    Text("تحديث", maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -392,20 +420,24 @@ fun ControlPanelScreen(
                         )
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onToggleDarkMode(!isDarkMode) }
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Filled.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                                Text("الوضع الليلي", style = MaterialTheme.typography.bodyMedium)
-                            }
+                            Icon(Icons.Filled.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                            Text("الوضع الليلي", style = MaterialTheme.typography.bodyMedium)
+                            Spacer(modifier = Modifier.weight(1f))
                             Switch(
                                 checked = isDarkMode,
                                 onCheckedChange = onToggleDarkMode,
                                 modifier = Modifier.testTag("dark_mode_switch"),
                             )
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                         Button(
                             onClick = {
