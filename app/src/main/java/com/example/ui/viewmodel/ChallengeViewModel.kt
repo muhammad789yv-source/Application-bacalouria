@@ -72,6 +72,7 @@ class ChallengeViewModel(
             onNotify("اكتب موضوع التحدي الأول عشان الذكاء الاصطناعي يكتب الأسئلة.")
             return
         }
+        _lastError.value = null
         viewModelScope.launch {
             _isGenerating.value = true
             try {
@@ -87,13 +88,16 @@ class ChallengeViewModel(
                             )
                         }
                         if (questions.isEmpty()) {
-                            onNotify("الذكاء الاصطناعي مرجّعش أسئلة، جرّب تاني.")
+                            _lastError.value = "الذكاء الاصطناعي مرجّعش أسئلة. جرّب تاني أو اكتب الأسئلة بنفسك."
+                            onNotify("الذكاء الاصطناعي مرجّعش أسئلة.")
                         } else {
                             onReady(questions)
                         }
                     }
                     .onFailure { err ->
-                        onNotify(err.localizedMessage ?: "تعذر توليد الأسئلة، جرّب تاني.")
+                        val reason = err.localizedMessage ?: err.javaClass.simpleName
+                        _lastError.value = "تعذر توليد الأسئلة: $reason"
+                        onNotify("تعذر توليد الأسئلة.")
                     }
             } finally {
                 _isGenerating.value = false

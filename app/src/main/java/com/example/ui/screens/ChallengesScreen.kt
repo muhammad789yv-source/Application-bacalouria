@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -156,6 +157,7 @@ fun ChallengesScreen(
             ChallengesHeader(
                 subtitle = when (mode) {
                     "create" -> "اكتب اسمك واسم صاحبك، والذكاء الاصطناعي هيكتب الأسئلة"
+                    "manual" -> "اكتب الأسئلة بنفسك، من غير ذكاء اصطناعي"
                     "play" -> "كل سؤال ليه ٣٠ ثانية"
                     "done" -> "النتيجة"
                     else -> "تحدَّ صاحبك في نفس الأسئلة، والنقاط تحدد الفائز"
@@ -205,12 +207,22 @@ fun ChallengesScreen(
                     friendOnly = friendOnly,
                     onFriendOnlyChange = { friendOnly = it },
                     isGenerating = isGenerating,
+                    onManualEntry = { mode = "manual" },
                     onGenerate = {
                         onGenerateQuestions(subject, topic, questionCount, difficulty) { questions ->
                             playQuestions = questions
                             playTarget = null
                             mode = "play"
                         }
+                    },
+                )
+
+                "manual" -> ManualQuestionsEditor(
+                    onCancel = { mode = "create" },
+                    onDone = { manualQuestions ->
+                        playQuestions = manualQuestions
+                        playTarget = null
+                        mode = "play"
                     },
                 )
 
@@ -606,6 +618,7 @@ private fun CreateChallengeForm(
     friendOnly: Boolean,
     onFriendOnlyChange: (Boolean) -> Unit,
     isGenerating: Boolean,
+    onManualEntry: () -> Unit,
     onGenerate: () -> Unit,
 ) {
     Column(
@@ -720,11 +733,21 @@ private fun CreateChallengeForm(
             Text("ولّد الأسئلة وابدأ", fontWeight = FontWeight.Bold)
         }
 
-        Text(
-            text = "لما تخلص، هتلاقي كود دعوة تبعته لصاحبك، وهو يدخل بيه ويلعب نفس الأسئلة.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        OutlinedButton(
+                onClick = onManualEntry,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("اكتب الأسئلة بنفسي (من غير ذكاء اصطناعي)")
+            }
+
+            Text(
+                text = "لما تخلص، هتلاقي كود دعوة تبعته لصاحبك، وهو يدخل بيه ويلعب نفس الأسئلة.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
     }
 }
 
@@ -893,6 +916,171 @@ private fun ChallengeQuiz(
             Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("إلغاء التحدي")
+        }
+    }
+}
+
+@Composable
+private fun ManualQuestionsEditor(
+    onCancel: () -> Unit,
+    onDone: (List<ChallengeQuestion>) -> Unit,
+) {
+    val added = remember { mutableStateListOf<ChallengeQuestion>() }
+    var questionText by remember { mutableStateOf("") }
+    var option1 by remember { mutableStateOf("") }
+    var option2 by remember { mutableStateOf("") }
+    var option3 by remember { mutableStateOf("") }
+    var option4 by remember { mutableStateOf("") }
+    var correctIndex by remember { mutableStateOf(0) }
+    var explanation by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun resetFields() {
+        questionText = ""
+        option1 = ""
+        option2 = ""
+        option3 = ""
+        option4 = ""
+        correctIndex = 0
+        explanation = ""
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            text = "اكتب سؤال من عندك",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+        )
+        OutlinedTextField(
+            value = questionText,
+            onValueChange = { if (it.length <= 400) questionText = it },
+            label = { Text("نص السؤال") },
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+        )
+        listOf(
+            "الخيار ١" to (option1 to { v: String -> option1 = v }),
+            "الخيار ٢" to (option2 to { v: String -> option2 = v }),
+            "الخيار ٣" to (option3 to { v: String -> option3 = v }),
+            "الخيار ٤" to (option4 to { v: String -> option4 = v }),
+        ).forEach { (label, pair) ->
+            OutlinedTextField(
+                value = pair.first,
+                onValueChange = { if (it.length <= 200) pair.second(it) },
+                label = { Text(label) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+            )
+        }
+        Text("الإجابة الصحيحة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (0..3).forEach { idx ->
+                FilterChip(
+                    selected = correctIndex == idx,
+                    onClick = { correctIndex = idx },
+                    label = { Text("${idx + 1}") },
+                )
+            }
+        }
+        OutlinedTextField(
+            value = explanation,
+            onValueChange = { if (it.length <= 400) explanation = it },
+            label = { Text("شرح الإجابة (اختياري)") },
+            minLines = 2,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+        )
+
+        if (error != null) {
+            Text(
+                text = error!!,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Button(
+            onClick = {
+                val options = listOf(option1.trim(), option2.trim(), option3.trim(), option4.trim())
+                error = when {
+                    questionText.trim().length < 3 -> "اكتب نص السؤال الأول."
+                    options.any { it.isBlank() } -> "املا الخيارات الأربعة."
+                    else -> null
+                }
+                if (error == null) {
+                    added.add(
+                        ChallengeQuestion(
+                            question = questionText.trim(),
+                            options = options,
+                            correctIndex = correctIndex.toLong(),
+                            explanation = explanation.trim(),
+                            points = 10L,
+                        ),
+                    )
+                    resetFields()
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text("إضافة السؤال")
+        }
+
+        if (added.isNotEmpty()) {
+            Text(
+                text = "الأسئلة الجاهزة (${added.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            added.forEachIndexed { position, item ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${position + 1}. ${item.question}",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { added.removeAt(position) }) {
+                            Icon(Icons.Filled.Close, contentDescription = "حذف السؤال", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        Button(
+            onClick = { onDone(added.toList()) },
+            enabled = added.isNotEmpty(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Text("ابدأ التحدي بالأسئلة دي", fontWeight = FontWeight.Bold)
+        }
+        TextButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
+            Text("رجوع")
         }
     }
 }
