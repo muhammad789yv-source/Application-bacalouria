@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.FileBlobRepository
 import com.example.data.LibraryBook
 import com.example.data.LibraryRepository
 import com.example.data.LocalPdfItem
@@ -22,6 +23,7 @@ class LibraryViewModel(
     private val repository: LibraryRepository,
     private val currentUserId: String,
     private val onNotify: (String) -> Unit,
+    private val blobRepository: FileBlobRepository? = null,
 ) : ViewModel() {
 
     private val _booksState = MutableStateFlow<UiState<List<LibraryBook>>>(UiState.Loading)
@@ -93,7 +95,9 @@ class LibraryViewModel(
         category: String,
         description: String,
         pdfUrl: String,
+        pdfBlobId: String? = null,
         coverUrl: String?,
+        coverBlobId: String? = null,
         coverTheme: String,
         fileSizeLabel: String?,
         pagesCount: Long,
@@ -101,19 +105,28 @@ class LibraryViewModel(
         onDone: () -> Unit = {},
     ) {
         val cleanTitle = title.trim()
-        val normalizedPdf = normalizePdfDownloadUrl(pdfUrl)
-        val normalizedCover = coverUrl?.let { normalizeCoverImageUrl(it) }.orEmpty()
+        val cleanPdfBlobId = pdfBlobId?.trim().orEmpty()
+        val cleanCoverBlobId = coverBlobId?.trim().orEmpty()
+        val rawPdfUrl = pdfUrl.trim()
+        val normalizedPdf = if (rawPdfUrl.isBlank()) "" else normalizePdfDownloadUrl(rawPdfUrl)
+        val normalizedCover = coverUrl?.takeIf { it.isNotBlank() }?.let { normalizeCoverImageUrl(it) }.orEmpty()
 
         if (cleanTitle.length < 2) {
             onNotify("اكتب اسم الكتاب أو الملزمة (حرفين على الأقل).")
             return
         }
-        if (!isValidHttpUrl(normalizedPdf)) {
+        val hasDirectPdf = cleanPdfBlobId.isNotEmpty()
+        val hasValidUrl = normalizedPdf.isNotBlank() && isValidHttpUrl(normalizedPdf)
+        if (!hasDirectPdf && !hasValidUrl) {
+            onNotify("ارفع ملف PDF مباشرة من جهازك أو ضع رابط تحميل يبدأ بـ https://.")
+            return
+        }
+        if (normalizedPdf.isNotBlank() && !isValidHttpUrl(normalizedPdf)) {
             onNotify("رابط ملف PDF يجب أن يبدأ بـ https:// أو رابط Google Drive صحيح.")
             return
         }
         if (normalizedCover.isNotBlank() && !isValidHttpUrl(normalizedCover)) {
-            onNotify("رابط الغلاف يجب أن يبدأ بـ https:// أو اتركه فارغاً لاستخدام غلاف ملون جاهز.")
+            onNotify("رابط الغلاف يجب أن يبدأ بـ https:// أو اتركه فارغاً لاستخدام غلاف مرفوع أو ملون.")
             return
         }
 
@@ -130,8 +143,10 @@ class LibraryViewModel(
                     track = track,
                     category = category,
                     description = description,
-                    pdfUrl = normalizedPdf,
+                    pdfUrl = if (hasValidUrl) normalizedPdf else "",
+                    pdfBlobId = cleanPdfBlobId.ifBlank { null },
                     coverUrl = normalizedCover,
+                    coverBlobId = cleanCoverBlobId.ifBlank { null },
                     coverTheme = coverTheme,
                     fileSizeLabel = fileSizeLabel,
                     pagesCount = pagesCount,
@@ -159,9 +174,14 @@ class LibraryViewModel(
     }
 
     fun deleteBook(bookId: String) {
+        val target = (_booksState.value as? UiState.Success)?.data?.firstOrNull { it.id == bookId }
         viewModelScope.launch {
             runCatching {
                 repository.deleteBook(bookId)
+                if (blobRepository != null && target != null) {
+                    target.pdfBlobId?.takeIf { it.isNotBlank() }?.let { blobRepository.deleteBlob(it) }
+                    target.coverBlobId?.takeIf { it.isNotBlank() }?.let { blobRepository.deleteBlob(it) }
+                }
             }.onSuccess {
                 onNotify("تم حذف الملف من المكتبة")
             }.onFailure { error ->

@@ -1,0 +1,289 @@
+package com.example.data
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+import kotlin.math.ceil
+
+object FileBlobLimits {
+    // 360 KB raw binary -> ~480 KB base64 chars, safely below Firestore's 1 MiB per-document ceiling.
+    const val CHUNK_RAW_BYTES = 360_000
+    const val MAX_CHUNKS = 200
+    const val MAX_TOTAL_BYTES = 52_428_800 // 50 MB safety ceiling for Firestore chunk storage
+    const val MAX_INLINE_BASE64_CHARS = 500_000
+    const val MAX_AUDIO_DURATION_SEC = 600L // 10 minutes
+    const val UPLOAD_PARALLELISM = 3
+}
+
+data class UploadedBlob(
+    val blobId: String,
+    val name: String,
+    val mime: String,
+    val sizeBytes: Long,
+    val durationSec: Long = 0L,
+)
+
+class FileBlobRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+) {
+    private val blobsCollection = db.collection("file_blobs")
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("يرجى تسجيل الدخول بحساب Google أولاً.")
+
+    suspend fun uploadBytes(
+        kind: String, // IMAGE, FILE, AUDIO, BOOK_COVER, BOOK_PDF
+        name: String,
+        mime: String,
+        bytes: ByteArray,
+        durationSec: Long = 0L,
+        onProgress: (uploadedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
+    ): Result<UploadedBlob> = withContext(Dispatchers.IO) {
+        val blobId = "b_${UUID.randomUUID().toString().replace("-", "").take(24)}"
+        try {
+            val uid = requireUserId()
+            require(bytes.isNotEmpty()) { "الملف المختار فارغ." }
+            require(bytes.size <= FileBlobLimits.MAX_TOTAL_BYTES) {
+                "حجم الملف أكبر من 50 ميجابايت. يرجى ضغط الملف أو إرفاق رابط خارجي (Google Drive)."
+            }
+
+            val totalChunks = ceil(bytes.size.toDouble() / FileBlobLimits.CHUNK_RAW_BYTES.toDouble()).toInt()
+            require(totalChunks in 1..FileBlobLimits.MAX_CHUNKS) {
+                "عدد أجزاء الملف كبير جداً. يرجى اختيار ملف أصغر أو إرفاق رابط خارجي."
+            }
+
+            val cleanName = name.trim().ifBlank { "file.bin" }.take(160)
+            val cleanMime = mime.trim().ifBlank { "application/octet-stream" }.take(100)
+
+            val metaRef = blobsCollection.document(blobId)
+            val metaPayload = buildMap<String, Any> {
+                put("ownerId", uid)
+                put("kind", kind)
+                put("name", cleanName)
+                put("mime", cleanMime)
+                put("chunkCount", totalChunks)
+                put("totalBytes", bytes.size.toLong())
+                if (durationSec > 0L) {
+                    put("durationSec", durationSec.coerceIn(0L, 3600L))
+                }
+                put("createdAt", FieldValue.serverTimestamp())
+            }
+            metaRef.set(metaPayload).await()
+
+            var uploadedCount = 0
+            val indices = (0 until totalChunks).toList()
+            for (batch in indices.chunked(FileBlobLimits.UPLOAD_PARALLELISM)) {
+                coroutineScope {
+                    batch.map { idx ->
+                        async {
+                            val start = idx * FileBlobLimits.CHUNK_RAW_BYTES
+                            val end = minOf(bytes.size, start + FileBlobLimits.CHUNK_RAW_BYTES)
+                            val chunkB64 = Base64.encodeToString(bytes, start, end - start, Base64.NO_WRAP)
+                            val chunkPayload = mapOf(
+                                "ownerId" to uid,
+                                "index" to idx,
+                                "data" to chunkB64,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                            )
+                            metaRef.collection("chunks").document(idx.toString()).set(chunkPayload).await()
+                        }
+                    }.awaitAll()
+                }
+                uploadedCount += batch.size
+                onProgress(uploadedCount, totalChunks)
+            }
+
+            Result.success(
+                UploadedBlob(
+                    blobId = blobId,
+                    name = cleanName,
+                    mime = cleanMime,
+                    sizeBytes = bytes.size.toLong(),
+                    durationSec = durationSec,
+                ),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Best-effort cleanup if upload fails partway through
+            runCatching { blobsCollection.document(blobId).delete().await() }
+            handleFirestoreError(e, OperationType.CREATE, "file_blobs/$blobId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun uploadUri(
+        context: Context,
+        uri: Uri,
+        kind: String,
+        displayName: String,
+        mime: String,
+        onProgress: (uploadedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
+    ): Result<UploadedBlob> = withContext(Dispatchers.IO) {
+        try {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16_384)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > FileBlobLimits.MAX_TOTAL_BYTES) {
+                        error("حجم الملف أكبر من 50 ميجابايت. للملفات الأكبر يمكنك وضع رابط Google Drive مباشر.")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: error("تعذر قراءة الملف المختار.")
+            uploadBytes(
+                kind = kind,
+                name = displayName,
+                mime = mime,
+                bytes = bytes,
+                onProgress = onProgress,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun downloadBlobToCache(
+        context: Context,
+        blobId: String,
+        fileNameHint: String? = null,
+        onProgress: (downloadedChunks: Int, totalChunks: Int) -> Unit = { _, _ -> },
+    ): Result<File> = withContext(Dispatchers.IO) {
+        try {
+            require(blobId.isNotBlank()) { "معرف الملف غير صالح." }
+            val cacheDir = blobCacheDir(context)
+            val safeHint = sanitizeFileName(fileNameHint ?: "blob_$blobId")
+            val target = File(cacheDir, "${blobId}_$safeHint")
+            if (target.exists() && target.length() > 0L) {
+                onProgress(1, 1)
+                return@withContext Result.success(target)
+            }
+
+            val metaSnap = blobsCollection.document(blobId).get().await()
+            if (!metaSnap.exists()) {
+                return@withContext Result.failure(IllegalStateException("الملف غير موجود أو تم حذفه."))
+            }
+            val expectedName = sanitizeFileName(metaSnap.getString("name") ?: safeHint)
+            val finalFile = File(cacheDir, "${blobId}_$expectedName")
+            if (finalFile.exists() && finalFile.length() > 0L) {
+                onProgress(1, 1)
+                return@withContext Result.success(finalFile)
+            }
+
+            val chunksSnap = blobsCollection.document(blobId).collection("chunks").get().await()
+            val orderedChunks = chunksSnap.documents
+                .mapNotNull { doc ->
+                    val idx = (doc.get("index") as? Number)?.toInt() ?: doc.id.toIntOrNull() ?: return@mapNotNull null
+                    val b64 = doc.getString("data") ?: return@mapNotNull null
+                    idx to b64
+                }
+                .sortedBy { it.first }
+
+            require(orderedChunks.isNotEmpty()) { "بيانات الملف فارغة أو تالفة." }
+
+            val tmpFile = File(cacheDir, "${blobId}_$expectedName.tmp")
+            tmpFile.outputStream().buffered().use { out ->
+                orderedChunks.forEachIndexed { i, (_, b64) ->
+                    val raw = Base64.decode(b64, Base64.DEFAULT)
+                    out.write(raw)
+                    onProgress(i + 1, orderedChunks.size)
+                }
+            }
+            if (finalFile.exists()) finalFile.delete()
+            tmpFile.renameTo(finalFile)
+            Result.success(finalFile)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "file_blobs/$blobId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteBlob(blobId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (blobId.isBlank()) return@withContext Result.success(Unit)
+            val ref = blobsCollection.document(blobId)
+            val chunks = runCatching { ref.collection("chunks").get().await().documents }.getOrDefault(emptyList())
+            for (batch in chunks.chunked(20)) {
+                val wb = db.batch()
+                batch.forEach { wb.delete(it.reference) }
+                runCatching { wb.commit().await() }
+            }
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        fun blobCacheDir(context: Context): File =
+            File(context.cacheDir, "blob_cache").apply { mkdirs() }
+
+        fun forumMediaCacheDir(context: Context): File =
+            File(context.cacheDir, "forum_media").apply { mkdirs() }
+
+        fun calculateCacheSizeBytes(context: Context): Long {
+            val dirs = listOf(
+                File(context.cacheDir, "blob_cache"),
+                File(context.cacheDir, "forum_media"),
+            )
+            return dirs.sumOf { dir ->
+                if (!dir.exists()) 0L
+                else dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }
+        }
+
+        fun clearMediaCache(context: Context): Long {
+            val before = calculateCacheSizeBytes(context)
+            listOf(
+                File(context.cacheDir, "blob_cache"),
+                File(context.cacheDir, "forum_media"),
+            ).forEach { dir ->
+                if (dir.exists()) {
+                    dir.deleteRecursively()
+                }
+            }
+            return before
+        }
+
+        fun sanitizeFileName(raw: String): String =
+            raw.replace(Regex("[^a-zA-Z0-9._\\-\\u0600-\\u06FF ]"), "_")
+                .trim()
+                .take(80)
+                .ifBlank { "file.bin" }
+
+        fun formatBytes(bytes: Long): String = when {
+            bytes < 1024L -> "$bytes B"
+            bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
+            else -> "${"%.2f".format(bytes / (1024.0 * 1024.0))} MB"
+        }
+    }
+}

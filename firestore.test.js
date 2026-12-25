@@ -819,11 +819,127 @@ test("Forum media attachments validation and case-insensitive owner email", asyn
       authorRole: "STUDENT",
       text: "كبير",
       attachmentType: "IMAGE",
-      attachmentBase64: "A".repeat(380001),
+      attachmentBase64: "A".repeat(520001),
       pinned: false,
       likedBy: [],
       createdAt: created,
     })
   );
 });
+
+test("Chunked file_blobs uploads and direct-uploaded library books/covers", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  // Student can upload a forum FILE blob and its ordered chunk
+  await assertSucceeds(
+    aliceDb.collection("file_blobs").doc("blob_alice_pdf").set({
+      ownerId: ALICE_UID,
+      kind: "FILE",
+      name: "summary.pdf",
+      mime: "application/pdf",
+      chunkCount: 2,
+      totalBytes: 600000,
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("file_blobs").doc("blob_alice_pdf").collection("chunks").doc("0").set({
+      ownerId: ALICE_UID,
+      index: 0,
+      data: "AAAA",
+      createdAt: created,
+    })
+  );
+
+  // Bob can read Alice's blob and chunk, cannot write a chunk into Alice's blob, cannot delete
+  await assertSucceeds(bobDb.collection("file_blobs").doc("blob_alice_pdf").get());
+  await assertSucceeds(bobDb.collection("file_blobs").doc("blob_alice_pdf").collection("chunks").get());
+  await assertFails(
+    bobDb.collection("file_blobs").doc("blob_alice_pdf").collection("chunks").doc("1").set({
+      ownerId: BOB_UID,
+      index: 1,
+      data: "BBBB",
+      createdAt: created,
+    })
+  );
+  await assertFails(bobDb.collection("file_blobs").doc("blob_alice_pdf").delete());
+  await assertFails(aliceDb.collection("file_blobs").get());
+
+  // Student cannot upload BOOK_PDF or BOOK_COVER blobs
+  await assertFails(
+    aliceDb.collection("file_blobs").doc("blob_illegal_book").set({
+      ownerId: ALICE_UID,
+      kind: "BOOK_PDF",
+      name: "book.pdf",
+      mime: "application/pdf",
+      chunkCount: 1,
+      totalBytes: 1000,
+      createdAt: created,
+    })
+  );
+
+  // Owner can upload BOOK_PDF + BOOK_COVER and publish a library_book with empty pdfUrl
+  await assertSucceeds(
+    ownerDb.collection("file_blobs").doc("blob_book_pdf").set({
+      ownerId: OWNER_UID,
+      kind: "BOOK_PDF",
+      name: "physics.pdf",
+      mime: "application/pdf",
+      chunkCount: 4,
+      totalBytes: 1400000,
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("library_books").doc("book_uploaded").set({
+      title: "كتاب الفيزياء المرفوع مباشرة",
+      subject: "فيزياء",
+      academicYear: "2025/2026",
+      grade: "الصف الثالث الثانوي",
+      term: "الترم الأول",
+      track: "علمي علوم",
+      category: "كتاب",
+      description: "مرفوع مباشرة من جهاز المالك",
+      pdfUrl: "",
+      pdfBlobId: "blob_book_pdf",
+      coverUrl: "",
+      coverBlobId: "blob_book_cover",
+      coverTheme: "indigo",
+      fileSizeLabel: "1.4 MB",
+      pagesCount: 120,
+      published: true,
+      downloadCount: 0,
+      createdBy: OWNER_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Forum message referencing blobId + sizeBytes + longer audio duration
+  await assertSucceeds(
+    aliceDb.collection("chat_messages").doc("msg_blob_audio").set({
+      roomId: "general",
+      authorId: ALICE_UID,
+      authorName: "سلمى",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      text: "🎙️ تسجيل صوتي",
+      attachmentType: "AUDIO",
+      attachmentName: "تسجيل صوتي (2:45)",
+      attachmentMime: "audio/mp4",
+      attachmentBlobId: "blob_alice_pdf",
+      attachmentSizeBytes: 600000,
+      attachmentDurationSec: 165,
+      pinned: false,
+      likedBy: [],
+      createdAt: created,
+    })
+  );
+});
+
 

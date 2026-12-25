@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -35,11 +39,17 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,7 +57,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -56,9 +68,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.example.data.FileBlobRepository
 import com.example.data.LibraryBook
 import com.example.data.LibraryDefaults
 import com.example.ui.components.SubjectChipBadge
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun BookCoverArt(
@@ -69,10 +84,33 @@ fun BookCoverArt(
     coverUrl: String?,
     coverThemeKey: String,
     modifier: Modifier = Modifier,
+    coverBlobId: String? = null,
+    blobRepository: FileBlobRepository? = null,
 ) {
+    val context = LocalContext.current
     val preset = LibraryDefaults.coverTheme(coverThemeKey)
     val inPreview = LocalInspectionMode.current
-    val hasRemoteCover = !coverUrl.isNullOrBlank() && coverUrl.startsWith("http") && !inPreview
+    val hasBlobCover = !coverBlobId.isNullOrBlank() && blobRepository != null && !inPreview
+    var blobBitmap by remember(coverBlobId) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(coverBlobId, blobRepository) {
+        if (!hasBlobCover) {
+            blobBitmap = null
+            return@LaunchedEffect
+        }
+        val file = blobRepository.downloadBlobToCache(
+            context = context,
+            blobId = coverBlobId,
+            fileNameHint = "cover_${coverBlobId}.jpg",
+        ).getOrNull()
+        blobBitmap = if (file != null) {
+            withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+            }
+        } else null
+    }
+
+    val hasRemoteCover = blobBitmap == null && !coverUrl.isNullOrBlank() && coverUrl.startsWith("http") && !inPreview
 
     Box(
         modifier = modifier
@@ -96,7 +134,27 @@ fun BookCoverArt(
                 )
             },
     ) {
-        if (hasRemoteCover) {
+        if (blobBitmap != null) {
+            Image(
+                bitmap = blobBitmap!!.asImageBitmap(),
+                contentDescription = "غلاف $title",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.12f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.56f),
+                            ),
+                        ),
+                    ),
+            )
+        } else if (hasRemoteCover) {
             AsyncImage(
                 model = coverUrl,
                 contentDescription = "غلاف $title",
@@ -206,6 +264,7 @@ fun LibraryBookCard(
     onOpenDetail: () -> Unit,
     onToggleSave: () -> Unit,
     modifier: Modifier = Modifier,
+    blobRepository: FileBlobRepository? = null,
 ) {
     Card(
         modifier = modifier
@@ -226,6 +285,8 @@ fun LibraryBookCard(
                     academicYear = book.academicYear,
                     category = book.category,
                     coverUrl = book.coverUrl,
+                    coverBlobId = book.coverBlobId,
+                    blobRepository = blobRepository,
                     coverThemeKey = book.coverTheme,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -249,6 +310,34 @@ fun LibraryBookCard(
                                 contentDescription = if (isBookSaved) "إزالة من المحفوظات" else "حفظ الكتاب",
                                 tint = if (isBookSaved) Color(0xFFFDE68A) else Color.White,
                                 modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                if (book.hasDirectPdf) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xCC0F766E),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CloudDone,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = "مرفوع",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
@@ -336,6 +425,10 @@ fun LibraryBookDetailDialog(
     onShare: () -> Unit,
     onAskAi: () -> Unit,
     onAddToBacklog: () -> Unit,
+    blobRepository: FileBlobRepository? = null,
+    isDownloadingDirect: Boolean = false,
+    downloadProgress: Float? = null,
+    onReadDirect: () -> Unit = {},
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -358,7 +451,25 @@ fun LibraryBookDetailDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SubjectChipBadge(subject = book.subject)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SubjectChipBadge(subject = book.subject)
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (book.hasDirectPdf) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                        ) {
+                            Text(
+                                text = if (book.hasDirectPdf) "مرفوع مباشرة" else "رابط خارجي",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (book.hasDirectPdf) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Filled.Close, contentDescription = "إغلاق")
                     }
@@ -375,6 +486,8 @@ fun LibraryBookDetailDialog(
                         academicYear = book.academicYear,
                         category = book.category,
                         coverUrl = book.coverUrl,
+                        coverBlobId = book.coverBlobId,
+                        blobRepository = blobRepository,
                         coverThemeKey = book.coverTheme,
                         modifier = Modifier
                             .width(116.dp)
@@ -416,31 +529,69 @@ fun LibraryBookDetailDialog(
                     )
                 }
 
-                Button(
-                    onClick = onDownload,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("download_pdf_button"),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("تحميل ملف PDF مباشرة")
+                if (isDownloadingDirect) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val pct = ((downloadProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                        Text(
+                            text = if (downloadProgress != null) "جاري تحميل الكتاب... $pct%" else "جاري تجهيز الكتاب...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (downloadProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
+                if (book.hasDirectPdf) {
+                    Button(
+                        onClick = onReadDirect,
+                        enabled = !isDownloadingDirect,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("read_direct_pdf_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("قراءة الكتاب داخل التطبيق")
+                    }
+                } else {
+                    Button(
+                        onClick = onDownload,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("download_pdf_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("تحميل ملف PDF مباشرة")
+                    }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenExternal,
-                        modifier = Modifier.weight(1f).height(48.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("فتح الرابط", maxLines = 1)
+                    if (book.pdfUrl.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = onOpenExternal,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("فتح الرابط", maxLines = 1)
+                        }
                     }
                     OutlinedButton(
                         onClick = onToggleSave,
@@ -480,7 +631,7 @@ fun LibraryBookDetailDialog(
                         Text("للمتراكم", maxLines = 1)
                     }
                     IconButton(onClick = onShare) {
-                        Icon(Icons.Filled.Share, contentDescription = "مشاركة رابط الكتاب")
+                        Icon(Icons.Filled.Share, contentDescription = "مشاركة الكتاب")
                     }
                 }
 
@@ -495,7 +646,11 @@ fun LibraryBookDetailDialog(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "يدعم التحميل المباشر وروابط Google Drive تلقائياً.",
+                        text = if (book.hasDirectPdf) {
+                            "يُحفظ الكتاب مؤقتاً على جهازك لفتحه بسرعة بدون إعادة تحميل."
+                        } else {
+                            "يدعم التحميل المباشر وروابط Google Drive تلقائياً."
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

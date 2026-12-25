@@ -71,6 +71,7 @@ import com.example.data.BaccalaureateDefaults
 import com.example.data.Competition
 import com.example.data.CompetitionEntry
 import com.example.data.CompetitionQuestion
+import com.example.data.FileBlobRepository
 import com.example.data.ForumReport
 import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
@@ -146,15 +147,19 @@ fun OwnerPanelSection(
         category: String,
         description: String,
         pdfUrl: String,
+        pdfBlobId: String?,
         coverUrl: String?,
+        coverBlobId: String?,
         coverTheme: String,
         fileSizeLabel: String?,
         pagesCount: Long,
         published: Boolean,
         onDone: () -> Unit,
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onToggleLibraryBookPublished: (LibraryBook) -> Unit = {},
     onDeleteLibraryBook: (String) -> Unit = {},
+    blobRepository: FileBlobRepository? = null,
+    onNotify: (String) -> Unit = {},
 ) {
     var activeSection by remember { mutableIntStateOf(0) }
 
@@ -500,6 +505,8 @@ fun OwnerPanelSection(
                         onSaveBook = onSaveLibraryBook,
                         onTogglePublished = onToggleLibraryBookPublished,
                         onDeleteBook = onDeleteLibraryBook,
+                        blobRepository = blobRepository,
+                        onNotify = onNotify,
                     )
                 }
             }

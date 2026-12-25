@@ -1,5 +1,11 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,8 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -31,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -41,20 +53,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BaccalaureateDefaults
+import com.example.data.FileBlobRepository
 import com.example.data.LibraryBook
 import com.example.data.LibraryDefaults
 import com.example.data.UiState
+import com.example.utils.resolveDocumentDisplayName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
 
 @Composable
 fun OwnerLibraryTab(
@@ -70,7 +90,9 @@ fun OwnerLibraryTab(
         category: String,
         description: String,
         pdfUrl: String,
+        pdfBlobId: String?,
         coverUrl: String?,
+        coverBlobId: String?,
         coverTheme: String,
         fileSizeLabel: String?,
         pagesCount: Long,
@@ -79,7 +101,12 @@ fun OwnerLibraryTab(
     ) -> Unit,
     onTogglePublished: (LibraryBook) -> Unit,
     onDeleteBook: (String) -> Unit,
+    blobRepository: FileBlobRepository? = null,
+    onNotify: (String) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var editingBookId by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
     var subject by remember { mutableStateOf(BaccalaureateDefaults.subjects.first()) }
@@ -90,18 +117,121 @@ fun OwnerLibraryTab(
     var category by remember { mutableStateOf(LibraryDefaults.categories[1]) }
     var description by remember { mutableStateOf("") }
     var pdfUrl by remember { mutableStateOf("") }
+    var pdfBlobId by remember { mutableStateOf<String?>(null) }
+    var uploadedPdfName by remember { mutableStateOf<String?>(null) }
     var coverUrl by remember { mutableStateOf("") }
+    var coverBlobId by remember { mutableStateOf<String?>(null) }
+    var uploadedCoverName by remember { mutableStateOf<String?>(null) }
     var coverTheme by remember { mutableStateOf(LibraryDefaults.coverThemes.first().key) }
     var fileSizeLabel by remember { mutableStateOf("") }
     var pagesText by remember { mutableStateOf("") }
     var published by remember { mutableStateOf(true) }
+
+    var isUploadingCover by remember { mutableStateOf(false) }
+    var isUploadingPdf by remember { mutableStateOf(false) }
+    var pdfUploadProgress by remember { mutableStateOf<Float?>(null) }
+
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        if (uri == null || blobRepository == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isUploadingCover = true
+            runCatching {
+                val displayName = resolveDocumentDisplayName(context, uri).ifBlank { "cover.jpg" }
+                val bytes = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                        ?: error("تعذر قراءة صورة الغلاف.")
+                    val maxRaw = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                    var sample = 1
+                    while (maxRaw / sample > 1600) sample *= 2
+                    val decoded = resolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                    } ?: error("تعذر فتح صورة الغلاف.")
+                    val targetW: Int
+                    val targetH: Int
+                    if (decoded.width >= decoded.height && decoded.width > 1200) {
+                        targetW = 1200
+                        targetH = (decoded.height * (1200f / decoded.width)).toInt().coerceAtLeast(1)
+                    } else if (decoded.height > 1200) {
+                        targetH = 1200
+                        targetW = (decoded.width * (1200f / decoded.height)).toInt().coerceAtLeast(1)
+                    } else {
+                        targetW = decoded.width
+                        targetH = decoded.height
+                    }
+                    val scaled = if (targetW != decoded.width || targetH != decoded.height) {
+                        Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                    } else decoded
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+                    if (scaled !== decoded) decoded.recycle()
+                    scaled.recycle()
+                    out.toByteArray()
+                }
+                val uploaded = blobRepository.uploadBytes(
+                    kind = "BOOK_COVER",
+                    name = displayName,
+                    mime = "image/jpeg",
+                    bytes = bytes,
+                ).getOrThrow()
+                coverBlobId = uploaded.blobId
+                uploadedCoverName = uploaded.name
+                onNotify("تم رفع صورة الغلاف بنجاح ✨")
+            }.onFailure { err ->
+                onNotify(err.localizedMessage ?: "تعذر رفع صورة الغلاف")
+            }
+            isUploadingCover = false
+        }
+    }
+
+    val pdfPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri == null || blobRepository == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isUploadingPdf = true
+            pdfUploadProgress = 0f
+            runCatching {
+                val displayName = resolveDocumentDisplayName(context, uri).ifBlank { "book.pdf" }
+                val mime = context.contentResolver.getType(uri) ?: "application/pdf"
+                val uploaded = blobRepository.uploadUri(
+                    context = context,
+                    uri = uri,
+                    kind = "BOOK_PDF",
+                    displayName = displayName,
+                    mime = mime,
+                    onProgress = { done, total ->
+                        pdfUploadProgress = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                    },
+                ).getOrThrow()
+                pdfBlobId = uploaded.blobId
+                uploadedPdfName = uploaded.name
+                fileSizeLabel = FileBlobRepository.formatBytes(uploaded.sizeBytes)
+                if (title.isBlank()) {
+                    title = displayName.substringBeforeLast(".").take(140)
+                }
+                onNotify("تم رفع ملف الكتاب (${FileBlobRepository.formatBytes(uploaded.sizeBytes)}) بنجاح 📚")
+            }.onFailure { err ->
+                onNotify(err.localizedMessage ?: "تعذر رفع ملف PDF")
+            }
+            isUploadingPdf = false
+            pdfUploadProgress = null
+        }
+    }
 
     val resetForm = {
         editingBookId = null
         title = ""
         description = ""
         pdfUrl = ""
+        pdfBlobId = null
+        uploadedPdfName = null
         coverUrl = ""
+        coverBlobId = null
+        uploadedCoverName = null
         fileSizeLabel = ""
         pagesText = ""
         published = true
@@ -118,7 +248,11 @@ fun OwnerLibraryTab(
         category = book.category
         description = book.description
         pdfUrl = book.pdfUrl
+        pdfBlobId = book.pdfBlobId?.takeIf { it.isNotBlank() }
+        uploadedPdfName = if (!book.pdfBlobId.isNullOrBlank()) "ملف PDF مرفوع مسبقاً" else null
         coverUrl = book.coverUrl.orEmpty()
+        coverBlobId = book.coverBlobId?.takeIf { it.isNotBlank() }
+        uploadedCoverName = if (!book.coverBlobId.isNullOrBlank()) "غلاف مرفوع مسبقاً" else null
         coverTheme = book.coverTheme
         fileSizeLabel = book.fileSizeLabel.orEmpty()
         pagesText = if (book.pagesCount > 0) book.pagesCount.toString() else ""
@@ -144,6 +278,8 @@ fun OwnerLibraryTab(
                 academicYear = academicYear,
                 category = category,
                 coverUrl = coverUrl.ifBlank { null },
+                coverBlobId = coverBlobId,
+                blobRepository = blobRepository,
                 coverThemeKey = coverTheme,
                 modifier = Modifier
                     .width(96.dp)
@@ -152,7 +288,7 @@ fun OwnerLibraryTab(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("معاينة الغلاف المباشرة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    text = "اختر لون الغلاف أو ضع رابط صورة غلاف مباشرة (يدعم روابط Google Drive).",
+                    text = "ارفع صورة الغلاف مباشرة من جهازك أو اختر لون الغلاف أو ضع رابط صورة.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -175,6 +311,121 @@ fun OwnerLibraryTab(
             }
         }
 
+        // Direct Upload Cover & PDF Action Cards
+        if (blobRepository != null) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "رفع مباشر من جهازك (حتى 50 ميجابايت)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                coverPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                            enabled = !isUploadingCover && !isUploadingPdf,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("owner_upload_cover_button"),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (isUploadingCover) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (coverBlobId != null) "تغيير الغلاف" else "رفع الغلاف",
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        Button(
+                            onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                            enabled = !isUploadingPdf && !isUploadingCover,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("owner_upload_pdf_button"),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            if (isUploadingPdf) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (pdfBlobId != null) "تغيير PDF" else "رفع ملف PDF",
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+
+                    if (isUploadingPdf) {
+                        val pct = ((pdfUploadProgress ?: 0f) * 100f).toInt().coerceIn(0, 100)
+                        Text(
+                            text = "جاري رفع الكتاب إلى السحابة... $pct%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        LinearProgressIndicator(
+                            progress = { (pdfUploadProgress ?: 0f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
+                    if (!coverBlobId.isNullOrBlank()) {
+                        UploadedBadgeRow(
+                            icon = Icons.Filled.Image,
+                            label = uploadedCoverName ?: "غلاف مرفوع من الجهاز",
+                            onClear = {
+                                coverBlobId = null
+                                uploadedCoverName = null
+                            },
+                        )
+                    }
+                    if (!pdfBlobId.isNullOrBlank()) {
+                        UploadedBadgeRow(
+                            icon = Icons.Filled.PictureAsPdf,
+                            label = buildString {
+                                append(uploadedPdfName ?: "ملف PDF مرفوع")
+                                if (fileSizeLabel.isNotBlank()) append(" ($fileSizeLabel)")
+                            },
+                            onClear = {
+                                pdfBlobId = null
+                                uploadedPdfName = null
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         OutlinedTextField(
             value = title,
             onValueChange = { if (it.length <= 140) title = it },
@@ -187,7 +438,12 @@ fun OwnerLibraryTab(
         OutlinedTextField(
             value = pdfUrl,
             onValueChange = { if (it.length <= 800) pdfUrl = it },
-            label = { Text("رابط تحميل PDF مباشر أو Google Drive *") },
+            label = {
+                Text(
+                    if (pdfBlobId != null) "رابط تحميل بديل (اختياري)"
+                    else "أو رابط تحميل PDF / Google Drive",
+                )
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("owner_book_url_input"),
             shape = RoundedCornerShape(14.dp),
@@ -196,7 +452,7 @@ fun OwnerLibraryTab(
         OutlinedTextField(
             value = coverUrl,
             onValueChange = { if (it.length <= 800) coverUrl = it },
-            label = { Text("رابط صورة الغلاف (اختياري)") },
+            label = { Text("رابط صورة الغلاف (اختياري إذا لم ترفع غلافاً)") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -305,7 +561,9 @@ fun OwnerLibraryTab(
                         category,
                         description,
                         pdfUrl,
+                        pdfBlobId,
                         coverUrl.ifBlank { null },
+                        coverBlobId,
                         coverTheme,
                         fileSizeLabel.ifBlank { null },
                         pages,
@@ -313,6 +571,7 @@ fun OwnerLibraryTab(
                         resetForm,
                     )
                 },
+                enabled = !isUploadingCover && !isUploadingPdf,
                 modifier = Modifier
                     .weight(1f)
                     .height(50.dp)
@@ -371,6 +630,8 @@ fun OwnerLibraryTab(
                                     academicYear = book.academicYear,
                                     category = book.category,
                                     coverUrl = book.coverUrl,
+                                    coverBlobId = book.coverBlobId,
+                                    blobRepository = blobRepository,
                                     coverThemeKey = book.coverTheme,
                                     modifier = Modifier
                                         .width(50.dp)
@@ -386,7 +647,10 @@ fun OwnerLibraryTab(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = if (book.published) "منشور (${book.downloadCount} تحميل)" else "مخفي (مسودة)",
+                                        text = buildString {
+                                            append(if (book.published) "منشور (${book.downloadCount} تحميل)" else "مخفي (مسودة)")
+                                            if (book.hasDirectPdf) append(" • مرفوع مباشرة")
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (book.published) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
                                     )
@@ -407,6 +671,42 @@ fun OwnerLibraryTab(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UploadedBadgeRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClear: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Filled.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(16.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onClear) {
+                Icon(Icons.Filled.Close, contentDescription = "إزالة الملف المرفوع", modifier = Modifier.size(18.dp))
             }
         }
     }

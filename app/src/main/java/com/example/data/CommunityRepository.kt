@@ -20,6 +20,7 @@ import kotlinx.coroutines.tasks.await
 class CommunityRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
+    private val blobRepository: FileBlobRepository? = null,
 ) {
     private fun requireUserId(): String =
         auth.currentUser?.uid
@@ -63,11 +64,15 @@ class CommunityRepository(
         if (attachment == null || !attachment.hasContent) return emptyMap()
         return buildMap {
             put("attachmentType", attachment.type)
-            put("attachmentName", attachment.name.take(140))
+            put("attachmentName", attachment.name.take(160))
             put("attachmentMime", attachment.mime.take(100))
             attachment.url?.trim()?.takeIf { it.isNotEmpty() }?.let { put("attachmentUrl", it.take(800)) }
             attachment.base64?.takeIf { it.isNotEmpty() }?.let { put("attachmentBase64", it) }
-            put("attachmentDurationSec", attachment.durationSec.coerceIn(0L, 120L))
+            attachment.blobId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("attachmentBlobId", it.take(128)) }
+            if (attachment.sizeBytes > 0L) {
+                put("attachmentSizeBytes", attachment.sizeBytes.coerceIn(0L, FileBlobLimits.MAX_TOTAL_BYTES.toLong()))
+            }
+            put("attachmentDurationSec", attachment.durationSec.coerceIn(0L, 3600L))
         }
     }
 
@@ -151,12 +156,45 @@ class CommunityRepository(
         }
     }
 
-    suspend fun deleteChatMessage(messageId: String): Result<Unit> {
+    suspend fun deleteChatMessage(messageId: String, attachmentBlobId: String? = null): Result<Unit> {
         val path = "chat_messages/$messageId"
         return try {
             requireUserId()
             db.collection("chat_messages").document(messageId).delete().await()
+            if (!attachmentBlobId.isNullOrBlank()) {
+                runCatching { blobRepository?.deleteBlob(attachmentBlobId) }
+            }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteChatMessagesBatch(messages: List<GroupChatMessage>): Result<Int> {
+        if (messages.isEmpty()) return Result.success(0)
+        val path = "chat_messages"
+        return try {
+            requireUserId()
+            var deletedCount = 0
+            messages.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { msg ->
+                    if (msg.id.isNotBlank()) {
+                        batch.delete(db.collection("chat_messages").document(msg.id))
+                        deletedCount++
+                    }
+                }
+                batch.commit().await()
+            }
+            messages.mapNotNull { it.attachmentBlobId?.takeIf(String::isNotBlank) }
+                .distinct()
+                .forEach { blobId ->
+                    runCatching { blobRepository?.deleteBlob(blobId) }
+                }
+            Result.success(deletedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -326,11 +364,29 @@ class CommunityRepository(
         }
     }
 
-    suspend fun deleteForumPost(postId: String): Result<Unit> {
+    suspend fun deleteForumPost(postId: String, attachmentBlobId: String? = null): Result<Unit> {
         val path = "forum_posts/$postId"
         return try {
             requireUserId()
+            val repliesSnap = runCatching {
+                db.collection("forum_posts").document(postId).collection("replies").get().await()
+            }.getOrNull()
+            if (repliesSnap != null && !repliesSnap.isEmpty) {
+                repliesSnap.documents.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    runCatching { batch.commit().await() }
+                }
+                repliesSnap.documents.mapNotNull { it.getString("attachmentBlobId")?.takeIf(String::isNotBlank) }
+                    .distinct()
+                    .forEach { blobId ->
+                        runCatching { blobRepository?.deleteBlob(blobId) }
+                    }
+            }
             db.collection("forum_posts").document(postId).delete().await()
+            if (!attachmentBlobId.isNullOrBlank()) {
+                runCatching { blobRepository?.deleteBlob(attachmentBlobId) }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -401,19 +457,24 @@ class CommunityRepository(
         }
     }
 
-    suspend fun deleteForumReply(postId: String, replyId: String): Result<Unit> {
+    suspend fun deleteForumReply(postId: String, replyId: String, attachmentBlobId: String? = null): Result<Unit> {
         val path = "forum_posts/$postId/replies/$replyId"
         return try {
             requireUserId()
             db.collection("forum_posts").document(postId).collection("replies").document(replyId).delete().await()
-            db.collection("forum_posts").document(postId)
-                .update(
-                    mapOf(
-                        "replyCount" to FieldValue.increment(-1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                .await()
+            runCatching {
+                db.collection("forum_posts").document(postId)
+                    .update(
+                        mapOf(
+                            "replyCount" to FieldValue.increment(-1L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    .await()
+            }
+            if (!attachmentBlobId.isNullOrBlank()) {
+                runCatching { blobRepository?.deleteBlob(attachmentBlobId) }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

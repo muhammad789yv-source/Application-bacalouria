@@ -198,10 +198,12 @@ data class MediaAttachment(
     val mime: String = "",
     val url: String? = null,
     val base64: String? = null,
+    val blobId: String? = null,
+    val sizeBytes: Long = 0L,
     val durationSec: Long = 0L,
 ) {
     val hasContent: Boolean
-        get() = type != "NONE" && (!base64.isNullOrBlank() || !url.isNullOrBlank())
+        get() = type != "NONE" && (!blobId.isNullOrBlank() || !base64.isNullOrBlank() || !url.isNullOrBlank())
 }
 
 @Keep
@@ -222,6 +224,8 @@ data class GroupChatMessage(
     val attachmentMime: String? = null,
     val attachmentUrl: String? = null,
     val attachmentBase64: String? = null,
+    val attachmentBlobId: String? = null,
+    val attachmentSizeBytes: Long = 0L,
     val attachmentDurationSec: Long = 0L,
     val pinned: Boolean = false,
     val likedBy: List<String> = emptyList(),
@@ -235,6 +239,8 @@ data class GroupChatMessage(
             mime = attachmentMime.orEmpty(),
             url = attachmentUrl,
             base64 = attachmentBase64,
+            blobId = attachmentBlobId,
+            sizeBytes = attachmentSizeBytes,
             durationSec = attachmentDurationSec,
         ).takeIf { it.hasContent }
 }
@@ -255,6 +261,8 @@ data class ForumPost(
     val attachmentMime: String? = null,
     val attachmentUrl: String? = null,
     val attachmentBase64: String? = null,
+    val attachmentBlobId: String? = null,
+    val attachmentSizeBytes: Long = 0L,
     val attachmentDurationSec: Long = 0L,
     val pinned: Boolean = false,
     val solved: Boolean = false,
@@ -271,6 +279,8 @@ data class ForumPost(
             mime = attachmentMime.orEmpty(),
             url = attachmentUrl,
             base64 = attachmentBase64,
+            blobId = attachmentBlobId,
+            sizeBytes = attachmentSizeBytes,
             durationSec = attachmentDurationSec,
         ).takeIf { it.hasContent }
 }
@@ -290,6 +300,8 @@ data class ForumReply(
     val attachmentMime: String? = null,
     val attachmentUrl: String? = null,
     val attachmentBase64: String? = null,
+    val attachmentBlobId: String? = null,
+    val attachmentSizeBytes: Long = 0L,
     val attachmentDurationSec: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
@@ -301,6 +313,8 @@ data class ForumReply(
             mime = attachmentMime.orEmpty(),
             url = attachmentUrl,
             base64 = attachmentBase64,
+            blobId = attachmentBlobId,
+            sizeBytes = attachmentSizeBytes,
             durationSec = attachmentDurationSec,
         ).takeIf { it.hasContent }
 }
@@ -406,7 +420,9 @@ data class LibraryBook(
     val category: String = "ملخص",
     val description: String = "",
     val pdfUrl: String = "",
+    val pdfBlobId: String? = null,
     val coverUrl: String? = null,
+    val coverBlobId: String? = null,
     val coverTheme: String = "indigo",
     val fileSizeLabel: String? = null,
     val pagesCount: Long = 0L,
@@ -415,7 +431,10 @@ data class LibraryBook(
     val createdBy: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    val hasDirectPdf: Boolean get() = !pdfBlobId.isNullOrBlank()
+    val hasUploadedCover: Boolean get() = !coverBlobId.isNullOrBlank()
+}
 
 @Keep
 @IgnoreExtraProperties

@@ -26,9 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Lock
@@ -39,7 +42,11 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -50,6 +57,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.DisposableEffect
 import com.example.data.AccountStatus
 import com.example.data.ChatRoom
+import com.example.data.FileBlobRepository
 import com.example.data.GroupChatMessage
 import com.example.data.MediaAttachment
 import com.example.data.UiState
@@ -93,9 +102,13 @@ fun ForumGroupChatTab(
     onToggleLike: (GroupChatMessage) -> Unit,
     onTogglePin: (GroupChatMessage) -> Unit,
     onDeleteMessage: (String) -> Unit,
+    onDeleteMessagesBatch: (List<GroupChatMessage>) -> Unit = {},
     onReportMessage: (GroupChatMessage) -> Unit,
     onModerateAuthor: (authorId: String, status: AccountStatus) -> Unit,
     onNotify: (String) -> Unit,
+    blobRepository: FileBlobRepository? = null,
+    autoDownloadMedia: Boolean = true,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -104,6 +117,11 @@ fun ForumGroupChatTab(
     var replyTarget by remember { mutableStateOf<GroupChatMessage?>(null) }
     var showSearch by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var pendingDeleteMessage by remember { mutableStateOf<GroupChatMessage?>(null) }
+    var showClearRoomConfirm by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     val audioPlayer = remember(context) { VoiceNotePlayer(context) }
     var playingAudioKey by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -158,39 +176,118 @@ fun ForumGroupChatTab(
             }
         }
 
-        // Room header bar with message count and search toggle
+        // Room header bar with message count, search toggle, and Owner/Admin moderation toolbar
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            color = if (selectionMode) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            if (selectionMode && isAdmin) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            selectionMode = false
+                            selectedIds = emptySet()
+                        },
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "إلغاء التحديد")
+                    }
                     Text(
-                        text = "${activeRoom.labelAr} • ${messages.size} رسالة",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "محدد: ${selectedIds.size}",
+                        style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
                     )
-                    Text(
-                        text = activeRoom.subtitleAr,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    TextButton(
+                        onClick = {
+                            selectedIds = if (selectedIds.size == displayedMessages.size) {
+                                emptySet()
+                            } else {
+                                displayedMessages.map { it.id }.toSet()
+                            }
+                        },
+                    ) {
+                        Text(if (selectedIds.size == displayedMessages.size) "إلغاء الكل" else "تحديد الكل")
+                    }
+                    Button(
+                        onClick = { showBatchDeleteConfirm = true },
+                        enabled = selectedIds.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("delete_selected_messages_button"),
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("حذف (${selectedIds.size})")
+                    }
                 }
-                IconButton(onClick = {
-                    showSearch = !showSearch
-                    if (!showSearch) searchQuery = ""
-                }) {
-                    Icon(
-                        imageVector = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
-                        contentDescription = "بحث في المحادثة",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+            } else {
+                Row(
+                    modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${activeRoom.labelAr} • ${messages.size} رسالة",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = activeRoom.subtitleAr,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (isAdmin && displayedMessages.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                selectionMode = true
+                                selectedIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("chat_select_mode_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Checklist,
+                                contentDescription = "تحديد رسائل للحذف",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        IconButton(
+                            onClick = { showClearRoomConfirm = true },
+                            modifier = Modifier.testTag("clear_chat_room_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = "مسح رسائل الغرفة",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    IconButton(onClick = {
+                        showSearch = !showSearch
+                        if (!showSearch) searchQuery = ""
+                    }) {
+                        Icon(
+                            imageVector = if (showSearch) Icons.Filled.Close else Icons.Filled.Search,
+                            contentDescription = "بحث في المحادثة",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
         }
@@ -320,14 +417,44 @@ fun ForumGroupChatTab(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(displayedMessages, key = { it.id }) { msg ->
+                        items(displayedMessages.size, key = { idx -> displayedMessages[idx].id }) { index ->
+                            val msg = displayedMessages[index]
+                            val currentDayLabel = formatArabicDayLabel(msg.createdAt)
+                            val prevDayLabel = if (index > 0) formatArabicDayLabel(displayedMessages[index - 1].createdAt) else null
+                            if (currentDayLabel != null && currentDayLabel != prevDayLabel) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+                                    ) {
+                                        Text(
+                                            text = currentDayLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
                             val isMine = msg.authorId == currentUserId
                             val isLiked = currentUserId in msg.likedBy
+                            val isSelected = msg.id in selectedIds
                             ChatBubbleItem(
                                 message = msg,
                                 isMine = isMine,
                                 isLiked = isLiked,
                                 isAdmin = isAdmin,
+                                selectionMode = selectionMode,
+                                isSelected = isSelected,
+                                onToggleSelect = {
+                                    selectedIds = if (isSelected) selectedIds - msg.id else selectedIds + msg.id
+                                },
                                 playingAudioKey = playingAudioKey,
                                 audioPlayer = audioPlayer,
                                 onPlayingAudioChanged = { playingAudioKey = it },
@@ -338,11 +465,13 @@ fun ForumGroupChatTab(
                                     clipboard.setText(AnnotatedString(msg.text))
                                     onNotify("تم نسخ الرسالة")
                                 },
-                                onDelete = { onDeleteMessage(msg.id) },
+                                onDelete = { pendingDeleteMessage = msg },
                                 onReport = { onReportMessage(msg) },
                                 onMuteAuthor = { onModerateAuthor(msg.authorId, AccountStatus.MUTED) },
                                 onBanAuthor = { onModerateAuthor(msg.authorId, AccountStatus.BANNED) },
                                 onNotify = onNotify,
+                                blobRepository = blobRepository,
+                                autoDownloadMedia = autoDownloadMedia,
                             )
                         }
                     }
@@ -432,6 +561,8 @@ fun ForumGroupChatTab(
                         pendingAttachment = pendingAttachment,
                         onAttachmentReady = { pendingAttachment = it },
                         onNotify = onNotify,
+                        blobRepository = blobRepository,
+                        onOpenSettings = onOpenSettings,
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     val canSubmit = draft.isNotBlank() || pendingAttachment != null
@@ -484,6 +615,102 @@ fun ForumGroupChatTab(
             }
         }
     }
+
+    pendingDeleteMessage?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMessage = null },
+            icon = {
+                Icon(
+                    Icons.Filled.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            },
+            title = { Text("حذف الرسالة نهائياً؟", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "سيتم حذف رسالة «${target.authorName}» نهائياً من الغرفة للجميع:\n${target.text.take(120)}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteMessage(target.id)
+                        pendingDeleteMessage = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("حذف")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMessage = null }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        val toDelete = displayedMessages.filter { it.id in selectedIds }
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            icon = {
+                Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            },
+            title = { Text("حذف ${toDelete.size} رسالة محددة؟", fontWeight = FontWeight.Bold) },
+            text = { Text("سيتم حذف جميع الرسائل المحددة نهائياً من غرفة ${activeRoom.labelAr} ولن يمكن التراجع عن ذلك.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteMessagesBatch(toDelete)
+                        showBatchDeleteConfirm = false
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("حذف الكل")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    if (showClearRoomConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearRoomConfirm = false },
+            icon = {
+                Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            },
+            title = { Text("مسح كل رسائل غرفة ${activeRoom.labelAr}؟", fontWeight = FontWeight.Bold) },
+            text = { Text("أنت على وشك حذف ${messages.size} رسالة من هذه الغرفة لجميع الطلاب. هل تريد المتابعة؟") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteMessagesBatch(messages)
+                        showClearRoomConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("نعم، مسح الغرفة")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearRoomConfirm = false }) { Text("إلغاء") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -492,6 +719,9 @@ private fun ChatBubbleItem(
     isMine: Boolean,
     isLiked: Boolean,
     isAdmin: Boolean,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onToggleSelect: () -> Unit = {},
     playingAudioKey: String?,
     audioPlayer: VoiceNotePlayer,
     onPlayingAudioChanged: (String?) -> Unit,
@@ -504,6 +734,8 @@ private fun ChatBubbleItem(
     onMuteAuthor: () -> Unit,
     onBanAuthor: () -> Unit,
     onNotify: (String) -> Unit,
+    blobRepository: FileBlobRepository? = null,
+    autoDownloadMedia: Boolean = true,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val timeText = remember(message.createdAt) {
@@ -511,27 +743,54 @@ private fun ChatBubbleItem(
     }
 
     val bubbleColor = when {
+        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
         isMine -> MaterialTheme.colorScheme.primaryContainer
         message.authorRoleEnum == UserRole.OWNER -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
         message.authorRoleEnum == UserRole.MODERATOR -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
         else -> MaterialTheme.colorScheme.surface
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selectionMode) {
+                    Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onToggleSelect)
+                } else {
+                    Modifier
+                },
+            ),
+        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selectionMode) {
+            Icon(
+                imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                contentDescription = if (isSelected) "محددة" else "غير محددة",
+                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(horizontal = 6.dp)
+                    .size(22.dp),
+            )
+        }
         Surface(
             modifier = Modifier.widthIn(max = 310.dp),
             shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (isMine) 18.dp else 4.dp,
-                bottomEnd = if (isMine) 4.dp else 18.dp,
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomStart = if (isMine) 20.dp else 5.dp,
+                bottomEnd = if (isMine) 5.dp else 20.dp,
             ),
             color = bubbleColor,
-            shadowElevation = if (isMine) 0.dp else 1.dp,
-            border = if (message.pinned) BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary) else null,
+            shadowElevation = if (isMine) 0.dp else 1.5.dp,
+            border = when {
+                isSelected -> BorderStroke(1.6.dp, MaterialTheme.colorScheme.primary)
+                message.pinned -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.tertiary)
+                !isMine -> BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant)
+                else -> null
+            },
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 // Author header
@@ -558,15 +817,12 @@ private fun ChatBubbleItem(
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     Box {
-                        IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier.minimumInteractiveComponentSize().size(28.dp),
-                        ) {
+                        IconButton(onClick = { menuExpanded = true }) {
                             Icon(
                                 imageVector = Icons.Filled.MoreVert,
                                 contentDescription = "خيارات الرسالة",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                         DropdownMenu(
@@ -688,6 +944,8 @@ private fun ChatBubbleItem(
                         audioPlayer = audioPlayer,
                         onPlayingAudioChanged = onPlayingAudioChanged,
                         onNotify = onNotify,
+                        blobRepository = blobRepository,
+                        autoDownloadMedia = autoDownloadMedia,
                         modifier = Modifier.padding(top = 4.dp, bottom = 6.dp),
                     )
                 }
@@ -755,9 +1013,43 @@ private fun ChatBubbleItem(
                             modifier = Modifier.size(14.dp),
                         )
                     }
+                    if ((isAdmin || isMine) && !selectionMode) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(50))
+                                .clickable(onClick = onDelete)
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                                .testTag("inline_delete_msg_${message.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "حذف الرسالة",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+private fun formatArabicDayLabel(ts: com.google.firebase.Timestamp?): String? {
+    if (ts == null) return null
+    val cal = java.util.Calendar.getInstance()
+    val todayYear = cal.get(java.util.Calendar.YEAR)
+    val todayDay = cal.get(java.util.Calendar.DAY_OF_YEAR)
+    cal.time = ts.toDate()
+    val year = cal.get(java.util.Calendar.YEAR)
+    val day = cal.get(java.util.Calendar.DAY_OF_YEAR)
+    return when {
+        year == todayYear && day == todayDay -> "اليوم"
+        year == todayYear && day == todayDay - 1 -> "أمس"
+        else -> "${cal.get(java.util.Calendar.DAY_OF_MONTH)}/${cal.get(java.util.Calendar.MONTH) + 1}/$year"
     }
 }
 

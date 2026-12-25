@@ -46,12 +46,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.utils.AppPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -63,6 +66,14 @@ fun PdfViewerDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
+    val appSettings by remember { AppPreferences.get(context).state }.collectAsStateWithLifecycle()
+
+    DisposableEffect(view, appSettings.keepScreenOnWhileReading) {
+        val prev = view.keepScreenOn
+        view.keepScreenOn = appSettings.keepScreenOnWhileReading
+        onDispose { view.keepScreenOn = prev }
+    }
     var pageCount by remember(uri) { mutableIntStateOf(0) }
     var currentPage by remember(uri) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
     var renderedBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }

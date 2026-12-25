@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,18 +29,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.example.data.FileBlobRepository
 import com.example.data.MediaAttachment
 import com.example.utils.ForumMediaLimits
 import com.example.utils.VoiceNotePlayer
@@ -77,13 +83,15 @@ import com.example.utils.decodeBase64Bitmap
 import com.example.utils.encodeFileUriToAttachment
 import com.example.utils.encodeImageUriToAttachment
 import com.example.utils.formatDurationSeconds
-import com.example.utils.openForumAttachment
+import com.example.utils.openForumAttachmentAsync
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Compact toolbar letting students attach an image, file/PDF (or HTTPS link), or record a voice note.
- * Handles PickVisualMedia (zero-permission), OpenDocument (zero-permission), and RECORD_AUDIO runtime flow.
+ * Compact toolbar letting students attach a high-res image, file/PDF up to 50 MB (or HTTPS link),
+ * or record a voice note up to 10 minutes via chunked cloud storage.
  */
 @Composable
 fun ForumAttachmentControls(
@@ -91,15 +99,19 @@ fun ForumAttachmentControls(
     onAttachmentReady: (MediaAttachment?) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
+    blobRepository: FileBlobRepository? = null,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val recorder = remember(context) { VoiceNoteRecorder(context) }
 
     var isProcessing by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableStateOf<Float?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var recordingSeconds by remember { mutableLongStateOf(0L) }
     var showFileOrLinkDialog by remember { mutableStateOf(false) }
+    var micDeniedBanner by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -119,10 +131,14 @@ fun ForumAttachmentControls(
                 if (recordingSeconds >= ForumMediaLimits.MAX_AUDIO_DURATION_SEC) {
                     isRecording = false
                     isProcessing = true
-                    recorder.stopAndEncode()
-                        .onSuccess { onAttachmentReady(it) }
+                    uploadProgress = 0f
+                    recorder.stopAndEncode(
+                        blobRepository = blobRepository,
+                        onProgress = { uploadProgress = it },
+                    ).onSuccess { onAttachmentReady(it) }
                         .onFailure { onNotify(it.localizedMessage ?: "تعذر حفظ التسجيل الصوتي.") }
                     isProcessing = false
+                    uploadProgress = null
                 }
             }
         }
@@ -134,10 +150,16 @@ fun ForumAttachmentControls(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isProcessing = true
-            encodeImageUriToAttachment(context, uri)
-                .onSuccess { onAttachmentReady(it) }
+            uploadProgress = 0f
+            encodeImageUriToAttachment(
+                context = context,
+                uri = uri,
+                blobRepository = blobRepository,
+                onProgress = { uploadProgress = it },
+            ).onSuccess { onAttachmentReady(it) }
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر إرفاق الصورة.") }
             isProcessing = false
+            uploadProgress = null
         }
     }
 
@@ -147,14 +169,21 @@ fun ForumAttachmentControls(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isProcessing = true
-            encodeFileUriToAttachment(context, uri)
-                .onSuccess { onAttachmentReady(it) }
+            uploadProgress = 0f
+            encodeFileUriToAttachment(
+                context = context,
+                uri = uri,
+                blobRepository = blobRepository,
+                onProgress = { uploadProgress = it },
+            ).onSuccess { onAttachmentReady(it) }
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر إرفاق الملف.") }
             isProcessing = false
+            uploadProgress = null
         }
     }
 
     val startRecording: () -> Unit = {
+        micDeniedBanner = false
         recorder.start()
             .onSuccess {
                 recordingSeconds = 0L
@@ -171,17 +200,84 @@ fun ForumAttachmentControls(
         if (granted) {
             startRecording()
         } else {
-            onNotify("تم رفض إذن الميكروفون — اسمح به من إعدادات التطبيق لإرسال تسجيل صوتي.")
+            micDeniedBanner = true
+            onNotify("تم رفض إذن الميكروفون — افتح الإعدادات للسماح بالتسجيل الصوتي.")
         }
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
+        if (micDeniedBanner) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Mic,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "الميكروفون غير مسموح به حالياً.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (onOpenSettings != null) {
+                        TextButton(
+                            onClick = {
+                                micDeniedBanner = false
+                                onOpenSettings()
+                            },
+                        ) {
+                            Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("الإعدادات", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    IconButton(onClick = { micDeniedBanner = false }) {
+                        Icon(Icons.Filled.Close, contentDescription = "إخفاء التنبيه", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+
         if (pendingAttachment != null) {
             PendingAttachmentPreview(
                 attachment = pendingAttachment,
+                blobRepository = blobRepository,
                 onRemove = { onAttachmentReady(null) },
             )
             Spacer(modifier = Modifier.height(6.dp))
+        }
+
+        if (isProcessing && uploadProgress != null) {
+            val pct = (uploadProgress!! * 100f).toInt().coerceIn(0, 100)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = if (pct in 1..99) "جاري رفع المرفق... $pct%" else "جاري تجهيز المرفق...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                LinearProgressIndicator(
+                    progress = { uploadProgress!!.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         if (isRecording) {
@@ -201,7 +297,7 @@ fun ForumAttachmentControls(
                         tint = MaterialTheme.colorScheme.error,
                     )
                     Text(
-                        text = "جاري التسجيل... ${formatDurationSeconds(recordingSeconds)} / 0:30",
+                        text = "جاري التسجيل... ${formatDurationSeconds(recordingSeconds)} / 10:00",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         fontWeight = FontWeight.Bold,
@@ -225,10 +321,14 @@ fun ForumAttachmentControls(
                             isRecording = false
                             scope.launch {
                                 isProcessing = true
-                                recorder.stopAndEncode()
-                                    .onSuccess { onAttachmentReady(it) }
+                                uploadProgress = 0f
+                                recorder.stopAndEncode(
+                                    blobRepository = blobRepository,
+                                    onProgress = { uploadProgress = it },
+                                ).onSuccess { onAttachmentReady(it) }
                                     .onFailure { onNotify(it.localizedMessage ?: "تعذر حفظ التسجيل.") }
                                 isProcessing = false
+                                uploadProgress = null
                             }
                         },
                         modifier = Modifier.testTag("stop_voice_recording_button"),
@@ -303,15 +403,17 @@ fun ForumAttachmentControls(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "جاري تجهيز المرفق...",
+                        text = "جاري الرفع...",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
                     Text(
-                        text = "صورة • ملف/رابط • صوت",
+                        text = "صورة عالية الدقة • ملف حتى 50MB • صوت",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -340,11 +442,25 @@ fun ForumAttachmentControls(
 @Composable
 private fun PendingAttachmentPreview(
     attachment: MediaAttachment,
+    blobRepository: FileBlobRepository?,
     onRemove: () -> Unit,
 ) {
-    val thumb = remember(attachment.base64) {
-        if (attachment.type == "IMAGE") decodeBase64Bitmap(attachment.base64) else null
+    val context = LocalContext.current
+    var thumb by remember(attachment.base64, attachment.blobId) {
+        mutableStateOf(if (attachment.type == "IMAGE") decodeBase64Bitmap(attachment.base64) else null)
     }
+
+    LaunchedEffect(attachment.blobId) {
+        if (attachment.type == "IMAGE" && thumb == null && !attachment.blobId.isNullOrBlank() && blobRepository != null) {
+            val file = blobRepository.downloadBlobToCache(context, attachment.blobId, attachment.name).getOrNull()
+            if (file != null) {
+                thumb = withContext(Dispatchers.IO) {
+                    runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                }
+            }
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
@@ -358,7 +474,7 @@ private fun PendingAttachmentPreview(
         ) {
             if (thumb != null) {
                 Image(
-                    bitmap = thumb.asImageBitmap(),
+                    bitmap = thumb!!.asImageBitmap(),
                     contentDescription = "معاينة الصورة المرفقة",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -384,11 +500,12 @@ private fun PendingAttachmentPreview(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val sizeLabel = if (attachment.sizeBytes > 0L) " • ${FileBlobRepository.formatBytes(attachment.sizeBytes)}" else ""
                 Text(
                     text = when (attachment.type) {
-                        "IMAGE" -> "صورة مضغوطة جاهزة للإرسال"
-                        "AUDIO" -> "تسجيل صوتي • ${formatDurationSeconds(attachment.durationSec)}"
-                        else -> if (!attachment.url.isNullOrBlank()) "رابط خارجي مرفق" else "ملف مرفق جاهز"
+                        "IMAGE" -> "صورة جاهزة للإرسال$sizeLabel"
+                        "AUDIO" -> "تسجيل صوتي • ${formatDurationSeconds(attachment.durationSec)}$sizeLabel"
+                        else -> if (!attachment.url.isNullOrBlank()) "رابط خارجي مرفق" else "ملف مرفق جاهز$sizeLabel"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
@@ -426,16 +543,16 @@ private fun AttachFileOrLinkDialog(
                 ) {
                     Icon(Icons.Filled.AttachFile, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("اختيار ملف من الهاتف (حتى 250KB)")
+                    Text("اختيار ملف من الهاتف (حتى 50 MB)")
                 }
                 Text(
-                    text = "أو أرفق رابط Google Drive / PDF للملفات الكبيرة:",
+                    text = "أو أرفق رابط Google Drive / PDF للملفات الأكبر:",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
                     value = linkTitle,
-                    onValueChange = { if (it.length <= 120) linkTitle = it },
+                    onValueChange = { if (it.length <= 140) linkTitle = it },
                     label = { Text("اسم الملف أو الملخص") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -475,21 +592,53 @@ fun ForumAttachmentViewer(
     onPlayingAudioChanged: (String?) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier,
+    blobRepository: FileBlobRepository? = null,
+    autoDownloadMedia: Boolean = true,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showFullImage by remember { mutableStateOf(false) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
 
     when (attachment.type) {
         "IMAGE" -> {
-            val bitmap = remember(attachment.base64) { decodeBase64Bitmap(attachment.base64) }
+            var bitmap by remember(attachment.base64, attachment.blobId) {
+                mutableStateOf(decodeBase64Bitmap(attachment.base64))
+            }
+            val needsBlobFetch = bitmap == null && !attachment.blobId.isNullOrBlank() && blobRepository != null
+            var manualLoadRequested by remember(attachment.blobId) { mutableStateOf(false) }
+
+            LaunchedEffect(attachment.blobId, autoDownloadMedia, manualLoadRequested) {
+                if (!needsBlobFetch || (!autoDownloadMedia && !manualLoadRequested)) return@LaunchedEffect
+                isDownloading = true
+                downloadProgress = 0f
+                blobRepository.downloadBlobToCache(
+                    context = context,
+                    blobId = attachment.blobId,
+                    fileNameHint = attachment.name,
+                    onProgress = { done, total ->
+                        downloadProgress = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                    },
+                ).onSuccess { file ->
+                    bitmap = withContext(Dispatchers.IO) {
+                        runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+                    }
+                }.onFailure {
+                    onNotify("تعذر تحميل الصورة المرفقة.")
+                }
+                isDownloading = false
+                downloadProgress = null
+            }
+
             if (bitmap != null) {
                 Image(
-                    bitmap = bitmap.asImageBitmap(),
+                    bitmap = bitmap!!.asImageBitmap(),
                     contentDescription = attachment.name.ifBlank { "صورة مرفقة" },
                     contentScale = ContentScale.Crop,
                     modifier = modifier
                         .fillMaxWidth()
-                        .heightIn(min = 120.dp, max = 220.dp)
+                        .heightIn(min = 120.dp, max = 240.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { showFullImage = true },
                 )
@@ -506,7 +655,7 @@ fun ForumAttachmentViewer(
                             contentAlignment = Alignment.Center,
                         ) {
                             Image(
-                                bitmap = bitmap.asImageBitmap(),
+                                bitmap = bitmap!!.asImageBitmap(),
                                 contentDescription = attachment.name.ifBlank { "معاينة الصورة" },
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -524,6 +673,47 @@ fun ForumAttachmentViewer(
                                     tint = Color.White,
                                 )
                             }
+                        }
+                    }
+                }
+            } else if (needsBlobFetch) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = !isDownloading) { manualLoadRequested = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (isDownloading) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Filled.Download, contentDescription = "تحميل الصورة", tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = attachment.name.ifBlank { "صورة مرفقة" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sizeInfo = if (attachment.sizeBytes > 0L) FileBlobRepository.formatBytes(attachment.sizeBytes) else ""
+                            Text(
+                                text = if (isDownloading) {
+                                    "جاري التحميل... ${((downloadProgress ?: 0f) * 100f).toInt()}%"
+                                } else {
+                                    "اضغط لتحميل الصورة $sizeInfo".trim()
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                     }
                 }
@@ -547,12 +737,32 @@ fun ForumAttachmentViewer(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(
+                        enabled = !isDownloading,
                         onClick = {
                             val b64 = attachment.base64
-                            if (b64.isNullOrBlank()) {
-                                onNotify("تعذر تشغيل التسجيل الصوتي.")
-                            } else {
+                            val blobId = attachment.blobId
+                            if (!b64.isNullOrBlank()) {
                                 audioPlayer.playOrStop(itemKey, b64, onPlayingAudioChanged)
+                            } else if (!blobId.isNullOrBlank() && blobRepository != null) {
+                                scope.launch {
+                                    isDownloading = true
+                                    blobRepository.downloadBlobToCache(
+                                        context = context,
+                                        blobId = blobId,
+                                        fileNameHint = "voice_${blobId}.m4a",
+                                        onProgress = { done, total ->
+                                            downloadProgress = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                                        },
+                                    ).onSuccess { file ->
+                                        audioPlayer.playOrStopFile(itemKey, file, onPlayingAudioChanged)
+                                    }.onFailure {
+                                        onNotify("تعذر تحميل التسجيل الصوتي.")
+                                    }
+                                    isDownloading = false
+                                    downloadProgress = null
+                                }
+                            } else {
+                                onNotify("تعذر تشغيل التسجيل الصوتي.")
                             }
                         },
                         modifier = Modifier.testTag("play_voice_$itemKey"),
@@ -563,12 +773,20 @@ fun ForumAttachmentViewer(
                                 .background(MaterialTheme.colorScheme.primary, CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "إيقاف الصوت" else "تشغيل التسجيل الصوتي",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            if (isDownloading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlaying) "إيقاف الصوت" else "تشغيل التسجيل الصوتي",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                     Column(modifier = Modifier.weight(1f)) {
@@ -594,8 +812,9 @@ fun ForumAttachmentViewer(
                             }
                         }
                         Spacer(modifier = Modifier.height(2.dp))
+                        val sizeInfo = if (attachment.sizeBytes > 0L) " • ${FileBlobRepository.formatBytes(attachment.sizeBytes)}" else ""
                         Text(
-                            text = "${if (isPlaying) "جاري التشغيل" else "تسجيل صوتي"} • ${formatDurationSeconds(attachment.durationSec)}",
+                            text = "${if (isDownloading) "جاري التحميل..." else if (isPlaying) "جاري التشغيل" else "تسجيل صوتي"} • ${formatDurationSeconds(attachment.durationSec)}$sizeInfo",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -612,49 +831,78 @@ fun ForumAttachmentViewer(
                 modifier = modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .clickable {
-                        openForumAttachment(context, attachment)
-                            .onFailure { onNotify("لا يوجد تطبيق مناسب لفتح هذا الملف على جهازك.") }
+                    .clickable(enabled = !isDownloading) {
+                        scope.launch {
+                            isDownloading = true
+                            downloadProgress = 0f
+                            openForumAttachmentAsync(
+                                context = context,
+                                attachment = attachment,
+                                blobRepository = blobRepository,
+                                onProgress = { downloadProgress = it },
+                            ).onFailure { err ->
+                                onNotify(err.localizedMessage ?: "لا يوجد تطبيق مناسب لفتح هذا الملف على جهازك.")
+                            }
+                            isDownloading = false
+                            downloadProgress = null
+                        }
                     },
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center,
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isDownloading) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = attachment.name.ifBlank { "ملف مرفق" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            val sizeInfo = if (attachment.sizeBytes > 0L) " • ${FileBlobRepository.formatBytes(attachment.sizeBytes)}" else ""
+                            Text(
+                                text = when {
+                                    isDownloading -> "جاري التنزيل... ${((downloadProgress ?: 0f) * 100f).toInt()}%"
+                                    !attachment.url.isNullOrBlank() && attachment.blobId.isNullOrBlank() -> "اضغط لفتح الرابط / التنزيل"
+                                    else -> "اضغط لفتح الملف المرفق$sizeInfo"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         Icon(
-                            imageVector = Icons.Filled.Description,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(20.dp),
+                            imageVector = Icons.Filled.OpenInNew,
+                            contentDescription = "فتح الملف",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = attachment.name.ifBlank { "ملف مرفق" },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (!attachment.url.isNullOrBlank()) "اضغط لفتح الرابط / التنزيل" else "اضغط لفتح الملف المرفق",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    if (isDownloading && downloadProgress != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = { downloadProgress!!.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Filled.OpenInNew,
-                        contentDescription = "فتح الملف",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
                 }
             }
         }

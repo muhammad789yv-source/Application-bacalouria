@@ -20,7 +20,9 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
@@ -29,7 +31,9 @@ import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -74,6 +78,7 @@ import com.example.data.AiRepository
 import com.example.data.AppRepository
 import com.example.data.CommunityRepository
 import com.example.data.CompetitionRepository
+import com.example.data.FileBlobRepository
 import com.example.data.LessonPriority
 import com.example.data.LibraryRepository
 import com.example.data.LiveAppConfig
@@ -90,13 +95,18 @@ import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ScheduleScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.UserProfileScreen
 import com.example.ui.viewmodel.AiViewModel
 import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.CompetitionViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MainViewModel
+import com.example.utils.AppPreferences
 import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlin.math.max
 
@@ -115,7 +125,9 @@ enum class AppTab(
     COMPETITIONS("competitions", "المسابقات", Icons.Filled.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_competitions"),
     AI("ai", "الذكي", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
     FOCUS("focus", "التركيز", Icons.Filled.Timer, Icons.Outlined.Timer, "nav_focus"),
+    USER("user", "مستخدم", Icons.Filled.Person, Icons.Outlined.Person, "nav_user"),
     CONTROL("control", "التحكم", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "nav_control"),
+    SETTINGS("settings", "الإعدادات", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings"),
 }
 
 @Composable
@@ -129,6 +141,12 @@ fun AppRoot(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val appPreferences = remember(context) { AppPreferences.get(context) }
+    val appSettings by appPreferences.state.collectAsStateWithLifecycle()
+    val fileBlobRepository = remember(context, currentUserId) {
+        val databaseId = context.getString(R.string.firestore_database_id)
+        FileBlobRepository(FirebaseFirestore.getInstance(databaseId))
+    }
 
     val mainViewModel: MainViewModel = viewModel(
         key = currentUserId,
@@ -152,7 +170,8 @@ fun AppRoot(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 val databaseId = app.getString(R.string.firestore_database_id)
-                val repo = CommunityRepository(FirebaseFirestore.getInstance(databaseId))
+                val fs = FirebaseFirestore.getInstance(databaseId)
+                val repo = CommunityRepository(fs, blobRepository = FileBlobRepository(fs))
                 CommunityViewModel(repo, currentUserId) { msg ->
                     mainViewModel.showMessage(msg)
                 }
@@ -187,9 +206,13 @@ fun AppRoot(
                 }
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val repo = LibraryRepository(FirebaseFirestore.getInstance(databaseId))
-                LibraryViewModel(repo, currentUserId) { msg ->
-                    mainViewModel.showMessage(msg)
-                }
+                val blobRepo = FileBlobRepository(FirebaseFirestore.getInstance(databaseId))
+                LibraryViewModel(
+                    repository = repo,
+                    currentUserId = currentUserId,
+                    onNotify = { msg -> mainViewModel.showMessage(msg) },
+                    blobRepository = blobRepo,
+                )
             }
         },
     )
@@ -268,14 +291,6 @@ fun AppRoot(
         else -> UserRole.STUDENT
     }
 
-    LaunchedEffect(profile?.preferredDarkMode) {
-        profile?.preferredDarkMode?.let { savedDark ->
-            if (savedDark != isDarkMode) {
-                onDarkModeChanged(savedDark)
-            }
-        }
-    }
-
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
@@ -319,7 +334,9 @@ fun AppRoot(
             AppTab.COMPETITIONS,
             AppTab.AI,
             AppTab.FOCUS,
+            AppTab.USER,
             AppTab.CONTROL,
+            AppTab.SETTINGS,
         )
     }
 
@@ -357,6 +374,8 @@ fun AppRoot(
                 onGoToAiTutor = { currentTab = AppTab.AI },
                 onGoToFocus = { currentTab = AppTab.FOCUS },
                 onGoToControlPanel = { currentTab = AppTab.CONTROL },
+                onGoToSettings = { currentTab = AppTab.SETTINGS },
+                onGoToUser = { currentTab = AppTab.USER },
             )
 
             AppTab.LIBRARY -> LibraryScreen(
@@ -385,6 +404,7 @@ fun AppRoot(
                     )
                 },
                 onNotify = { mainViewModel.showMessage(it) },
+                blobRepository = fileBlobRepository,
             )
 
             AppTab.BACKLOG -> BacklogScreen(
@@ -452,6 +472,7 @@ fun AppRoot(
                 onToggleChatLike = { communityViewModel.toggleChatLike(it) },
                 onToggleChatPin = { communityViewModel.toggleChatPin(it) },
                 onDeleteChatMessage = { communityViewModel.deleteChatMessage(it) },
+                onDeleteChatMessagesBatch = { communityViewModel.deleteChatMessagesBatch(it) },
                 onCreatePost = { subj, title, body, attachment ->
                     communityViewModel.createForumPost(
                         authorName = profile?.displayName ?: defaultDisplayName,
@@ -504,6 +525,9 @@ fun AppRoot(
                     currentTab = AppTab.AI
                 },
                 onNotify = { mainViewModel.showMessage(it) },
+                blobRepository = fileBlobRepository,
+                autoDownloadMedia = appSettings.autoDownloadForumMedia,
+                onOpenSettings = { currentTab = AppTab.SETTINGS },
             )
 
             AppTab.COMPETITIONS -> CompetitionsScreen(
@@ -658,7 +682,7 @@ fun AppRoot(
                     competitionViewModel.resetStudentEntry(compId, uid)
                 },
                 libraryBooksState = libraryBooksState,
-                onSaveLibraryBook = { id, title, subj, year, grade, term, track, cat, desc, pdfUrl, coverUrl, theme, sizeLbl, pages, pub, onDone ->
+                onSaveLibraryBook = { id, title, subj, year, grade, term, track, cat, desc, pdfUrl, pdfBlobId, coverUrl, coverBlobId, theme, sizeLbl, pages, pub, onDone ->
                     libraryViewModel.saveBook(
                         existingBookId = id,
                         title = title,
@@ -670,7 +694,9 @@ fun AppRoot(
                         category = cat,
                         description = desc,
                         pdfUrl = pdfUrl,
+                        pdfBlobId = pdfBlobId,
                         coverUrl = coverUrl,
+                        coverBlobId = coverBlobId,
                         coverTheme = theme,
                         fileSizeLabel = sizeLbl,
                         pagesCount = pages,
@@ -680,6 +706,9 @@ fun AppRoot(
                 },
                 onToggleLibraryBookPublished = { book -> libraryViewModel.toggleBookPublished(book) },
                 onDeleteLibraryBook = { id -> libraryViewModel.deleteBook(id) },
+                blobRepository = fileBlobRepository,
+                onNotify = { mainViewModel.showMessage(it) },
+                onOpenSettings = { currentTab = AppTab.SETTINGS },
                 onShareReport = {
                     shareStudyReport(
                         context = context,
@@ -693,6 +722,70 @@ fun AppRoot(
                     signOutFromGoogle(credentialManager, scope) {
                         onSignedOut()
                     }
+                },
+            )
+
+            AppTab.USER -> UserProfileScreen(
+                profileState = profileState,
+                lessonsState = lessonsState,
+                schedulesState = schedulesState,
+                liveConfig = liveConfig,
+                userEmail = Firebase.auth.currentUser?.email,
+                isAdmin = isAdmin,
+                isPrimaryOwner = isPrimaryOwner,
+                openReportsCount = openReportsCount,
+                isDarkMode = isDarkMode,
+                onToggleDarkMode = { dark ->
+                    onDarkModeChanged(dark)
+                    mainViewModel.toggleDarkMode(dark)
+                },
+                onSaveProfile = { name, track, goal, examEpoch, school, dark ->
+                    onDarkModeChanged(dark)
+                    mainViewModel.updateProfile(name, track, goal, examEpoch, school, dark)
+                },
+                onOpenControlPanel = { currentTab = AppTab.CONTROL },
+                onOpenSettings = { currentTab = AppTab.SETTINGS },
+                onOpenLibrary = { currentTab = AppTab.LIBRARY },
+                onOpenCompetitions = { currentTab = AppTab.COMPETITIONS },
+                onOpenSchedule = { currentTab = AppTab.SCHEDULE },
+                onOpenFocus = { currentTab = AppTab.FOCUS },
+                onShareReport = {
+                    shareStudyReport(
+                        context = context,
+                        displayName = profile?.displayName ?: defaultDisplayName,
+                        track = profile?.studentTrack ?: "علمي علوم",
+                        lessons = lessons,
+                        schedules = schedules,
+                    )
+                },
+                onCheckForUpdate = {
+                    mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
+                },
+                onSignOut = {
+                    signOutFromGoogle(credentialManager, scope) {
+                        onSignedOut()
+                    }
+                },
+            )
+
+            AppTab.SETTINGS -> SettingsScreen(
+                profile = profile,
+                userEmail = Firebase.auth.currentUser?.email,
+                isAdmin = isAdmin,
+                isPrimaryOwner = isPrimaryOwner,
+                onBack = { currentTab = AppTab.HOME },
+                onOpenControlPanel = { currentTab = AppTab.CONTROL },
+                onCheckForUpdate = {
+                    mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
+                },
+                onSignOut = {
+                    signOutFromGoogle(credentialManager, scope) {
+                        onSignedOut()
+                    }
+                },
+                onNotify = { mainViewModel.showMessage(it) },
+                onSyncDarkModeToProfile = { dark ->
+                    mainViewModel.toggleDarkMode(dark)
                 },
             )
         }
@@ -766,12 +859,13 @@ fun AppRoot(
                                 containerColor = MaterialTheme.colorScheme.surface,
                                 tonalElevation = 0.dp,
                             ) {
-                                // Show 5 crisp items on phone bar; Schedule & Focus are one tap from Home dock
-                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.FORUM, AppTab.AI, AppTab.CONTROL)
+                                // Show 5 crisp items on phone bar; User hosts profile, tools, settings & owner control panel
+                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.FORUM, AppTab.AI, AppTab.USER)
                                 compactTabs.forEach { tab ->
                                     val selected = currentTab == tab ||
                                         ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY) && tab == AppTab.HOME) ||
-                                        (currentTab == AppTab.COMPETITIONS && tab == AppTab.FORUM)
+                                        (currentTab == AppTab.COMPETITIONS && tab == AppTab.FORUM) ||
+                                        ((currentTab == AppTab.CONTROL || currentTab == AppTab.SETTINGS) && tab == AppTab.USER)
                                     NavigationBarItem(
                                         selected = selected,
                                         onClick = { currentTab = tab },
@@ -786,7 +880,7 @@ fun AppRoot(
                                             NavTabIcon(
                                                 tab = tab,
                                                 selected = selected,
-                                                showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                                showBadge = tab == AppTab.USER && isAdmin && openReportsCount > 0,
                                             )
                                         },
                                         label = {

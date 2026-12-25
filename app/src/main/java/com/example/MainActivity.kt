@@ -12,6 +12,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,9 +20,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.AppRoot
 import com.example.ui.auth.AuthScreen
 import com.example.ui.theme.BaccalaureateTheme
+import com.example.utils.AppPreferences
+import com.example.utils.ThemeModePreference
 import com.example.utils.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -45,14 +51,33 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val systemDark = isSystemInDarkTheme()
-            var isDarkMode by remember { mutableStateOf(systemDark) }
-
-            BaccalaureateTheme(darkTheme = isDarkMode) {
-                UpdateCheckHost(hostActivity)
-                AppContent(
-                    isDarkMode = isDarkMode,
-                    onDarkModeChanged = { isDarkMode = it },
+            val appPreferences = remember { AppPreferences.get(this) }
+            val appSettings by appPreferences.state.collectAsStateWithLifecycle()
+            val effectiveDarkTheme = when (appSettings.themeMode) {
+                ThemeModePreference.SYSTEM -> systemDark
+                ThemeModePreference.LIGHT -> false
+                ThemeModePreference.DARK -> true
+            }
+            val baseDensity = LocalDensity.current
+            val effectiveDensity = remember(baseDensity, appSettings.largeTextComfort) {
+                Density(
+                    density = baseDensity.density,
+                    fontScale = baseDensity.fontScale * if (appSettings.largeTextComfort) 1.12f else 1f,
                 )
+            }
+
+            CompositionLocalProvider(LocalDensity provides effectiveDensity) {
+                BaccalaureateTheme(darkTheme = effectiveDarkTheme) {
+                    UpdateCheckHost(hostActivity)
+                    AppContent(
+                        isDarkMode = effectiveDarkTheme,
+                        onDarkModeChanged = { dark ->
+                            appPreferences.setThemeMode(
+                                if (dark) ThemeModePreference.DARK else ThemeModePreference.LIGHT,
+                            )
+                        },
+                    )
+                }
             }
         }
     }

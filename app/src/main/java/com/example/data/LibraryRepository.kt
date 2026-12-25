@@ -64,15 +64,19 @@ class LibraryRepository(private val db: FirebaseFirestore) {
         category: String,
         description: String,
         pdfUrl: String,
+        pdfBlobId: String? = null,
         coverUrl: String?,
+        coverBlobId: String? = null,
         coverTheme: String,
         fileSizeLabel: String?,
         pagesCount: Long,
         published: Boolean,
     ): String {
         val cleanTitle = title.trim().take(140)
-        val cleanPdf = pdfUrl.trim().take(800)
+        val cleanPdfBlobId = pdfBlobId?.trim()?.take(128).orEmpty()
+        val cleanPdf = if (pdfUrl.isBlank() && cleanPdfBlobId.isNotEmpty()) "" else pdfUrl.trim().take(800)
         val cleanCover = coverUrl?.trim()?.take(800).orEmpty()
+        val cleanCoverBlobId = coverBlobId?.trim()?.take(128).orEmpty()
         val cleanSize = fileSizeLabel?.trim()?.take(30).orEmpty()
 
         return if (existingBookId.isNullOrBlank()) {
@@ -87,7 +91,9 @@ class LibraryRepository(private val db: FirebaseFirestore) {
                 "category" to category.trim().take(30),
                 "description" to description.trim().take(600),
                 "pdfUrl" to cleanPdf,
+                "pdfBlobId" to cleanPdfBlobId,
                 "coverUrl" to cleanCover,
+                "coverBlobId" to cleanCoverBlobId,
                 "coverTheme" to coverTheme.trim().take(30).ifBlank { "indigo" },
                 "fileSizeLabel" to cleanSize,
                 "pagesCount" to pagesCount.coerceIn(0L, 5000L),
@@ -110,7 +116,9 @@ class LibraryRepository(private val db: FirebaseFirestore) {
                 "category" to category.trim().take(30),
                 "description" to description.trim().take(600),
                 "pdfUrl" to cleanPdf,
+                "pdfBlobId" to cleanPdfBlobId,
                 "coverUrl" to cleanCover,
+                "coverBlobId" to cleanCoverBlobId,
                 "coverTheme" to coverTheme.trim().take(30).ifBlank { "indigo" },
                 "fileSizeLabel" to cleanSize,
                 "pagesCount" to pagesCount.coerceIn(0L, 5000L),

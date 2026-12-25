@@ -71,6 +71,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.DisposableEffect
 import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
+import com.example.data.FileBlobRepository
 import com.example.data.ForumPost
 import com.example.data.ForumReply
 import com.example.data.MediaAttachment
@@ -111,6 +112,9 @@ fun ForumPostsTab(
     onReportReply: (ForumReply) -> Unit,
     onAskAiAboutPost: (ForumPost) -> Unit = {},
     onNotify: (String) -> Unit = {},
+    blobRepository: FileBlobRepository? = null,
+    autoDownloadMedia: Boolean = true,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val audioPlayer = remember(context) { VoiceNotePlayer(context) }
@@ -120,6 +124,8 @@ fun ForumPostsTab(
     var searchQuery by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingPost by remember { mutableStateOf<ForumPost?>(null) }
+    var pendingDeletePost by remember { mutableStateOf<ForumPost?>(null) }
+    var pendingDeleteReply by remember { mutableStateOf<Pair<String, ForumReply>?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { audioPlayer.release() }
@@ -300,9 +306,11 @@ fun ForumPostsTab(
                                 onTogglePin = { onTogglePin(post) },
                                 onEdit = { editingPost = post },
                                 onShare = { sharePost(post) },
-                                onDelete = { onDeletePost(post.id) },
+                                onDelete = { pendingDeletePost = post },
                                 onReport = { onReportPost(post) },
                                 onNotify = onNotify,
+                                blobRepository = blobRepository,
+                                autoDownloadMedia = autoDownloadMedia,
                             )
                         }
                     }
@@ -328,6 +336,8 @@ fun ForumPostsTab(
     if (showCreateDialog) {
         CreateForumPostDialog(
             showAttachments = true,
+            blobRepository = blobRepository,
+            onOpenSettings = onOpenSettings,
             onNotify = onNotify,
             onDismiss = { showCreateDialog = false },
             onSubmit = { subj, title, body, attachment ->
@@ -370,9 +380,9 @@ fun ForumPostsTab(
             onTogglePin = { onTogglePin(activePost) },
             onEditPost = { editingPost = activePost },
             onSharePost = { sharePost(activePost) },
-            onDeletePost = { onDeletePost(activePost.id) },
+            onDeletePost = { pendingDeletePost = activePost },
             onAddReply = { text, attachment -> onAddReply(activePost.id, text, attachment) },
-            onDeleteReply = { replyId -> onDeleteReply(activePost.id, replyId) },
+            onDeleteReply = { reply -> pendingDeleteReply = activePost.id to reply },
             onReportPost = { onReportPost(activePost) },
             onReportReply = onReportReply,
             onAskAiAboutPost = {
@@ -380,6 +390,61 @@ fun ForumPostsTab(
                 onAskAiAboutPost(activePost)
             },
             onNotify = onNotify,
+            blobRepository = blobRepository,
+            autoDownloadMedia = autoDownloadMedia,
+            onOpenSettings = onOpenSettings,
+        )
+    }
+
+    pendingDeletePost?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeletePost = null },
+            icon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("حذف المنشور نهائياً؟", fontWeight = FontWeight.Bold) },
+            text = { Text("سيتم حذف «${target.title}» وجميع الردود المرتبطة به نهائياً.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeletePost(target.id)
+                        pendingDeletePost = null
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("حذف")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeletePost = null }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    pendingDeleteReply?.let { (postId, reply) ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteReply = null },
+            icon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("حذف الرد؟", fontWeight = FontWeight.Bold) },
+            text = { Text("سيتم حذف رد «${reply.authorName}» نهائياً.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteReply(postId, reply.id)
+                        pendingDeleteReply = null
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("حذف")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteReply = null }) { Text("إلغاء") }
+            },
         )
     }
 }
@@ -421,6 +486,8 @@ private fun ForumPostCard(
     onDelete: () -> Unit,
     onReport: () -> Unit,
     onNotify: (String) -> Unit,
+    blobRepository: FileBlobRepository? = null,
+    autoDownloadMedia: Boolean = true,
 ) {
     val isUpvoted = currentUserId in post.upvotedBy
     val isMine = post.authorId == currentUserId
@@ -504,6 +571,8 @@ private fun ForumPostCard(
                     audioPlayer = audioPlayer,
                     onPlayingAudioChanged = onPlayingAudioChanged,
                     onNotify = onNotify,
+                    blobRepository = blobRepository,
+                    autoDownloadMedia = autoDownloadMedia,
                 )
             }
 
@@ -647,6 +716,8 @@ private fun CreateForumPostDialog(
     dialogTitle: String = "طرح سؤال أو مشاركة جديدة",
     confirmLabel: String = "نشر في المنتدى",
     showAttachments: Boolean = true,
+    blobRepository: FileBlobRepository? = null,
+    onOpenSettings: (() -> Unit)? = null,
     onNotify: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onSubmit: (subject: String, title: String, body: String, attachment: MediaAttachment?) -> Unit,
@@ -691,6 +762,8 @@ private fun CreateForumPostDialog(
                         pendingAttachment = pendingAttachment,
                         onAttachmentReady = { pendingAttachment = it },
                         onNotify = onNotify,
+                        blobRepository = blobRepository,
+                        onOpenSettings = onOpenSettings,
                     )
                 }
             }
@@ -728,11 +801,14 @@ private fun ForumPostDetailDialog(
     onSharePost: () -> Unit,
     onDeletePost: () -> Unit,
     onAddReply: (String, MediaAttachment?) -> Unit,
-    onDeleteReply: (String) -> Unit,
+    onDeleteReply: (ForumReply) -> Unit,
     onReportPost: () -> Unit,
     onReportReply: (ForumReply) -> Unit,
     onAskAiAboutPost: () -> Unit,
     onNotify: (String) -> Unit,
+    blobRepository: FileBlobRepository? = null,
+    autoDownloadMedia: Boolean = true,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     var replyText by remember { mutableStateOf("") }
     var replyAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
@@ -797,6 +873,8 @@ private fun ForumPostDetailDialog(
                                     audioPlayer = audioPlayer,
                                     onPlayingAudioChanged = onPlayingAudioChanged,
                                     onNotify = onNotify,
+                                    blobRepository = blobRepository,
+                                    autoDownloadMedia = autoDownloadMedia,
                                 )
                             }
 
@@ -913,7 +991,7 @@ private fun ForumPostDetailDialog(
                                             )
                                             Spacer(modifier = Modifier.weight(1f))
                                             if (reply.authorId == currentUserId || isAdmin) {
-                                                IconButton(onClick = { onDeleteReply(reply.id) }) {
+                                                IconButton(onClick = { onDeleteReply(reply) }) {
                                                     Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف الرد", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                                                 }
                                             } else {
@@ -931,6 +1009,8 @@ private fun ForumPostDetailDialog(
                                                 audioPlayer = audioPlayer,
                                                 onPlayingAudioChanged = onPlayingAudioChanged,
                                                 onNotify = onNotify,
+                                                blobRepository = blobRepository,
+                                                autoDownloadMedia = autoDownloadMedia,
                                             )
                                         }
                                     }
@@ -952,6 +1032,8 @@ private fun ForumPostDetailDialog(
                             pendingAttachment = replyAttachment,
                             onAttachmentReady = { replyAttachment = it },
                             onNotify = onNotify,
+                            blobRepository = blobRepository,
+                            onOpenSettings = onOpenSettings,
                         )
                         val canSendReply = replyText.isNotBlank() || replyAttachment != null
                         Row(

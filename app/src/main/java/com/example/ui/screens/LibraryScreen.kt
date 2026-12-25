@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,9 +67,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.BaccalaureateDefaults
+import com.example.data.FileBlobRepository
 import com.example.data.LibraryBook
 import com.example.data.LibraryDefaults
 import com.example.data.LocalPdfItem
@@ -81,6 +84,7 @@ import com.example.utils.downloadPdfWithManager
 import com.example.utils.openPdfUrlExternal
 import com.example.utils.resolveDocumentDisplayName
 import com.example.utils.sharePdfBook
+import kotlinx.coroutines.launch
 
 @Composable
 fun LibraryScreen(
@@ -94,8 +98,10 @@ fun LibraryScreen(
     onAskAiAboutBook: (LibraryBook) -> Unit,
     onAddBookToBacklog: (LibraryBook) -> Unit,
     onNotify: (String) -> Unit,
+    blobRepository: FileBlobRepository? = null,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val inPreview = LocalInspectionMode.current
 
     var activeTab by remember { mutableIntStateOf(0) }
@@ -105,8 +111,11 @@ fun LibraryScreen(
     var selectedTerm by remember { mutableStateOf("الكل") }
     var selectedSubject by remember { mutableStateOf("الكل") }
     var selectedCategory by remember { mutableStateOf("الكل") }
+    var sortMode by remember { mutableStateOf("الأحدث") }
     var selectedBook by remember { mutableStateOf<LibraryBook?>(null) }
     var viewingLocalPdf by remember { mutableStateOf<LocalPdfItem?>(null) }
+    var isDownloadingDirect by remember { mutableStateOf(false) }
+    var directDownloadProgress by remember { mutableStateOf<Float?>(null) }
 
     // Zero-permission system document picker for local PDF reading
     val openPdfLauncher = rememberLauncherForActivityResult(
@@ -146,10 +155,11 @@ fun LibraryScreen(
         selectedTerm,
         selectedSubject,
         selectedCategory,
+        sortMode,
     ) {
         val base = if (activeTab == 1) allBooks.filter { it.id in savedIds } else allBooks
         val q = searchQuery.trim()
-        base.filter { book ->
+        val matched = base.filter { book ->
             val matchYear = selectedYear == "الكل" || book.academicYear == selectedYear
             val matchGrade = selectedGrade == "الكل" || book.grade == selectedGrade
             val matchTerm = selectedTerm == "الكل" || book.term == selectedTerm
@@ -163,6 +173,11 @@ fun LibraryScreen(
                 book.grade.contains(q, ignoreCase = true) ||
                 book.term.contains(q, ignoreCase = true)
             matchYear && matchGrade && matchTerm && matchSubj && matchCat && matchSearch
+        }
+        when (sortMode) {
+            "الأكثر تحميلاً" -> matched.sortedByDescending { it.downloadCount }
+            "الاسم" -> matched.sortedBy { it.title.lowercase() }
+            else -> matched.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
         }
     }
 
@@ -343,9 +358,10 @@ fun LibraryScreen(
                         )
                     }
 
-                    // Filters: Year, Grade, Term, Category, Subject
+                    // Filters: Sort, Year, Grade, Term, Category, Subject
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FilterRow("ترتيب", listOf("الأحدث", "الأكثر تحميلاً", "الاسم"), sortMode) { sortMode = it }
                             FilterRow("السنة", yearsFilter, selectedYear) { selectedYear = it }
                             FilterRow("الصف", listOf("الكل") + LibraryDefaults.grades, selectedGrade) { selectedGrade = it }
                             FilterRow("الترم", listOf("الكل") + LibraryDefaults.terms, selectedTerm) { selectedTerm = it }
@@ -421,6 +437,7 @@ fun LibraryScreen(
                                             LibraryBookCard(
                                                 book = book,
                                                 isBookSaved = saved,
+                                                blobRepository = blobRepository,
                                                 onOpenDetail = { selectedBook = book },
                                                 onToggleSave = { onToggleBookmark(book.id, saved) },
                                                 modifier = Modifier.weight(1f),
@@ -444,7 +461,44 @@ fun LibraryScreen(
         LibraryBookDetailDialog(
             book = book,
             isBookSaved = isSaved,
-            onDismiss = { selectedBook = null },
+            blobRepository = blobRepository,
+            isDownloadingDirect = isDownloadingDirect,
+            downloadProgress = directDownloadProgress,
+            onDismiss = {
+                if (!isDownloadingDirect) {
+                    selectedBook = null
+                }
+            },
+            onReadDirect = {
+                val blobId = book.pdfBlobId
+                if (blobRepository == null || blobId.isNullOrBlank()) {
+                    onNotify("تعذر تحميل الكتاب مباشرة.")
+                    return@LibraryBookDetailDialog
+                }
+                scope.launch {
+                    isDownloadingDirect = true
+                    directDownloadProgress = 0f
+                    blobRepository.downloadBlobToCache(
+                        context = context,
+                        blobId = blobId,
+                        fileNameHint = "${book.title}.pdf",
+                        onProgress = { done, total ->
+                            directDownloadProgress = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                        },
+                    ).onSuccess { file ->
+                        onRecordDownload(book)
+                        selectedBook = null
+                        viewingLocalPdf = LocalPdfItem(
+                            uriString = Uri.fromFile(file).toString(),
+                            title = book.title,
+                        )
+                    }.onFailure { err ->
+                        onNotify(err.localizedMessage ?: "تعذر تحميل ملف الكتاب")
+                    }
+                    isDownloadingDirect = false
+                    directDownloadProgress = null
+                }
+            },
             onDownload = {
                 downloadPdfWithManager(context, book.title, book.pdfUrl)
                     .onSuccess {
@@ -467,7 +521,36 @@ fun LibraryScreen(
                     .onFailure { onNotify("تعذر فتح الرابط") }
             },
             onToggleSave = { onToggleBookmark(book.id, isSaved) },
-            onShare = { sharePdfBook(context, book) },
+            onShare = {
+                if (book.hasDirectPdf && blobRepository != null && !book.pdfBlobId.isNullOrBlank()) {
+                    scope.launch {
+                        isDownloadingDirect = true
+                        blobRepository.downloadBlobToCache(
+                            context = context,
+                            blobId = book.pdfBlobId,
+                            fileNameHint = "${book.title}.pdf",
+                        ).onSuccess { file ->
+                            runCatching {
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/pdf"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, book.title)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(send, "مشاركة ملف الكتاب"))
+                            }.onFailure {
+                                onNotify("تعذر مشاركة ملف PDF")
+                            }
+                        }.onFailure { err ->
+                            onNotify(err.localizedMessage ?: "تعذر تجهيز الكتاب للمشاركة")
+                        }
+                        isDownloadingDirect = false
+                    }
+                } else {
+                    sharePdfBook(context, book)
+                }
+            },
             onAskAi = {
                 selectedBook = null
                 onAskAiAboutBook(book)

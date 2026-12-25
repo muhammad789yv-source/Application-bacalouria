@@ -57,7 +57,9 @@ import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
 import com.example.data.Competition
 import com.example.data.CompetitionEntry
+import androidx.compose.material.icons.filled.Settings
 import com.example.data.CompetitionQuestion
+import com.example.data.FileBlobRepository
 import com.example.data.ForumReport
 import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
@@ -138,15 +140,20 @@ fun ControlPanelScreen(
         category: String,
         description: String,
         pdfUrl: String,
+        pdfBlobId: String?,
         coverUrl: String?,
+        coverBlobId: String?,
         coverTheme: String,
         fileSizeLabel: String?,
         pagesCount: Long,
         published: Boolean,
         onDone: () -> Unit,
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
     onToggleLibraryBookPublished: (LibraryBook) -> Unit = {},
     onDeleteLibraryBook: (String) -> Unit = {},
+    blobRepository: FileBlobRepository? = null,
+    onNotify: (String) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onShareReport: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
@@ -201,6 +208,21 @@ fun ControlPanelScreen(
                 }
             }
 
+            item {
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("open_app_settings_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("إعدادات التطبيق والأذونات (الميكروفون والإشعارات)")
+                }
+            }
+
             // Show Primary Owner / Admin full panel right at the top when authorized
             if (isAdmin) {
                 item {
@@ -236,6 +258,8 @@ fun ControlPanelScreen(
                         onSaveLibraryBook = onSaveLibraryBook,
                         onToggleLibraryBookPublished = onToggleLibraryBookPublished,
                         onDeleteLibraryBook = onDeleteLibraryBook,
+                        blobRepository = blobRepository,
+                        onNotify = onNotify,
                     )
                 }
             }

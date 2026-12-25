@@ -11,6 +11,8 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.FileProvider
+import com.example.data.FileBlobLimits
+import com.example.data.FileBlobRepository
 import com.example.data.MediaAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,63 +22,72 @@ import java.util.UUID
 import kotlin.math.max
 
 object ForumMediaLimits {
-    const val MAX_IMAGE_BYTES = 180_000
-    const val MAX_FILE_BYTES = 260_000
-    const val MAX_AUDIO_DURATION_SEC = 30L
-    const val MAX_BASE64_CHARS = 375_000
+    const val INLINE_RAW_MAX_BYTES = 350_000
+    const val MAX_TOTAL_BYTES = FileBlobLimits.MAX_TOTAL_BYTES // 50 MB chunked cloud storage
+    const val MAX_AUDIO_DURATION_SEC = FileBlobLimits.MAX_AUDIO_DURATION_SEC // 10 minutes
+    const val MAX_BASE64_CHARS = FileBlobLimits.MAX_INLINE_BASE64_CHARS
 }
 
 suspend fun encodeImageUriToAttachment(
     context: Context,
     uri: Uri,
+    blobRepository: FileBlobRepository? = null,
+    onProgress: (Float) -> Unit = {},
 ): Result<MediaAttachment> = withContext(Dispatchers.IO) {
     runCatching {
-        val name = queryDisplayName(context, uri) ?: "صورة_${System.currentTimeMillis()}.jpg"
+        val name = (queryDisplayName(context, uri) ?: "صورة_${System.currentTimeMillis()}.jpg").take(140)
         val resolver = context.contentResolver
 
-        // Measure image bounds first
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
             ?: error("تعذر قراءة الصورة المختارة.")
 
         val maxRaw = max(boundsOpts.outWidth, boundsOpts.outHeight).coerceAtLeast(1)
         var sample = 1
-        while (maxRaw / sample > 1280) sample *= 2
+        while (maxRaw / sample > 2400) sample *= 2
 
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
             ?: error("تعذر فتح الصورة المختارة.")
 
-        val scaled = scaleDownBitmap(decoded, maxDimension = 880)
-        var quality = 70
-        var compressedBytes: ByteArray
-        do {
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            compressedBytes = out.toByteArray()
-            quality -= 12
-        } while (compressedBytes.size > ForumMediaLimits.MAX_IMAGE_BYTES && quality >= 28)
-
+        val scaled = scaleDownBitmap(decoded, maxDimension = 1600)
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+        val bytes = out.toByteArray()
         if (scaled !== decoded) decoded.recycle()
-
-        if (compressedBytes.size > ForumMediaLimits.MAX_IMAGE_BYTES) {
-            val smaller = scaleDownBitmap(scaled, maxDimension = 600)
-            val out = ByteArrayOutputStream()
-            smaller.compress(Bitmap.CompressFormat.JPEG, 40, out)
-            compressedBytes = out.toByteArray()
-            if (smaller !== scaled) smaller.recycle()
-        }
         scaled.recycle()
 
-        val base64 = Base64.encodeToString(compressedBytes, Base64.NO_WRAP)
-        require(base64.length <= ForumMediaLimits.MAX_BASE64_CHARS) {
-            "حجم الصورة كبير جداً. يرجى اختيار صورة أصغر."
+        if (bytes.size <= ForumMediaLimits.INLINE_RAW_MAX_BYTES) {
+            val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            if (base64.length <= ForumMediaLimits.MAX_BASE64_CHARS) {
+                onProgress(1f)
+                return@runCatching MediaAttachment(
+                    type = "IMAGE",
+                    name = name,
+                    mime = "image/jpeg",
+                    base64 = base64,
+                    sizeBytes = bytes.size.toLong(),
+                )
+            }
         }
+
+        val repo = blobRepository ?: error("تعذر رفع الصورة عالية الدقة حالياً.")
+        val uploaded = repo.uploadBytes(
+            kind = "IMAGE",
+            name = name,
+            mime = "image/jpeg",
+            bytes = bytes,
+            onProgress = { done, total ->
+                onProgress(if (total > 0) done.toFloat() / total.toFloat() else 1f)
+            },
+        ).getOrThrow()
+
         MediaAttachment(
             type = "IMAGE",
-            name = name.take(120),
-            mime = "image/jpeg",
-            base64 = base64,
+            name = uploaded.name,
+            mime = uploaded.mime,
+            blobId = uploaded.blobId,
+            sizeBytes = uploaded.sizeBytes,
         )
     }
 }
@@ -84,22 +95,24 @@ suspend fun encodeImageUriToAttachment(
 suspend fun encodeFileUriToAttachment(
     context: Context,
     uri: Uri,
+    blobRepository: FileBlobRepository? = null,
+    onProgress: (Float) -> Unit = {},
 ): Result<MediaAttachment> = withContext(Dispatchers.IO) {
     runCatching {
         val resolver = context.contentResolver
-        val name = (queryDisplayName(context, uri) ?: "ملف_مرفق.pdf").take(120)
+        val name = (queryDisplayName(context, uri) ?: "ملف_مرفق.pdf").take(140)
         val mime = (resolver.getType(uri) ?: guessMimeFromName(name)).take(100)
 
         val bytes = resolver.openInputStream(uri)?.use { input ->
             val out = ByteArrayOutputStream()
-            val buf = ByteArray(8192)
+            val buf = ByteArray(16_384)
             var total = 0
             while (true) {
                 val read = input.read(buf)
                 if (read <= 0) break
                 total += read
-                if (total > ForumMediaLimits.MAX_FILE_BYTES) {
-                    error("حجم الملف أكبر من 250 كيلوبايت. للملفات الكبيرة، أرفق رابط Google Drive أو رابط تحميل مباشر بدلاً من الرفع المباشر.")
+                if (total > ForumMediaLimits.MAX_TOTAL_BYTES) {
+                    error("حجم الملف أكبر من 50 ميجابايت. للملفات الأكبر يمكنك إرفاق رابط Google Drive مباشر.")
                 }
                 out.write(buf, 0, read)
             }
@@ -107,16 +120,38 @@ suspend fun encodeFileUriToAttachment(
         } ?: error("تعذر قراءة الملف المختار.")
 
         require(bytes.isNotEmpty()) { "الملف المختار فارغ." }
-        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        require(base64.length <= ForumMediaLimits.MAX_BASE64_CHARS) {
-            "حجم الملف كبير جداً. يرجى إرفاق رابط خارجي (مثل Google Drive)."
+
+        if (bytes.size <= ForumMediaLimits.INLINE_RAW_MAX_BYTES) {
+            val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            if (base64.length <= ForumMediaLimits.MAX_BASE64_CHARS) {
+                onProgress(1f)
+                return@runCatching MediaAttachment(
+                    type = "FILE",
+                    name = name,
+                    mime = mime,
+                    base64 = base64,
+                    sizeBytes = bytes.size.toLong(),
+                )
+            }
         }
+
+        val repo = blobRepository ?: error("تعذر رفع الملف الكبير حالياً. يمكنك وضع رابط Google Drive.")
+        val uploaded = repo.uploadBytes(
+            kind = "FILE",
+            name = name,
+            mime = mime,
+            bytes = bytes,
+            onProgress = { done, total ->
+                onProgress(if (total > 0) done.toFloat() / total.toFloat() else 1f)
+            },
+        ).getOrThrow()
 
         MediaAttachment(
             type = "FILE",
-            name = name,
-            mime = mime,
-            base64 = base64,
+            name = uploaded.name,
+            mime = uploaded.mime,
+            blobId = uploaded.blobId,
+            sizeBytes = uploaded.sizeBytes,
         )
     }
 }
@@ -127,7 +162,7 @@ fun buildLinkAttachment(title: String, rawUrl: String): Result<MediaAttachment> 
         "الرابط يجب أن يبدأ بـ https:// أو http://"
     }
     require(cleanUrl.length <= 800) { "الرابط طويل جداً." }
-    val cleanName = title.trim().ifBlank { "ملف / رابط مرفق" }.take(120)
+    val cleanName = title.trim().ifBlank { "ملف / رابط مرفق" }.take(140)
     MediaAttachment(
         type = "FILE",
         name = cleanName,
@@ -146,23 +181,39 @@ fun decodeBase64Bitmap(base64: String?): Bitmap? {
     }
 }
 
-fun openForumAttachment(context: Context, attachment: MediaAttachment): Result<Unit> = runCatching {
-    if (!attachment.url.isNullOrBlank()) {
+suspend fun openForumAttachmentAsync(
+    context: Context,
+    attachment: MediaAttachment,
+    blobRepository: FileBlobRepository? = null,
+    onProgress: (Float) -> Unit = {},
+): Result<Unit> = runCatching {
+    if (!attachment.url.isNullOrBlank() && attachment.blobId.isNullOrBlank() && attachment.base64.isNullOrBlank()) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(attachment.url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
         return@runCatching
     }
-    val b64 = attachment.base64 ?: error("لا يوجد محتوى للفتح.")
-    val bytes = Base64.decode(b64, Base64.DEFAULT)
-    val safeName = attachment.name
-        .replace(Regex("[^a-zA-Z0-9._\\-\\u0600-\\u06FF ]"), "_")
-        .trim()
-        .ifBlank { "attachment.bin" }
-    val dir = File(context.cacheDir, "forum_media").apply { mkdirs() }
-    val targetFile = File(dir, safeName)
-    targetFile.writeBytes(bytes)
+
+    val targetFile: File = if (!attachment.blobId.isNullOrBlank() && blobRepository != null) {
+        blobRepository.downloadBlobToCache(
+            context = context,
+            blobId = attachment.blobId,
+            fileNameHint = attachment.name,
+            onProgress = { done, total ->
+                onProgress(if (total > 0) done.toFloat() / total.toFloat() else 1f)
+            },
+        ).getOrThrow()
+    } else {
+        withContext(Dispatchers.IO) {
+            val b64 = attachment.base64 ?: error("لا يوجد محتوى للفتح.")
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val safeName = FileBlobRepository.sanitizeFileName(attachment.name.ifBlank { "attachment.bin" })
+            val dir = FileBlobRepository.forumMediaCacheDir(context)
+            File(dir, safeName).apply { writeBytes(bytes) }
+        }
+    }
+
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", targetFile)
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, attachment.mime.ifBlank { "*/*" })
@@ -185,7 +236,8 @@ class VoiceNoteRecorder(private val context: Context) {
 
     fun start(): Result<Unit> = runCatching {
         release()
-        val dir = File(context.cacheDir, "forum_media").apply { mkdirs() }
+        val quality = AppPreferences.get(context).state.value.voiceQuality
+        val dir = FileBlobRepository.forumMediaCacheDir(context)
         val file = File(dir, "voice_${UUID.randomUUID()}.m4a")
         outputFile = file
         val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -198,8 +250,8 @@ class VoiceNoteRecorder(private val context: Context) {
             setAudioSource(MediaRecorder.AudioSource.MIC)
             setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            setAudioEncodingBitRate(24_000)
-            setAudioSamplingRate(16_000)
+            setAudioEncodingBitRate(quality.bitRate)
+            setAudioSamplingRate(quality.sampleRate)
             setMaxDuration((ForumMediaLimits.MAX_AUDIO_DURATION_SEC * 1000L).toInt())
             setOutputFile(file.absolutePath)
             prepare()
@@ -209,7 +261,10 @@ class VoiceNoteRecorder(private val context: Context) {
         startedAtMs = System.currentTimeMillis()
     }
 
-    suspend fun stopAndEncode(): Result<MediaAttachment> = withContext(Dispatchers.IO) {
+    suspend fun stopAndEncode(
+        blobRepository: FileBlobRepository? = null,
+        onProgress: (Float) -> Unit = {},
+    ): Result<MediaAttachment> = withContext(Dispatchers.IO) {
         runCatching {
             val rec = recorder ?: error("لا يوجد تسجيل نشط.")
             val file = outputFile ?: error("لم يتم إنشاء ملف الصوت.")
@@ -228,15 +283,41 @@ class VoiceNoteRecorder(private val context: Context) {
             file.delete()
             outputFile = null
             require(bytes.isNotEmpty()) { "ملف التسجيل فارغ." }
-            require(bytes.size <= ForumMediaLimits.MAX_FILE_BYTES) {
-                "التسجيل الصوتي طويل جداً. الحد الأقصى 30 ثانية."
+            val labelName = "تسجيل صوتي (${formatDurationSeconds(elapsedSec)})"
+
+            if (bytes.size <= ForumMediaLimits.INLINE_RAW_MAX_BYTES) {
+                val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                if (base64.length <= ForumMediaLimits.MAX_BASE64_CHARS) {
+                    onProgress(1f)
+                    return@runCatching MediaAttachment(
+                        type = "AUDIO",
+                        name = labelName,
+                        mime = "audio/mp4",
+                        base64 = base64,
+                        sizeBytes = bytes.size.toLong(),
+                        durationSec = elapsedSec,
+                    )
+                }
             }
-            val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+            val repo = blobRepository ?: error("تعذر رفع التسجيل الصوتي الطويل حالياً.")
+            val uploaded = repo.uploadBytes(
+                kind = "AUDIO",
+                name = "$labelName.m4a",
+                mime = "audio/mp4",
+                bytes = bytes,
+                durationSec = elapsedSec,
+                onProgress = { done, total ->
+                    onProgress(if (total > 0) done.toFloat() / total.toFloat() else 1f)
+                },
+            ).getOrThrow()
+
             MediaAttachment(
                 type = "AUDIO",
-                name = "تسجيل صوتي (${formatDurationSeconds(elapsedSec)})",
-                mime = "audio/mp4",
-                base64 = base64,
+                name = labelName,
+                mime = uploaded.mime,
+                blobId = uploaded.blobId,
+                sizeBytes = uploaded.sizeBytes,
                 durationSec = elapsedSec,
             )
         }
@@ -279,14 +360,37 @@ class VoiceNotePlayer(private val context: Context) {
         stop(onStateChanged)
         try {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
-            val dir = File(context.cacheDir, "forum_media").apply { mkdirs() }
+            val dir = FileBlobRepository.forumMediaCacheDir(context)
             val file = File(dir, "play_${key.hashCode()}.m4a")
             file.writeBytes(bytes)
+            startFromFile(key, file, onStateChanged)
+        } catch (_: Exception) {
+            stop(onStateChanged)
+        }
+    }
+
+    fun playOrStopFile(
+        key: String,
+        file: File,
+        onStateChanged: (playingKey: String?) -> Unit,
+    ) {
+        if (currentKey == key && player?.isPlaying == true) {
+            stop(onStateChanged)
+            return
+        }
+        stop(onStateChanged)
+        startFromFile(key, file, onStateChanged)
+    }
+
+    private fun startFromFile(
+        key: String,
+        file: File,
+        onStateChanged: (playingKey: String?) -> Unit,
+    ) {
+        try {
             val mp = MediaPlayer().apply {
                 setDataSource(file.absolutePath)
-                setOnCompletionListener {
-                    stop(onStateChanged)
-                }
+                setOnCompletionListener { stop(onStateChanged) }
                 setOnErrorListener { _, _, _ ->
                     stop(onStateChanged)
                     true

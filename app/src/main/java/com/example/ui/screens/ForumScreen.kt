@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountStatus
+import com.example.data.FileBlobRepository
 import com.example.data.ForumPost
 import com.example.data.ForumReply
 import com.example.data.GroupChatMessage
@@ -93,6 +94,7 @@ fun ForumScreen(
     onToggleChatLike: (GroupChatMessage) -> Unit,
     onToggleChatPin: (GroupChatMessage) -> Unit,
     onDeleteChatMessage: (String) -> Unit,
+    onDeleteChatMessagesBatch: (List<GroupChatMessage>) -> Unit = {},
     onCreatePost: (subject: String, title: String, body: String, attachment: MediaAttachment?) -> Unit,
     onUpdatePost: (postId: String, subject: String, title: String, body: String) -> Unit = { _, _, _, _ -> },
     onTogglePostUpvote: (ForumPost) -> Unit,
@@ -106,6 +108,9 @@ fun ForumScreen(
     onOpenCompetitions: () -> Unit = {},
     onAskAiAboutPost: (ForumPost) -> Unit = {},
     onNotify: (String) -> Unit,
+    blobRepository: FileBlobRepository? = null,
+    autoDownloadMedia: Boolean = true,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var pendingReport by remember { mutableStateOf<PendingReport?>(null) }
@@ -141,21 +146,42 @@ fun ForumScreen(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Icon(Icons.Filled.Groups, contentDescription = null, tint = Color.White)
-                        Text(
-                            text = "منتدى الطلاب والمحادثة الجماعية",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Filled.Groups, contentDescription = null, tint = Color.White)
+                            Text(
+                                text = "منتدى الطلاب والمحادثة",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (isAdmin) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = Color.White.copy(alpha = 0.2f),
+                            ) {
+                                Text(
+                                    text = "وضع الإدارة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = liveConfig.forumWelcomeMessage.ifBlank { "تعاون مع زملائك في البكالوريا وحلّوا الأسئلة معاً" },
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.86f),
+                        color = Color.White.copy(alpha = 0.88f),
                     )
                 }
             }
@@ -231,6 +257,7 @@ fun ForumScreen(
                         onToggleLike = onToggleChatLike,
                         onTogglePin = onToggleChatPin,
                         onDeleteMessage = onDeleteChatMessage,
+                        onDeleteMessagesBatch = onDeleteChatMessagesBatch,
                         onReportMessage = { msg ->
                             pendingReport = PendingReport(
                                 targetType = "MESSAGE",
@@ -243,6 +270,9 @@ fun ForumScreen(
                         },
                         onModerateAuthor = onModerateAuthor,
                         onNotify = onNotify,
+                        blobRepository = blobRepository,
+                        autoDownloadMedia = autoDownloadMedia,
+                        onOpenSettings = onOpenSettings,
                     )
 
                     1 -> ForumPostsTab(
@@ -283,6 +313,9 @@ fun ForumScreen(
                         },
                         onAskAiAboutPost = onAskAiAboutPost,
                         onNotify = onNotify,
+                        blobRepository = blobRepository,
+                        autoDownloadMedia = autoDownloadMedia,
+                        onOpenSettings = onOpenSettings,
                     )
 
                     else -> ForumHighlightsTab(

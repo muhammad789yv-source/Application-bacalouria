@@ -159,9 +159,23 @@ class CommunityViewModel(
         }
     }
 
-    fun deleteChatMessage(messageId: String) {
+    fun deleteChatMessage(messageId: String, attachmentBlobId: String? = null) {
         runMutation("تم حذف الرسالة") {
-            repository.deleteChatMessage(messageId)
+            repository.deleteChatMessage(messageId, attachmentBlobId)
+        }
+    }
+
+    fun deleteChatMessagesBatch(messages: List<GroupChatMessage>) {
+        if (messages.isEmpty()) return
+        viewModelScope.launch {
+            repository.deleteChatMessagesBatch(messages)
+                .onSuccess { count -> onNotify("تم حذف $count رسالة بنجاح") }
+                .onFailure { err ->
+                    onNotify(
+                        err.localizedMessage?.takeIf { it.isNotBlank() && !it.contains("PERMISSION") }
+                            ?: friendlyArabicFirestoreError(err),
+                    )
+                }
         }
     }
 
@@ -206,12 +220,12 @@ class CommunityViewModel(
         }
     }
 
-    fun deleteForumPost(postId: String) {
+    fun deleteForumPost(postId: String, attachmentBlobId: String? = null) {
         if (_selectedPostId.value == postId) {
             _selectedPostId.value = null
         }
         runMutation("تم حذف المنشور") {
-            repository.deleteForumPost(postId)
+            repository.deleteForumPost(postId, attachmentBlobId)
         }
     }
 
@@ -228,9 +242,9 @@ class CommunityViewModel(
         }
     }
 
-    fun deleteForumReply(postId: String, replyId: String) {
+    fun deleteForumReply(postId: String, replyId: String, attachmentBlobId: String? = null) {
         runMutation("تم حذف الرد") {
-            repository.deleteForumReply(postId, replyId)
+            repository.deleteForumReply(postId, replyId, attachmentBlobId)
         }
     }
 
