@@ -1,0 +1,536 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.ui.platform.LocalContext
+import com.example.BuildConfig
+import com.example.data.AccountStatus
+import com.example.data.BaccalaureateDefaults
+import com.example.data.Competition
+import com.example.data.CompetitionEntry
+import androidx.compose.material.icons.filled.Settings
+import com.example.data.CompetitionQuestion
+import com.example.data.FileBlobRepository
+import com.example.data.ForumReport
+import com.example.data.LibraryBook
+import com.example.data.LiveAppConfig
+import com.example.data.PublicResource
+import com.example.data.QuizDifficulty
+import com.example.data.QuizQuestion
+import com.example.data.UiState
+import com.example.data.UserProfile
+import com.example.ui.components.DeveloperSponsorCard
+import com.example.ui.components.LiveCloudBadge
+import com.example.ui.components.SubjectChipBadge
+import com.example.utils.currentEpochDay
+import kotlin.math.max
+
+@Composable
+fun ControlPanelScreen(
+    profileState: UiState<UserProfile?>,
+    liveConfigState: UiState<LiveAppConfig>,
+    resourcesState: UiState<List<PublicResource>>,
+    allUsersState: UiState<List<UserProfile>>,
+    reportsState: UiState<List<ForumReport>>,
+    isAdmin: Boolean,
+    isPrimaryOwner: Boolean,
+    isDarkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit,
+    onSaveProfile: (name: String, track: String, goalMinutes: Long, examEpochDays: Long, school: String?, darkMode: Boolean) -> Unit,
+    onPublishLiveConfig: (
+        title: String,
+        msg: String,
+        quote: String,
+        changelog: String,
+        aiEnabled: Boolean,
+        pomoEnabled: Boolean,
+        forumEnabled: Boolean,
+        chatLocked: Boolean,
+        forumWelcome: String,
+        maintenance: Boolean,
+        forceUpdateEnabled: Boolean,
+        minRequiredVersionCode: Long,
+        latestVersionName: String,
+        updateUrl: String,
+        updateMessage: String,
+        nextVersion: Long,
+    ) -> Unit,
+    onCheckForUpdate: () -> Unit = {},
+    onPublishResource: (subject: String, title: String, summary: String, url: String?, published: Boolean) -> Unit,
+    onDeleteResource: (String) -> Unit,
+    onUpdateUserStatus: (userId: String, status: AccountStatus) -> Unit,
+    onUpdateUserNote: (userId: String, note: String) -> Unit,
+    onSetUserModerator: (userId: String, email: String?, name: String, makeModerator: Boolean) -> Unit,
+    onDeleteUserRecord: (userId: String) -> Unit,
+    onUpdateReportStatus: (reportId: String, status: String) -> Unit,
+    onDeleteReport: (reportId: String) -> Unit,
+    onDeleteReportedContent: (ForumReport) -> Unit,
+    competitionsState: UiState<List<Competition>> = UiState.Success(emptyList()),
+    selectedCompetitionId: String? = null,
+    competitionQuestionsState: UiState<List<CompetitionQuestion>> = UiState.Success(emptyList()),
+    competitionLeaderboardState: UiState<List<CompetitionEntry>> = UiState.Success(emptyList()),
+    isGeneratingAiQuestions: Boolean = false,
+    onSelectCompetition: (String?) -> Unit = {},
+    onCreateCompetition: (title: String, subject: String, description: String, track: String, timeLimitMinutes: Long) -> Unit = { _, _, _, _, _ -> },
+    onToggleCompetitionActive: (String, Boolean) -> Unit = { _, _ -> },
+    onDeleteCompetition: (String) -> Unit = {},
+    onAddCompetitionQuestion: (String, String, List<String>, Int, String, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
+    onUploadCompetitionQuestionsBatch: (String, List<QuizQuestion>, Long, Long) -> Unit = { _, _, _, _ -> },
+    onGenerateCompetitionAiQuestions: (String, String, String, Int, QuizDifficulty, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteCompetitionQuestion: (String, String) -> Unit = { _, _ -> },
+    onResetCompetitionEntry: (String, String) -> Unit = { _, _ -> },
+    libraryBooksState: UiState<List<LibraryBook>> = UiState.Success(emptyList()),
+    onSaveLibraryBook: (
+        existingBookId: String?,
+        title: String,
+        subject: String,
+        academicYear: String,
+        grade: String,
+        term: String,
+        track: String,
+        category: String,
+        description: String,
+        pdfUrl: String,
+        pdfBlobId: String?,
+        coverUrl: String?,
+        coverBlobId: String?,
+        coverTheme: String,
+        fileSizeLabel: String?,
+        pagesCount: Long,
+        published: Boolean,
+        onDone: () -> Unit,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onToggleLibraryBookPublished: (LibraryBook) -> Unit = {},
+    onDeleteLibraryBook: (String) -> Unit = {},
+    blobRepository: FileBlobRepository? = null,
+    onNotify: (String) -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onShareReport: () -> Unit = {},
+    onSignOut: () -> Unit,
+) {
+    val context = LocalContext.current
+    val profile = (profileState as? UiState.Success)?.data
+    val liveConfig = (liveConfigState as? UiState.Success)?.data ?: LiveAppConfig()
+    val resources = (resourcesState as? UiState.Success)?.data.orEmpty()
+    val hasNewerVersion = liveConfig.minRequiredVersionCode > BuildConfig.VERSION_CODE.toLong()
+
+    var displayName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "طالب بكالوريا") }
+    var track by remember(profile?.studentTrack) { mutableStateOf(profile?.studentTrack ?: BaccalaureateDefaults.tracks.first()) }
+    var dailyGoalText by remember(profile?.dailyGoalMinutes) { mutableStateOf((profile?.dailyGoalMinutes ?: 180L).toString()) }
+    var schoolName by remember(profile?.schoolName) { mutableStateOf(profile?.schoolName ?: "") }
+    val todayEpoch = remember { currentEpochDay() }
+    val initialDaysLeft = remember(profile?.examDateEpochDays) {
+        if ((profile?.examDateEpochDays ?: 0L) > 0L) {
+            max(1L, (profile?.examDateEpochDays ?: todayEpoch) - todayEpoch)
+        } else {
+            150L
+        }
+    }
+    var daysUntilExamText by remember(initialDaysLeft) { mutableStateOf(initialDaysLeft.toString()) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 740.dp)
+                .align(Alignment.TopCenter),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isPrimaryOwner) "مركز تحكم المالك" else "لوحة التحكم والإعدادات",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "تحكم في حسابك والتحديثات السحابية المباشرة دون إعادة التثبيت",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    LiveCloudBadge(configVersion = liveConfig.configVersion)
+                }
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("open_app_settings_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("إعدادات التطبيق والأذونات (الميكروفون والإشعارات)")
+                }
+            }
+
+            // Show Primary Owner / Admin full panel right at the top when authorized
+            if (isAdmin) {
+                item {
+                    OwnerPanelSection(
+                        isPrimaryOwner = isPrimaryOwner,
+                        liveConfig = liveConfig,
+                        allUsersState = allUsersState,
+                        reportsState = reportsState,
+                        onPublishLiveConfig = onPublishLiveConfig,
+                        onPublishResource = onPublishResource,
+                        onUpdateUserStatus = onUpdateUserStatus,
+                        onUpdateUserNote = onUpdateUserNote,
+                        onSetUserModerator = onSetUserModerator,
+                        onDeleteUserRecord = onDeleteUserRecord,
+                        onUpdateReportStatus = onUpdateReportStatus,
+                        onDeleteReport = onDeleteReport,
+                        onDeleteReportedContent = onDeleteReportedContent,
+                        competitionsState = competitionsState,
+                        selectedCompetitionId = selectedCompetitionId,
+                        competitionQuestionsState = competitionQuestionsState,
+                        competitionLeaderboardState = competitionLeaderboardState,
+                        isGeneratingAiQuestions = isGeneratingAiQuestions,
+                        onSelectCompetition = onSelectCompetition,
+                        onCreateCompetition = onCreateCompetition,
+                        onToggleCompetitionActive = onToggleCompetitionActive,
+                        onDeleteCompetition = onDeleteCompetition,
+                        onAddCompetitionQuestion = onAddCompetitionQuestion,
+                        onUploadCompetitionQuestionsBatch = onUploadCompetitionQuestionsBatch,
+                        onGenerateCompetitionAiQuestions = onGenerateCompetitionAiQuestions,
+                        onDeleteCompetitionQuestion = onDeleteCompetitionQuestion,
+                        onResetCompetitionEntry = onResetCompetitionEntry,
+                        libraryBooksState = libraryBooksState,
+                        onSaveLibraryBook = onSaveLibraryBook,
+                        onToggleLibraryBookPublished = onToggleLibraryBookPublished,
+                        onDeleteLibraryBook = onDeleteLibraryBook,
+                        blobRepository = blobRepository,
+                        onNotify = onNotify,
+                    )
+                }
+            }
+
+            // Live Version & OTA Update Info Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Verified, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text(
+                            text = "نسخة التطبيق ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) • السحابة v${liveConfig.configVersion}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        }
+                        Text(
+                            text = liveConfig.changelogNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        if (hasNewerVersion && isPrimaryOwner && liveConfig.forceUpdateEnabled) {
+                            Text(
+                                text = "تنبيه المالك: وضع التحديث الإجباري مفعّل الآن للطلاب (أنت تتخطاه كمالك أساسي).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCheckForUpdate,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("check_update_button"),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("التحقق من التحديث")
+                            }
+                            if (hasNewerVersion && liveConfig.updateUrl.trim().startsWith("http")) {
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(liveConfig.updateUrl.trim())).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                },
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.height(48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Text("تحديث")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Student Profile & Preferences
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Filled.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("بيانات الطالب وأهداف المذاكرة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = { displayName = it },
+                            label = { Text("الاسم") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(BaccalaureateDefaults.tracks) { t ->
+                                FilterChip(selected = track == t, onClick = { track = t }, label = { Text(t) })
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = dailyGoalText,
+                                onValueChange = { dailyGoalText = it.filter(Char::isDigit).take(3) },
+                                label = { Text("الهدف اليومي (د)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            OutlinedTextField(
+                                value = daysUntilExamText,
+                                onValueChange = { daysUntilExamText = it.filter(Char::isDigit).take(3) },
+                                label = { Text("أيام للامتحان") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = schoolName,
+                            onValueChange = { schoolName = it },
+                            label = { Text("المدرسة / الأكاديمية (اختياري)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Filled.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                Text("الوضع الليلي", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Switch(
+                                checked = isDarkMode,
+                                onCheckedChange = onToggleDarkMode,
+                                modifier = Modifier.testTag("dark_mode_switch"),
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val goal = dailyGoalText.toLongOrNull()?.coerceIn(15L, 720L) ?: 180L
+                                val days = daysUntilExamText.toLongOrNull()?.coerceIn(1L, 730L) ?: 150L
+                                onSaveProfile(
+                                    displayName,
+                                    track,
+                                    goal,
+                                    todayEpoch + days,
+                                    schoolName.ifBlank { null },
+                                    isDarkMode,
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("save_profile_button"),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("حفظ الإعدادات")
+                        }
+                    }
+                }
+            }
+
+            // Live Curated Resources Feed (visible to all signed-in students)
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.LibraryBooks, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text("مكتبة النصائح والتحديثات السحابية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (resources.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "ستظهر هنا الملخصات والنصائح المنشورة مباشرة من لوحة التحكم السحابية.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp),
+                        )
+                    }
+                }
+            } else {
+                items(resources, key = { it.id }) { resource ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                SubjectChipBadge(subject = resource.subject)
+                                Text(resource.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    resource.summary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (!resource.url.isNullOrBlank()) {
+                                    Text(
+                                        resource.url,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            if (isAdmin) {
+                                IconButton(onClick = { onDeleteResource(resource.id) }) {
+                                    Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف المصدر", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Share Report, Sponsor Card & Sign Out
+            item {
+                OutlinedButton(
+                    onClick = onShareReport,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("share_report_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("مشاركة تقرير المذاكرة والمتراكم")
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                DeveloperSponsorCard()
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onSignOut,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("sign_out_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("تسجيل الخروج من الحساب")
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+            }
+        }
+    }
+}

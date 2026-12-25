@@ -712,6 +712,49 @@ service cloud.firestore {
       }
     }
 
+    // --- Student Challenges: a student writes a quiz with the AI, plays it, and another student accepts it ---
+    match /challenges/{challengeId} {
+      allow get: if isSignedIn() && isValidId(challengeId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        isUserActiveForCommunity() &&
+        isValidId(challengeId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().status == 'OPEN' &&
+        incoming().opponentId == '' &&
+        incoming().winnerId == '' &&
+        incoming().questionCount >= 1 &&
+        incoming().questionCount <= 10 &&
+        incoming().timeLimitMinutes >= 1 &&
+        incoming().timeLimitMinutes <= 60 &&
+        incoming().pointsPerQuestion >= 1 &&
+        incoming().pointsPerQuestion <= 100 &&
+        incoming().challengerScore >= 0 &&
+        incoming().challengerPoints >= 0 &&
+        incoming().questions.size() >= 1 &&
+        incoming().questions.size() <= 10 &&
+        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+        isUserActiveForCommunity() &&
+        isValidId(challengeId) &&
+        existing().status == 'OPEN' &&
+        existing().opponentId == '' &&
+        request.auth.uid != existing().createdBy &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().questions == existing().questions &&
+        incoming().opponentId == request.auth.uid &&
+        incoming().status == 'FINISHED' &&
+        incoming().opponentScore >= 0 &&
+        incoming().opponentPoints >= 0 &&
+        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'status', 'winnerId', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(challengeId);
+    }
+
     // --- Digital PDF Library (Owner/Admin uploads links & covers, Students browse & download) ---
     match /library_books/{bookId} {
       allow get: if isSignedIn() && isValidId(bookId) && (existing().published == true || isAdmin());
