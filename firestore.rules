@@ -28,25 +28,23 @@ service cloud.firestore {
       return resource.data;
     }
 
-    // Primary Owner account with full control over app, admins, forum & user accounts
-    function isPrimaryOwner() {
-      return isSignedIn() &&
-        request.auth.token.get('email_verified', false) == true &&
-        request.auth.token.get('email', '').lower() == 'mhmdrmdanalhrbawy03@gmail.com';
+    // Admin identity comes from the admins/{uid} registry only, never from an email
+    // address: this repository is public, so an email written here is a target list.
+    function adminRecord() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
     }
 
-    // Secondary bootstrapped admin (dev/sponsor account)
-    function isBootstrappedAdmin() {
-      return isPrimaryOwner() || (
-        isSignedIn() &&
-        request.auth.token.get('email_verified', false) == true &&
-        request.auth.token.get('email', '').lower() == 'muhammad789yv@gmail.com'
-      );
+    function isRegisteredAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    // Primary Owner account with full control over app, admins, forum & user accounts
+    function isPrimaryOwner() {
+      return isRegisteredAdmin() && adminRecord().get('role', '') == 'OWNER';
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() ||
-        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return isRegisteredAdmin();
     }
 
     function isUserActiveForCommunity() {
@@ -225,6 +223,24 @@ service cloud.firestore {
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    // The reply counter is only allowed to move in the same atomic write that creates
+    // or deletes the reply it counts, and only for that reply's author. addForumReply
+    // and deleteForumReply in CommunityRepository each commit a single batch:
+    // reply write + counter write + lastReplyId pointing at that reply.
+    function isReplyCreatedInThisWrite(postId, replyId) {
+      return replyId is string && replyId.size() >= 1 && replyId.size() <= 128 &&
+        !exists(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)) &&
+        existsAfter(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)) &&
+        getAfter(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)).data.authorId == request.auth.uid;
+    }
+
+    function isReplyDeletedInThisWrite(postId, replyId) {
+      return replyId is string && replyId.size() >= 1 && replyId.size() <= 128 &&
+        exists(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)) &&
+        get(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)).data.authorId == request.auth.uid &&
+        !existsAfter(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId));
+    }
+
     function isValidForumReport(data) {
       return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
         data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80 &&
@@ -330,14 +346,25 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    // Study statistics are derived from logged sessions, not profile fields: a client
+    // may add the minutes of one session (300 max) and nothing else. Streak days are
+    // not client-writable at all; they need a trusted writer.
+    function isLoggedSessionMinutes(data, prev) {
+      return data.diff(prev).affectedKeys().hasOnly(['totalStudyMinutes', 'updatedAt']) &&
+        data.totalStudyMinutes is int &&
+        data.totalStudyMinutes > prev.totalStudyMinutes &&
+        data.totalStudyMinutes <= prev.totalStudyMinutes + 300;
+    }
+
     // --- Admin Registry (managed exclusively by Primary Owner) ---
     match /admins/{adminUid} {
       allow get: if isSignedIn() && (request.auth.uid == adminUid || isPrimaryOwner());
       allow list: if isPrimaryOwner();
       allow create, update: if isPrimaryOwner() && isValidId(adminUid) &&
         incoming().keys().hasAll(['uid', 'addedAt']) &&
-        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'addedBy', 'addedAt']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'addedBy', 'addedAt', 'role']) &&
         incoming().uid == adminUid &&
+        (!('role' in incoming()) || incoming().role in ['OWNER', 'MODERATOR']) &&
         incoming().addedAt is timestamp && incoming().addedAt <= request.time;
       allow delete: if isPrimaryOwner() && isValidId(adminUid);
     }
@@ -350,6 +377,8 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
         incoming().userId == request.auth.uid &&
+        incoming().streakDays <= 1 &&
+        incoming().totalStudyMinutes == 0 &&
         incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'accountStatus', 'role', 'createdAt', 'updatedAt']) &&
         (!('accountStatus' in incoming()) || incoming().accountStatus == 'ACTIVE') &&
@@ -360,9 +389,12 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt && (
-          // Profile owner can edit their own study fields (never status/role/adminNote)
+          // Profile owner can edit their own study fields (never status/role/adminNote,
+          // and never the study statistics)
           (isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'schoolName', 'preferredDarkMode', 'updatedAt'])) ||
+          // Study minutes only grow, and only by the length of a single logged session
+          (isOwner(userId) && isLoggedSessionMinutes(incoming(), existing())) ||
           // Admin / Owner can moderate account status and admin notes
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'updatedAt'])) ||
@@ -595,12 +627,25 @@ service cloud.firestore {
           // Author can edit title/body/solved
           (existing().authorId == request.auth.uid && isUserActiveForCommunity() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'solved', 'updatedAt'])) ||
-          // Active students can upvote or bump replyCount when adding a reply
+          // Active students can upvote
           (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['upvotedBy', 'replyCount', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['upvotedBy', 'updatedAt'])) ||
+          // ... and raise the counter by exactly one, but only in the atomic write that
+          // creates the reply being counted
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'lastReplyId', 'updatedAt']) &&
+            incoming().replyCount == existing().replyCount + 1 &&
+            ('lastReplyId' in incoming()) &&
+            isReplyCreatedInThisWrite(postId, incoming().lastReplyId)) ||
+          // ... or lower it when they delete their own reply
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'lastReplyId', 'updatedAt']) &&
+            incoming().replyCount == existing().replyCount - 1 &&
+            ('lastReplyId' in incoming()) &&
+            isReplyDeletedInThisWrite(postId, incoming().lastReplyId)) ||
           // Admins can pin, mark solved, moderate content
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'solved', 'replyCount', 'lastReplyId', 'upvotedBy', 'updatedAt']))
         );
 
       allow delete: if isSignedIn() && isValidId(postId) &&

@@ -227,6 +227,134 @@ class ChallengeRepository(
         }
     }
 
+    /**
+     * بيكتب التحدي كمسودة (DRAFT) أول ما صاحب التحدي يبدأ يلعب، والنتيجة صفر.
+     * كده لو اللعب اتقطع في النص، الأسئلة وكود الدعوة موجودين، والنتيجة بتتحول
+     * لـ OPEN بـ [finishChallengerRun] في الآخر.
+     */
+    suspend fun startChallenge(
+        title: String,
+        subject: String,
+        topic: String,
+        challengerName: String,
+        opponentName: String,
+        visibility: String,
+        timeLimitMinutes: Long,
+        pointsPerQuestion: Long,
+        questions: List<ChallengeQuestion>,
+    ): Result<String> {
+        var path = "challenges"
+        return try {
+            val uid = requireUserId()
+            val valid = questions
+                .filter { it.question.trim().length >= 3 && it.options.size >= 2 && it.options.all { o -> o.isNotBlank() } }
+                .take(10)
+            require(valid.isNotEmpty()) {
+                "الأسئلة اللي اتولدت مش صالحة للحفظ (${questions.size} سؤال). جرّب توليدها تاني."
+            }
+
+            val safeTotal = valid.size.toLong()
+            val cleanSubject = subject.trim().take(50).ifBlank { "عام" }
+            val cleanChallenger = challengerName.trim().take(80).ifBlank { "طالب بكالوريا" }
+            val cleanOpponent = opponentName.trim().take(80)
+            val ref = challenges.document()
+            path = ref.path
+
+            val payload = hashMapOf<String, Any>(
+                "title" to title.trim().take(120).ifBlank {
+                    if (cleanOpponent.isBlank()) "تحدي $cleanSubject" else "$cleanChallenger × $cleanOpponent"
+                },
+                "subject" to cleanSubject,
+                "topic" to topic.trim().take(120),
+                "questionCount" to safeTotal,
+                "timeLimitMinutes" to timeLimitMinutes.coerceIn(1L, 60L),
+                "pointsPerQuestion" to pointsPerQuestion.coerceIn(1L, 100L),
+                "createdBy" to uid,
+                "createdByName" to cleanChallenger,
+                "challengerScore" to 0L,
+                "challengerPoints" to 0L,
+                "challengerSeconds" to 0L,
+                "opponentId" to "",
+                "opponentName" to cleanOpponent,
+                "opponentScore" to 0L,
+                "opponentPoints" to 0L,
+                "opponentSeconds" to 0L,
+                "winnerId" to "",
+                "questions" to valid.map { q ->
+                    hashMapOf<String, Any>(
+                        "question" to q.question.trim().take(800),
+                        "options" to q.options.map { it.trim().take(200) },
+                        "correctIndex" to q.correctIndex.coerceIn(0L, 3L),
+                        "explanation" to q.explanation.trim().take(800),
+                        "points" to q.points.coerceIn(1L, 100L),
+                    )
+                },
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            val wanted = if (visibility == "FRIEND") "FRIEND" else "PUBLIC"
+            // المسودة الأول. لو القواعد المتسطبة على السيرفر لسه قديمة ومتعرفش DRAFT،
+            // بنكتب التحدي OPEN بنتيجة صفر بدل ما الأسئلة وكود الدعوة يضيعوا.
+            val attempts = listOf(
+                payload + ("visibility" to wanted) + ("status" to "DRAFT"),
+                payload + ("visibility" to wanted) + ("status" to "OPEN"),
+                payload + ("status" to "OPEN"),
+            )
+            var createError: Exception? = null
+            for (candidate in attempts) {
+                try {
+                    ref.set(candidate).await()
+                    return Result.success(ref.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    createError = e
+                    if (!isPermissionDenied(e)) {
+                        handleFirestoreError(e, OperationType.CREATE, path)
+                        return Result.failure(
+                            IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e),
+                        )
+                    }
+                }
+            }
+            val reason = createError?.localizedMessage ?: "صلاحيات غير كافية"
+            handleFirestoreError(createError ?: IllegalStateException(reason), OperationType.CREATE, path)
+            Result.failure(IllegalStateException("تعذر حفظ التحدي: $reason", createError))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
+        }
+    }
+
+    /** صاحب التحدي بيحوّل المسودة لمفتوح ويسجل نتيجته، وبالحقول دي بس. */
+    suspend fun finishChallengerRun(
+        challengeId: String,
+        score: Long,
+        points: Long,
+        elapsedSeconds: Long,
+    ): Result<Unit> {
+        val path = "challenges/$challengeId"
+        return try {
+            requireUserId()
+            val updates = hashMapOf<String, Any>(
+                "challengerScore" to score.coerceAtLeast(0L),
+                "challengerPoints" to points.coerceIn(0L, 50_000L),
+                "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
+                "status" to "OPEN",
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            challenges.document(challengeId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     /** الطالب التاني بيقبل التحدي وبيسجل نتيجته، وهنا بنحسب الفائز. */
     suspend fun acceptChallenge(
         challenge: Challenge,

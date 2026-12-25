@@ -89,6 +89,9 @@ private const val SECONDS_PER_QUESTION = 30
 /** السؤال المقالي محتاج وقت أكتر من الاختيار من متعدد. */
 private const val ESSAY_SECONDS = 180
 
+/** بعد ما الوقت يخلص، بنسيب الإجابة الصح ظاهرة لحظة قبل ما ننقل لوحدنا للسؤال اللي بعده. */
+private const val TIMEOUT_PAUSE_MS = 1_600L
+
 /**
  * تحديات الطلبة: طالب يكتب اسمه واسم صاحبه، الذكاء الاصطناعي يكتب الأسئلة،
  * يجاوب، وبعدين يبعت الكود لصاحبه يدخل بيه ويجاوب نفس الأسئلة.
@@ -1354,6 +1357,21 @@ private fun ChallengeQuiz(
                 submitEssayAnswer()
             } else {
                 answered = true
+                // الوقت خلص: بنقفل السؤال، بنسيب الإجابة الصح ظاهرة لحظة، وبعدين
+                // بننقل لوحدنا للسؤال اللي بعده بدل ما نستنى الطالب يدوس.
+                val timedIndex = index
+                delay(TIMEOUT_PAUSE_MS)
+                if (index == timedIndex && timedOut) {
+                    if (timedIndex == questions.lastIndex) {
+                        val seconds = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
+                        onFinished(score, points, seconds)
+                    } else {
+                        index = timedIndex + 1
+                        selected = null
+                        answered = false
+                        timedOut = false
+                    }
+                }
             }
         }
     }

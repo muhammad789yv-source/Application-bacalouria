@@ -77,13 +77,6 @@ class AppRepository(
                 val ref = db.collection("users").document(uid)
                 val snap = ref.get().await()
                 val currentEmail = auth.currentUser?.email?.trim()?.take(120)
-                val normalizedEmail = currentEmail?.lowercase()
-                val emailVerified = auth.currentUser?.isEmailVerified == true
-                val initialRole = when {
-                    emailVerified && normalizedEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase() -> UserRole.OWNER.name
-                    emailVerified && normalizedEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL.lowercase() -> UserRole.MODERATOR.name
-                    else -> UserRole.STUDENT.name
-                }
                 if (!snap.exists()) {
                     val safeName = defaultName.trim().ifBlank { "طالب بكالوريا" }.take(80)
                     val targetExamEpochDay = currentEpochDay() + 150L
@@ -98,7 +91,7 @@ class AppRepository(
                         "totalStudyMinutes" to 0L,
                         "preferredDarkMode" to false,
                         "accountStatus" to AccountStatus.ACTIVE.name,
-                        "role" to initialRole,
+                        "role" to UserRole.STUDENT.name,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ).filterValues { it != null }
@@ -108,17 +101,12 @@ class AppRepository(
                     if (!currentEmail.isNullOrBlank() && snap.getString("email").isNullOrBlank()) {
                         updates["email"] = currentEmail
                     }
-                    if (emailVerified &&
-                        normalizedEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase() &&
-                        snap.getString("role") != UserRole.OWNER.name
-                    ) {
-                        updates["role"] = UserRole.OWNER.name
-                    }
                     if (updates.isNotEmpty()) {
                         updates["updatedAt"] = FieldValue.serverTimestamp()
                         ref.update(updates).await()
                     }
                 }
+                syncOwnerRoleFromRegistry(uid, snap.getString("role"))
             }
 
             try {
@@ -700,22 +688,44 @@ class AppRepository(
     }
 
     // --- Owner & Admin checks ---
-    fun isPrimaryOwnerSession(): Boolean {
-        val currentEmail = auth.currentUser?.email?.trim()?.lowercase()
-        val emailVerified = auth.currentUser?.isEmailVerified == true
-        return emailVerified && currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase()
+    // The admins/{uid} registry is the only source of admin identity; it replaces the
+    // hardcoded owner/admin email addresses that used to live in this class.
+    // A registry document with role "OWNER" holds the full owner panel; every other
+    // registry document is a moderator.
+    private suspend fun adminRegistryRole(userId: String): UserRole? =
+        try {
+            val snap = db.collection("admins").document(userId).get().await()
+            when {
+                !snap.exists() -> null
+                snap.getString("role") == UserRole.OWNER.name -> UserRole.OWNER
+                else -> UserRole.MODERATOR
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
+    // Gives a freshly created profile the owner role when the registry names this
+    // account the owner. Only the owner may write the role field (see firestore.rules),
+    // so moderators are promoted by the owner instead of by themselves.
+    private suspend fun syncOwnerRoleFromRegistry(userId: String, profileRole: String?) {
+        if (profileRole == UserRole.OWNER.name) return
+        if (adminRegistryRole(userId) != UserRole.OWNER) return
+        runCatching {
+            db.collection("users").document(userId).update(
+                mapOf(
+                    "role" to UserRole.OWNER.name,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
     }
 
+    suspend fun checkIsPrimaryOwner(userId: String): Boolean =
+        adminRegistryRole(userId) == UserRole.OWNER
+
     suspend fun checkIsAdmin(userId: String): Boolean {
-        val currentEmail = auth.currentUser?.email?.trim()?.lowercase()
-        val emailVerified = auth.currentUser?.isEmailVerified == true
-        if (emailVerified && (
-                currentEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase() ||
-                currentEmail == BaccalaureateDefaults.BOOTSTRAPPED_ADMIN_EMAIL.lowercase()
-            )
-        ) {
-            return true
-        }
         return try {
             db.collection("admins").document(userId).get().await().exists()
         } catch (e: CancellationException) {
@@ -816,9 +826,10 @@ class AppRepository(
             if (makeModerator) {
                 val adminPayload = mapOf(
                     "uid" to targetUserId,
+                    "role" to UserRole.MODERATOR.name,
                     "email" to targetEmail?.trim()?.take(120)?.ifBlank { null },
                     "displayName" to targetName.trim().take(80),
-                    "addedBy" to (auth.currentUser?.email ?: BaccalaureateDefaults.PRIMARY_OWNER_EMAIL),
+                    "addedBy" to auth.currentUser?.email?.trim()?.take(120)?.ifBlank { null },
                     "addedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
                 adminRef.set(adminPayload).await()

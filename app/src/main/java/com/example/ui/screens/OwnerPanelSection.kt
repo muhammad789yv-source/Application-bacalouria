@@ -236,7 +236,7 @@ fun OwnerPanelSection(
                         )
                         Text(
                             text = if (isPrimaryOwner) {
-                                BaccalaureateDefaults.PRIMARY_OWNER_EMAIL
+                                "صلاحيات كاملة على التطبيق والمشرفين"
                             } else {
                                 "تحكم في التطبيق والمحتوى والمستخدمين"
                             },
@@ -601,7 +601,7 @@ private fun OwnerUsersManager(
                     )
                 } else {
                     filtered.forEach { user ->
-                        val isTargetPrimaryOwner = user.email == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL || user.roleEnum == UserRole.OWNER
+                        val isTargetPrimaryOwner = user.roleEnum == UserRole.OWNER
                         val statusColors = when (user.accountStatusEnum) {
                             AccountStatus.ACTIVE -> PriorityLowBg to PriorityLow
                             AccountStatus.MUTED -> PriorityMediumBg to PriorityMedium

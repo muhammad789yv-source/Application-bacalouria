@@ -625,8 +625,6 @@ object LibraryDefaults {
 // Domain helper constants
 object BaccalaureateDefaults {
     const val DEVELOPER_CREDIT = "محمد رمضان الحرباوي"
-    const val PRIMARY_OWNER_EMAIL = "mhmdrmdanalhrbawy03@gmail.com"
-    const val BOOTSTRAPPED_ADMIN_EMAIL = "muhammad789yv@gmail.com"
     const val APP_CLIENT_VERSION = "1.1"
     const val LIVE_CONFIG_DOC_ID = "live"
 

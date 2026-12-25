@@ -11,9 +11,7 @@ const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
 const ALICE_UID = "alice_123";
 const BOB_UID = "bob_456";
 const OWNER_UID = "owner_harbawi";
-const OWNER_EMAIL = "mhmdrmdanalhrbawy03@gmail.com";
 const SECONDARY_ADMIN_UID = "admin_dev";
-const SECONDARY_ADMIN_EMAIL = "muhammad789yv@gmail.com";
 
 const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const emulatorPort = parseInt(emulatorPortStr, 10);
@@ -46,6 +44,21 @@ function pastDate(msAgo = 5000) {
   return new Date(Date.now() - msAgo);
 }
 
+// Admin identity lives in the admins/{uid} registry now. Rules only let the owner
+// manage it, so tests seed it with rules disabled.
+async function seedAdminRegistry(entries) {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const adminDb = context.firestore();
+    for (const [uid, role] of entries) {
+      await adminDb.collection("admins").doc(uid).set({
+        uid,
+        role,
+        addedAt: pastDate(10000),
+      });
+    }
+  });
+}
+
 test("Unauthenticated users cannot read or write any collection", async () => {
   const unauthDb = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
@@ -58,16 +71,17 @@ test("Unauthenticated users cannot read or write any collection", async () => {
   await assertFails(unauthDb.collection("library_books").where("published", "==", true).get());
 });
 
-test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accounts", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+test("Registry owner manages admins and user accounts", async () => {
+  await seedAdminRegistry([
+    [OWNER_UID, "OWNER"],
+    [SECONDARY_ADMIN_UID, "MODERATOR"],
+  ]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  // A token carrying a familiar email address now grants nothing on its own.
   const spoofedOwnerDb = testEnv
-    .authenticatedContext("spoof_owner", { email: OWNER_EMAIL, email_verified: false })
+    .authenticatedContext("spoof_owner", { email: "owner@example.com", email_verified: true })
     .firestore();
-  const secondaryAdminDb = testEnv
-    .authenticatedContext(SECONDARY_ADMIN_UID, { email: SECONDARY_ADMIN_EMAIL, email_verified: true })
-    .firestore();
+  const secondaryAdminDb = testEnv.authenticatedContext(SECONDARY_ADMIN_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = pastDate(10000);
 
@@ -80,8 +94,8 @@ test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accoun
       studentTrack: "علمي علوم",
       dailyGoalMinutes: 180,
       examDateEpochDays: 20620,
-      streakDays: 2,
-      totalStudyMinutes: 60,
+      streakDays: 1,
+      totalStudyMinutes: 0,
       accountStatus: "ACTIVE",
       role: "STUDENT",
       createdAt: created,
@@ -94,7 +108,7 @@ test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accoun
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ role: "OWNER", updatedAt: pastDate(1000) }));
   await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ accountStatus: "BANNED", updatedAt: pastDate(1000) }));
 
-  // Spoofed unverified owner denied
+  // A matching email claim alone is not an admin
   await assertFails(spoofedOwnerDb.collection("users").get());
   await assertFails(
     spoofedOwnerDb.collection("admins").doc(BOB_UID).set({
@@ -135,7 +149,7 @@ test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accoun
       uid: BOB_UID,
       email: "bob@example.com",
       displayName: "باسم",
-      addedBy: OWNER_EMAIL,
+      addedBy: OWNER_UID,
       addedAt: created,
     })
   );
@@ -144,9 +158,8 @@ test("Primary owner mhmdrmdanalhrbawy03@gmail.com manages admins and user accoun
 });
 
 test("Student group chat: active post, role spoof blocked, muted blocked, chat lock enforced, owner pins", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -313,9 +326,8 @@ test("Student group chat: active post, role spoof blocked, muted blocked, chat l
 });
 
 test("Forum posts, replies, and UGC reports moderation", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -339,23 +351,29 @@ test("Forum posts, replies, and UGC reports moderation", async () => {
     })
   );
 
-  // Bob replies and increments replyCount
-  await assertSucceeds(
-    bobDb.collection("forum_posts").doc("post_1").collection("replies").doc("rep_1").set({
-      postId: "post_1",
-      authorId: BOB_UID,
-      authorName: "نور",
-      authorTrack: "علمي رياضة",
-      authorRole: "STUDENT",
-      text: "ابحث دائماً عن دالة ومشتقتها بجوارها.",
-      createdAt: pastDate(5000),
-    })
-  );
+  // Bob replies and raises replyCount in the same atomic write
+  const replyBatch = bobDb.batch();
+  replyBatch.set(bobDb.collection("forum_posts").doc("post_1").collection("replies").doc("rep_1"), {
+    postId: "post_1",
+    authorId: BOB_UID,
+    authorName: "نور",
+    authorTrack: "علمي رياضة",
+    authorRole: "STUDENT",
+    text: "ابحث دائماً عن دالة ومشتقتها بجوارها.",
+    createdAt: pastDate(5000),
+  });
+  replyBatch.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 1,
+    lastReplyId: "rep_1",
+    updatedAt: pastDate(4000),
+  });
+  await assertSucceeds(replyBatch.commit());
+
+  // Bob upvotes in a write of its own
   await assertSucceeds(
     bobDb.collection("forum_posts").doc("post_1").update({
-      replyCount: 1,
       upvotedBy: [BOB_UID],
-      updatedAt: pastDate(4000),
+      updatedAt: pastDate(3500),
     })
   );
 
@@ -399,9 +417,8 @@ test("Forum posts, replies, and UGC reports moderation", async () => {
 });
 
 test("Public resources and backlog lessons remain strictly scoped", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -488,9 +505,8 @@ test("AI conversations and messages are strictly owner-scoped", async () => {
 });
 
 test("Competitions, question bank, and single official entry leaderboard rules", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -600,9 +616,8 @@ test("Competitions, question bank, and single official entry leaderboard rules",
 });
 
 test("PDF Library books and owner-scoped saved bookmarks rules", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -708,15 +723,18 @@ test("PDF Library books and owner-scoped saved bookmarks rules", async () => {
   await assertSucceeds(ownerDb.collection("library_books").doc("book_1").delete());
 });
 
-test("Forum media attachments validation and case-insensitive owner email", async () => {
-  const ownerUpperDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: "Mhmdrmdanalhrbawy03@Gmail.com", email_verified: true })
-    .firestore();
+test("Forum media attachments validation and email claims granting no admin power", async () => {
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerUpperDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const created = pastDate(10000);
 
-  // Case-insensitive owner check works
+  // The registry is what grants admin, not the email on the token
   await assertSucceeds(ownerUpperDb.collection("users").get());
+  const emailClaimDb = testEnv
+    .authenticatedContext("email_claim", { email: "Mhmdrmdanalhrbawy03@Gmail.com", email_verified: true })
+    .firestore();
+  await assertFails(emailClaimDb.collection("users").get());
 
   // Valid image attachment in group chat
   await assertSucceeds(
@@ -828,9 +846,8 @@ test("Forum media attachments validation and case-insensitive owner email", asyn
 });
 
 test("Chunked file_blobs uploads and direct-uploaded library books/covers", async () => {
-  const ownerDb = testEnv
-    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
-    .firestore();
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
   const created = pastDate(10000);
@@ -942,4 +959,402 @@ test("Chunked file_blobs uploads and direct-uploaded library books/covers", asyn
   );
 });
 
+test("Study statistics cannot be set by the student who owns the profile", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
 
+  const profile = {
+    userId: ALICE_UID,
+    displayName: "أحمد علي",
+    email: "alice@example.com",
+    studentTrack: "علمي علوم",
+    dailyGoalMinutes: 180,
+    examDateEpochDays: 20620,
+    streakDays: 1,
+    totalStudyMinutes: 0,
+    accountStatus: "ACTIVE",
+    role: "STUDENT",
+    createdAt: created,
+    updatedAt: created,
+  };
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(profile));
+
+  // A fresh profile cannot start with invented study figures
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).set({
+      ...profile,
+      userId: BOB_UID,
+      displayName: "عمر",
+      streakDays: 500,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).set({
+      ...profile,
+      userId: BOB_UID,
+      displayName: "عمر",
+      totalStudyMinutes: 90000,
+    })
+  );
+
+  // Streak days are not writable by the student at all
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ streakDays: 400, updatedAt: pastDate(1000) })
+  );
+
+  // Study minutes only move by one logged session (max 300) and only upwards
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 90000, updatedAt: pastDate(1000) })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 60, updatedAt: pastDate(1000) })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 5000, updatedAt: pastDate(1000) })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 0, updatedAt: pastDate(1000) })
+  );
+});
+
+test("A forum reply counter only moves with the reply it counts", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("forum_posts").doc("post_1").set({
+      authorId: ALICE_UID,
+      authorName: "يوسف",
+      authorTrack: "علمي رياضة",
+      authorRole: "STUDENT",
+      subject: "رياضيات",
+      title: "سؤال في التكامل",
+      body: "كيف أختار قيمة u؟",
+      pinned: false,
+      solved: false,
+      replyCount: 0,
+      upvotedBy: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // The old hole: bump the counter without replying
+  await assertFails(
+    bobDb.collection("forum_posts").doc("post_1").update({ replyCount: 5, updatedAt: pastDate(1000) })
+  );
+  await assertFails(
+    bobDb.collection("forum_posts").doc("post_1").update({ replyCount: 1, updatedAt: pastDate(1000) })
+  );
+
+  // A real reply and its counter in one batch is accepted
+  const replyRef = bobDb.collection("forum_posts").doc("post_1").collection("replies").doc("reply_1");
+  const replyPayload = {
+    postId: "post_1",
+    authorId: BOB_UID,
+    authorName: "عمر",
+    authorTrack: "أدبي",
+    authorRole: "STUDENT",
+    text: "جرب التعويض بـ sin x",
+    createdAt: pastDate(2000),
+  };
+  const batch = bobDb.batch();
+  batch.set(replyRef, replyPayload);
+  batch.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 1,
+    lastReplyId: "reply_1",
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Replaying an existing reply id does not raise it again
+  const replay = bobDb.batch();
+  replay.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 2,
+    lastReplyId: "reply_1",
+    updatedAt: pastDate(1000),
+  });
+  await assertFails(replay.commit());
+
+  // Deleting the reply and lowering the counter together is accepted
+  const removal = bobDb.batch();
+  removal.delete(replyRef);
+  removal.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 0,
+    lastReplyId: "reply_1",
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(removal.commit());
+});
+
+// ---------------------------------------------------------------------------
+// Student challenges: the creator opens a draft with the score, the opponent
+// accepts once, friend-only documents stay out of other students' lists.
+// ---------------------------------------------------------------------------
+
+function challengeQuestions(count) {
+  return Array.from({ length: count }, (_, i) => ({
+    question: `سؤال ${i + 1}`,
+    options: ["أ", "ب", "ج", "د"],
+    correctIndex: 0,
+    explanation: "شرح",
+    points: 10,
+  }));
+}
+
+function challengePayload(uid, overrides = {}) {
+  const created = pastDate(10000);
+  return {
+    title: "تحدي التفاضل",
+    subject: "رياضيات",
+    topic: "التفاضل",
+    questionCount: 3,
+    timeLimitMinutes: 10,
+    pointsPerQuestion: 10,
+    createdBy: uid,
+    createdByName: "أحمد علي",
+    status: "DRAFT",
+    visibility: "PUBLIC",
+    challengerScore: 0,
+    challengerPoints: 0,
+    challengerSeconds: 0,
+    opponentId: "",
+    opponentName: "",
+    opponentScore: 0,
+    opponentPoints: 0,
+    opponentSeconds: 0,
+    winnerId: "",
+    questions: challengeQuestions(3),
+    createdAt: created,
+    updatedAt: created,
+    ...overrides,
+  };
+}
+
+test("Student challenge: the creator opens a draft with their score, then an opponent accepts", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // The document is written as a draft as soon as the creator starts playing.
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_1").set(challengePayload(ALICE_UID))
+  );
+
+  // A draft is not acceptable yet: the opponent's clause needs status OPEN.
+  await assertFails(
+    bobDb.collection("challenges").doc("chal_1").update({
+      opponentId: BOB_UID,
+      opponentName: "عمر",
+      opponentScore: 1,
+      opponentPoints: 10,
+      opponentSeconds: 30,
+      status: "FINISHED",
+      winnerId: BOB_UID,
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // The creator saves the score by turning the draft into an open challenge.
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 3,
+      challengerPoints: 30,
+      challengerSeconds: 84,
+      status: "OPEN",
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // The same clause cannot rewrite anything else on the document.
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 1,
+      visibility: "FRIEND",
+      status: "OPEN",
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 1,
+      createdBy: BOB_UID,
+      status: "OPEN",
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 1,
+      questions: challengeQuestions(2),
+      status: "OPEN",
+      updatedAt: pastDate(900),
+    })
+  );
+  // The creator cannot claim the opponent slot through the score clause.
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      opponentId: ALICE_UID,
+      status: "OPEN",
+      updatedAt: pastDate(900),
+    })
+  );
+  // Once open, the score is fixed: the creator clause only runs from DRAFT.
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 2,
+      challengerPoints: 20,
+      challengerSeconds: 90,
+      status: "OPEN",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Another student cannot write the creator's score.
+  await assertFails(
+    bobDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 0,
+      challengerPoints: 0,
+      challengerSeconds: 0,
+      status: "OPEN",
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // The opponent accepts once, and the challenge closes.
+  await assertSucceeds(
+    bobDb.collection("challenges").doc("chal_1").update({
+      opponentId: BOB_UID,
+      opponentName: "عمر",
+      opponentScore: 2,
+      opponentPoints: 20,
+      opponentSeconds: 55,
+      status: "FINISHED",
+      winnerId: ALICE_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // It cannot be accepted twice.
+  await assertFails(
+    bobDb.collection("challenges").doc("chal_1").update({
+      opponentScore: 3,
+      updatedAt: pastDate(400),
+    })
+  );
+});
+
+test("Student challenge: friend-only documents never reach another student's list", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb
+      .collection("challenges")
+      .doc("chal_public")
+      .set(challengePayload(ALICE_UID, { status: "OPEN", challengerScore: 2 }))
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("challenges")
+      .doc("chal_friend")
+      .set(challengePayload(ALICE_UID, { status: "OPEN", visibility: "FRIEND", challengerScore: 2 }))
+  );
+
+  // The public list query other students run returns the public one only.
+  const publicForBob = await assertSucceeds(
+    bobDb.collection("challenges").where("visibility", "==", "PUBLIC").get()
+  );
+  const publicIds = publicForBob.docs.map((d) => d.id);
+  if (!publicIds.includes("chal_public")) {
+    throw new Error("the public challenge is missing from the public list query");
+  }
+  if (publicIds.includes("chal_friend")) {
+    throw new Error("a friend-only challenge leaked into another student's list query");
+  }
+
+  // The creator still sees their own friend-only challenge in their list.
+  const mine = await assertSucceeds(
+    aliceDb.collection("challenges").where("createdBy", "==", ALICE_UID).get()
+  );
+  if (!mine.docs.map((d) => d.id).includes("chal_friend")) {
+    throw new Error("the creator cannot list their own friend-only challenge");
+  }
+
+  // And the invite code still opens it.
+  await assertSucceeds(bobDb.collection("challenges").doc("chal_friend").get());
+});
+
+test("Student challenge: a document written before visibility existed is backfilled, then accepted", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const legacy = challengePayload(ALICE_UID, { status: "OPEN", challengerScore: 2 });
+  delete legacy.visibility;
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("challenges").doc("chal_legacy").set(legacy);
+  });
+
+  // The invite code still opens it.
+  await assertSucceeds(bobDb.collection("challenges").doc("chal_legacy").get());
+
+  // But the accept clause needs visibility on the resulting document, so it fails
+  // until the owner backfills it (which is what the client's migration does).
+  await assertFails(
+    bobDb.collection("challenges").doc("chal_legacy").update({
+      opponentId: BOB_UID,
+      opponentName: "عمر",
+      opponentScore: 1,
+      opponentPoints: 10,
+      opponentSeconds: 40,
+      status: "FINISHED",
+      winnerId: BOB_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_legacy").update({
+      visibility: "PUBLIC",
+      updatedAt: pastDate(400),
+    })
+  );
+
+  await assertSucceeds(
+    bobDb.collection("challenges").doc("chal_legacy").update({
+      opponentId: BOB_UID,
+      opponentName: "عمر",
+      opponentScore: 1,
+      opponentPoints: 10,
+      opponentSeconds: 40,
+      status: "FINISHED",
+      winnerId: BOB_UID,
+      updatedAt: pastDate(300),
+    })
+  );
+});
+
+test("Student challenge: the creator, the opponent and admins can delete, other students cannot", async () => {
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb
+      .collection("challenges")
+      .doc("chal_del")
+      .set(challengePayload(ALICE_UID, { status: "OPEN", challengerScore: 1 }))
+  );
+  await assertFails(bobDb.collection("challenges").doc("chal_del").delete());
+  await assertSucceeds(aliceDb.collection("challenges").doc("chal_del").delete());
+
+  await assertSucceeds(
+    aliceDb
+      .collection("challenges")
+      .doc("chal_admin")
+      .set(challengePayload(ALICE_UID, { status: "OPEN", challengerScore: 1 }))
+  );
+  await assertSucceeds(ownerDb.collection("challenges").doc("chal_admin").delete());
+});
