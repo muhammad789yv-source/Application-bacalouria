@@ -160,6 +160,12 @@ private val PEN_COLORS = listOf(
 /** أقصى تكبير للصفحة. فوق كده الرندر بيستهلك ذاكرة أكتر من فايدته. */
 private const val MAX_PDF_ZOOM = 6f
 
+/**
+ * عرض الصفحة اللي بتتبعت للذكاء الاصطناعي. أعرض من الشاشة عن قصد،
+ * عشان النص الصغير في الكتب الممسوحة يفضل مقروء للموديل.
+ */
+private const val AI_PAGE_RENDER_WIDTH_PX = 1600f
+
 private val HIGHLIGHTER_COLORS = listOf(
     Color(0xFFFACC15), // أصفر
     Color(0xFF4ADE80), // أخضر نعناعي
@@ -419,6 +425,40 @@ fun PdfViewerDialog(
         else -> MAX_PDF_ZOOM
     }
 
+    // صفحة بجودة أعلى للذكاء الاصطناعي بس: بتترند من الملف نفسه مش من اللي على الشاشة،
+    // وبتترمي أول ما الشيت يقفل عشان ما تفضلش قابضة ذاكرة.
+    var aiPageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+    val openAiSheetWithPage: () -> Unit = {
+        showAiSheet = true
+        aiPageBitmap?.let { if (!it.isRecycled) it.recycle() }
+        aiPageBitmap = null
+        val pdfRenderer = rendererHolder.second
+        if (pdfRenderer != null) {
+            scope.launch {
+                val hiRes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        renderPdfPage(pdfRenderer, currentPage, AI_PAGE_RENDER_WIDTH_PX)
+                    }.getOrNull()
+                }
+                if (hiRes != null) {
+                    if (showAiSheet) {
+                        aiPageBitmap = hiRes
+                    } else {
+                        if (!hiRes.isRecycled) hiRes.recycle()
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            aiPageBitmap?.let { if (!it.isRecycled) it.recycle() }
+            aiPageBitmap = null
+        }
+    }
+
     // Load PDF page + persisted annotations for that page
     LaunchedEffect(rendererHolder, currentPage, docKey, renderStep, containerSize.width) {
         val renderer = rendererHolder.second ?: return@LaunchedEffect
@@ -574,7 +614,7 @@ fun PdfViewerDialog(
                         // Integrated AI Companion Button
                         if (aiRepository != null) {
                             FilledTonalIconButton(
-                                onClick = { showAiSheet = true },
+                                onClick = openAiSheetWithPage,
                                 modifier = Modifier.testTag("pdf_ai_assistant_button"),
                             ) {
                                 Icon(
@@ -911,7 +951,7 @@ fun PdfViewerDialog(
                                     // absoluteOffset مش offset: offset بيتقلب في الاتجاه من اليمين للشمال،
                                     // فكانت الصفحة بتتحرك عكس صباعه.
                                     .absoluteOffset { IntOffset(panOffset.x.roundToInt(), panOffset.y.roundToInt()) }
-                                    .onSizeChanged { canvasBoxSize = it }
+                                    .onSizeChanged { canvasBoxSize = it },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Image(
@@ -1380,7 +1420,7 @@ fun PdfViewerDialog(
 
                                     if (aiRepository != null && !showAnnotationBar) {
                                         IconButton(
-                                            onClick = { showAiSheet = true },
+                                            onClick = openAiSheetWithPage,
                                             modifier = Modifier.testTag("pdf_ai_fab_pill"),
                                         ) {
                                             Icon(
@@ -1615,8 +1655,12 @@ fun PdfViewerDialog(
             subject = subject,
             pageNumber = currentPage + 1,
             pageCount = pageCount,
-            pageBitmap = renderedBitmap,
-            onDismiss = { showAiSheet = false },
+            pageBitmap = aiPageBitmap ?: renderedBitmap,
+            onDismiss = {
+                showAiSheet = false
+                aiPageBitmap?.let { if (!it.isRecycled) it.recycle() }
+                aiPageBitmap = null
+            },
             onContinueInFullAi = onAskInFullAi?.let { callback ->
                 { prompt ->
                     showAiSheet = false

@@ -42,7 +42,9 @@ private const val FAST_JSON_TIMEOUT_MS = 20_000L
 private const val ADVICE_TIMEOUT_MS = 14_000L
 
 private const val MAX_HISTORY_TURNS = 12
-private const val MAX_IMAGE_DIMENSION = 1024
+// 1568 هي أكبر دقة بيستخدمها جوجل في تحليل الصور؛ أقل من كده النص الصغير في
+// الكتب الممسوحة بيضيع. 1024 كانت بتخلي صفحة A4 توصل بعرض 724 بكسل بس.
+private const val MAX_IMAGE_DIMENSION = 1568
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -409,9 +411,11 @@ class AiRepository {
         }
         val safeHistory = normalizeChatHistory(history, MAX_HISTORY_TURNS)
         val safeBitmap = imageBitmap?.let(::prepareBitmapForAi)
+        // أي صورة بتروح للموديل القوي: flash-lite أضعف بكتير في قراءة نص مطبوع أو ممسوح.
+        val effectiveFastMode = if (safeBitmap != null) false else fastMode
 
         streamWithFallback(
-            fastMode = fastMode,
+            fastMode = effectiveFastMode,
             block = { model, onDelta ->
                 val accumulated = StringBuilder()
                 if (safeBitmap != null) {
@@ -419,7 +423,14 @@ class AiRepository {
                         image(safeBitmap)
                         text(enrichedPrompt)
                     }
-                    model.generateContentStream(promptContent).collect { chunk ->
+                    // لو فيه كلام سابق، بنكمل المحادثة بدل ما نبدأ من الصفر،
+                    // عشان سؤال المتابعة بعد الصورة يفضل فاهم اللي قبله.
+                    val stream = if (safeHistory.isEmpty()) {
+                        model.generateContentStream(promptContent)
+                    } else {
+                        model.startChat(history = safeHistory).sendMessageStream(promptContent)
+                    }
+                    stream.collect { chunk ->
                         val delta = chunk.text
                         if (!delta.isNullOrEmpty()) {
                             accumulated.append(delta)
