@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -126,6 +127,17 @@ fun OwnerLibraryTab(
     var pagesText by remember { mutableStateOf("") }
     var published by remember { mutableStateOf(true) }
     var listFilter by remember { mutableStateOf("الكل") }
+    var viewingPdf by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    var openingBookId by remember { mutableStateOf<String?>(null) }
+
+    // فتح الكتاب جوه التطبيق، سواء كان مرفوع على السحابة أو رابط مباشر.
+    viewingPdf?.let { entry ->
+        PdfViewerDialog(
+            uri = entry.first,
+            title = entry.second,
+            onDismiss = { viewingPdf = null },
+        )
+    }
 
     var isUploadingCover by remember { mutableStateOf(false) }
     var isUploadingPdf by remember { mutableStateOf(false) }
@@ -687,6 +699,49 @@ fun OwnerLibraryTab(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (book.published) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
                                     )
+                                }
+                                IconButton(
+                                    enabled = openingBookId != book.id,
+                                    onClick = {
+                                        val blobId = book.pdfBlobId
+                                        val repository = blobRepository
+                                        when {
+                                            !blobId.isNullOrBlank() && repository != null -> {
+                                                openingBookId = book.id
+                                                scope.launch {
+                                                    repository.downloadBlobToCache(
+                                                        context = context,
+                                                        blobId = blobId,
+                                                        fileNameHint = "${book.title}.pdf",
+                                                        onProgress = { _, _ -> },
+                                                    ).onSuccess { file ->
+                                                        viewingPdf = Uri.fromFile(file) to book.title
+                                                    }.onFailure { err ->
+                                                        onNotify(err.localizedMessage ?: "تعذر فتح الملف")
+                                                    }
+                                                    openingBookId = null
+                                                }
+                                            }
+
+                                            book.pdfUrl.isNotBlank() -> {
+                                                try {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(book.pdfUrl)),
+                                                    )
+                                                } catch (_: Exception) {
+                                                    onNotify("تعذر فتح رابط الملف")
+                                                }
+                                            }
+
+                                            else -> onNotify("الملف ده مش مرفوع، ارفع PDF الأول.")
+                                        }
+                                    },
+                                ) {
+                                    if (openingBookId == book.id) {
+                                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                    } else {
+                                        Icon(Icons.Filled.PictureAsPdf, contentDescription = "افتح الملف", tint = MaterialTheme.colorScheme.secondary)
+                                    }
                                 }
                                 IconButton(onClick = { onTogglePublished(book) }) {
                                     Icon(

@@ -96,6 +96,7 @@ fun CompetitionsScreen(
         elapsedSeconds: Long,
     ) -> Unit,
     onNotify: (String) -> Unit,
+    onOpenChallenges: () -> Unit = {},
 ) {
     var selectedSubject by remember { mutableStateOf("الكل") }
     val allCompetitions = (competitionsState as? UiState.Success)?.data.orEmpty()
@@ -157,6 +158,19 @@ fun CompetitionsScreen(
                         )
                     }
                 }
+            }
+
+            Button(
+                onClick = onOpenChallenges,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .height(48.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("تحديات الطلبة — تحدَّ زمايلك")
             }
 
             // Subject Filter

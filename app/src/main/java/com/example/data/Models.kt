@@ -594,6 +594,41 @@ enum class AiStudyMode(val labelAr: String, val instructionAr: String) {
     MOTIVATE("تحفيز", "قدم نصيحة عملية محفزة وهادئة تساعد الطالب على التغلب على التراكم والتسويف."),
 }
 
+/** تحدي بين طالبين على نفس الأسئلة: صاحب التحدي بيلعب الأول، وأول طالب يقبل بيلعب بعده. */
+data class Challenge(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val subject: String = "",
+    val topic: String = "",
+    val questionCount: Long = 0L,
+    val timeLimitMinutes: Long = 10L,
+    val pointsPerQuestion: Long = 10L,
+    val createdBy: String = "",
+    val createdByName: String = "",
+    val status: String = "OPEN",
+    val challengerScore: Long = 0L,
+    val challengerPoints: Long = 0L,
+    val challengerSeconds: Long = 0L,
+    val opponentId: String = "",
+    val opponentName: String = "",
+    val opponentScore: Long = 0L,
+    val opponentPoints: Long = 0L,
+    val opponentSeconds: Long = 0L,
+    val winnerId: String = "",
+    val questions: List<ChallengeQuestion> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+/** سؤال جوه التحدي، متخزن مع التحدي نفسه. */
+data class ChallengeQuestion(
+    val question: String = "",
+    val options: List<String> = emptyList(),
+    val correctIndex: Long = 0L,
+    val explanation: String = "",
+    val points: Long = 10L,
+)
+
 enum class QuizDifficulty(val labelAr: String, val promptLabel: String) {
     BASIC("أساسي", "مستوى أساسي لتثبيت الفهم"),
     MEDIUM("متوسط", "مستوى متوسط مناسب للتدريب"),

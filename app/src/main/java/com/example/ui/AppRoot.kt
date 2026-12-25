@@ -77,6 +77,7 @@ import com.example.data.AiHistoryRepository
 import com.example.data.AiRepository
 import com.example.data.AppRepository
 import com.example.data.CommunityRepository
+import com.example.data.ChallengeRepository
 import com.example.data.CompetitionRepository
 import com.example.data.FileBlobRepository
 import com.example.data.LessonPriority
@@ -90,7 +91,7 @@ import com.example.ui.screens.BacklogScreen
 import com.example.ui.screens.CompetitionsScreen
 import com.example.ui.screens.ControlPanelScreen
 import com.example.ui.screens.FocusTimerScreen
-import com.example.ui.screens.AdminWebScreen
+import com.example.ui.screens.ChallengesScreen
 import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
@@ -100,6 +101,7 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UserProfileScreen
 import com.example.ui.viewmodel.AiViewModel
 import com.example.ui.viewmodel.CommunityViewModel
+import com.example.ui.viewmodel.ChallengeViewModel
 import com.example.ui.viewmodel.CompetitionViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MainViewModel
@@ -198,6 +200,22 @@ fun AppRoot(
         },
     )
 
+    val challengeViewModel: ChallengeViewModel = viewModel(
+        key = "challenge_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = ChallengeRepository(FirebaseFirestore.getInstance(databaseId))
+                ChallengeViewModel(repo, aiRepository, currentUserId) { msg ->
+                    mainViewModel.showMessage(msg)
+                }
+            }
+        },
+    )
+
     val libraryViewModel: LibraryViewModel = viewModel(
         key = "lib_$currentUserId",
         factory = viewModelFactory {
@@ -260,6 +278,9 @@ fun AppRoot(
     val competitionQuestionsState by competitionViewModel.selectedQuestionsState.collectAsStateWithLifecycle()
     val competitionLeaderboardState by competitionViewModel.selectedLeaderboardState.collectAsStateWithLifecycle()
     val isGeneratingAiQuestions by competitionViewModel.isGeneratingAiQuestions.collectAsStateWithLifecycle()
+    val challengesState by challengeViewModel.challengesState.collectAsStateWithLifecycle()
+    val isGeneratingChallenge by challengeViewModel.isGenerating.collectAsStateWithLifecycle()
+    val isSubmittingChallenge by challengeViewModel.isSubmitting.collectAsStateWithLifecycle()
 
     val libraryBooksState by libraryViewModel.booksState.collectAsStateWithLifecycle()
     val savedBooksState by libraryViewModel.savedBooksState.collectAsStateWithLifecycle()
@@ -317,14 +338,52 @@ fun AppRoot(
     }
 
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
-    var showBooksAdminPanel by remember { mutableStateOf(false) }
+    var showChallenges by remember { mutableStateOf(false) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
 
-    // لوحة إدارة موقع الكتب تتفتح فوق كل حاجة، ومش بتلمس باقي الشاشات.
-    if (showBooksAdminPanel) {
-        AdminWebScreen(onClose = { showBooksAdminPanel = false })
+    // تحديات الطلبة شاشة كاملة فوق التطبيق.
+    if (showChallenges) {
+        ChallengesScreen(
+            challengesState = challengesState,
+            currentUserId = currentUserId,
+            displayName = profile?.displayName ?: defaultDisplayName,
+            isAdmin = isAdmin,
+            isGenerating = isGeneratingChallenge,
+            isSubmitting = isSubmittingChallenge,
+            onGenerateQuestions = { subject, topic, count, difficulty, onReady ->
+                challengeViewModel.generateQuestions(subject, topic, count, difficulty, onReady)
+            },
+            onPublishChallenge = { subject, topic, timeLimit, questions, score, points, seconds, onPublished ->
+                challengeViewModel.publishChallenge(
+                    title = "تحدي $subject",
+                    subject = subject,
+                    topic = topic,
+                    displayName = profile?.displayName ?: defaultDisplayName,
+                    timeLimitMinutes = timeLimit,
+                    pointsPerQuestion = 10L,
+                    questions = questions,
+                    score = score,
+                    points = points,
+                    elapsedSeconds = seconds,
+                    onPublished = onPublished,
+                )
+            },
+            onAcceptChallenge = { challenge, score, points, seconds, onFinished ->
+                challengeViewModel.acceptChallenge(
+                    challenge = challenge,
+                    displayName = profile?.displayName ?: defaultDisplayName,
+                    score = score,
+                    points = points,
+                    elapsedSeconds = seconds,
+                    onFinished = onFinished,
+                )
+            },
+            onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
+            onNotify = { mainViewModel.showMessage(it) },
+            onClose = { showChallenges = false },
+        )
         return
     }
 
@@ -580,6 +639,7 @@ fun AppRoot(
                     )
                 },
                 onNotify = { mainViewModel.showMessage(it) },
+                onOpenChallenges = { showChallenges = true },
             )
 
             AppTab.AI -> AiTutorScreen(
@@ -740,7 +800,6 @@ fun AppRoot(
                 blobRepository = fileBlobRepository,
                 onNotify = { mainViewModel.showMessage(it) },
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
-                onOpenAdminPanel = { showBooksAdminPanel = true },
                 onShareReport = {
                     shareStudyReport(
                         context = context,
