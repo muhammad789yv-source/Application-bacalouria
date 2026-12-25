@@ -139,9 +139,7 @@ fun ChallengesScreen(
         } else {
             allChallenges.firstOrNull { challenge ->
                 challenge.createdBy == currentUserId &&
-                    challenge.status == "OPEN" &&
-                    !challenge.challengerFinished &&
-                    challenge.challengerSeconds == 0L &&
+                    challenge.status == "DRAFT" &&
                     challenge.questions.isNotEmpty()
             }
         }
@@ -419,7 +417,7 @@ private fun ChallengesList(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Text(
-                            text = "الأسئلة محفوظة، تقدر تكمّل من أول السؤال ونتيجتك بتتسجل في الآخر.",
+                            text = "الأسئلة محفوظة في مسودة، تقدر تكمّل من أول السؤال ونتيجتك بتتسجل في الآخر.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -511,7 +509,7 @@ private fun ChallengesList(
                 ChallengeCard(
                     challenge = challenge,
                     isMine = false,
-                    canDelete = isAdmin || challenge.createdBy == currentUserId,
+                    canDelete = isAdmin || challenge.createdBy == currentUserId || challenge.opponentId == currentUserId,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
                     onDelete = { onDelete(challenge.id) },
@@ -543,7 +541,7 @@ private fun ChallengesList(
                 ChallengeCard(
                     challenge = challenge,
                     isMine = true,
-                    canDelete = isAdmin || challenge.createdBy == currentUserId,
+                    canDelete = isAdmin || challenge.createdBy == currentUserId || challenge.opponentId == currentUserId,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
                     onDelete = { onDelete(challenge.id) },

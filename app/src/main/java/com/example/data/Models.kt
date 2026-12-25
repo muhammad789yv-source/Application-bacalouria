@@ -608,8 +608,6 @@ data class Challenge(
     val challengerScore: Long = 0L,
     val challengerPoints: Long = 0L,
     val challengerSeconds: Long = 0L,
-    /** صاحب التحدي خلّص لعبته وسجّل نتيجته (التحدي بيفضل OPEN مستني صاحبه). */
-    val challengerFinished: Boolean = false,
     val opponentId: String = "",
     val opponentName: String = "",
     val opponentScore: Long = 0L,
