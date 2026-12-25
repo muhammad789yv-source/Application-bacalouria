@@ -116,6 +116,15 @@ jobs:
           SettingsScreen.kt|app/src/main/java/com/example/ui/screens/SettingsScreen.kt
           AppRepository.kt|app/src/main/java/com/example/data/AppRepository.kt
           MainViewModel.kt|app/src/main/java/com/example/ui/viewmodel/MainViewModel.kt
+          HomeDashboardScreen.kt|app/src/main/java/com/example/ui/screens/HomeDashboardScreen.kt
+          ScheduleScreen.kt|app/src/main/java/com/example/ui/screens/ScheduleScreen.kt
+          BacklogScreen.kt|app/src/main/java/com/example/ui/screens/BacklogScreen.kt
+          FocusTimerScreen.kt|app/src/main/java/com/example/ui/screens/FocusTimerScreen.kt
+          AiHistorySheet.kt|app/src/main/java/com/example/ui/screens/AiHistorySheet.kt
+          AiFlashcardsTab.kt|app/src/main/java/com/example/ui/screens/AiFlashcardsTab.kt
+          OwnerPanelSection.kt|app/src/main/java/com/example/ui/screens/OwnerPanelSection.kt
+          CompetitionRepository.kt|app/src/main/java/com/example/data/CompetitionRepository.kt
+          CompetitionViewModel.kt|app/src/main/java/com/example/ui/viewmodel/CompetitionViewModel.kt
           "
 
           while IFS='|' read -r source destination; do
