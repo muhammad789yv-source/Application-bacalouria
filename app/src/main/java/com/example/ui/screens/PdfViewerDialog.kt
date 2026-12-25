@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +39,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
@@ -49,6 +51,8 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -85,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -145,6 +150,11 @@ private val PEN_COLORS = listOf(
     Color(0xFF65A30D), // زيتي
     Color(0xFF78350F), // بني
     Color(0xFF0F766E), // أخضر مزرق
+    Color(0xFFF59E0B), // ذهبي
+    Color(0xFF475569), // رمادي دخاني
+    Color(0xFF7F1D1D), // نبيتي
+    Color(0xFF0891B2), // تركواز غامق
+    Color(0xFF9D174D), // فوشيا غامق
 )
 
 /** أقصى تكبير للصفحة. فوق كده الرندر بيستهلك ذاكرة أكتر من فايدته. */
@@ -159,6 +169,9 @@ private val HIGHLIGHTER_COLORS = listOf(
     Color(0xFFA78BFA), // ليلكي
     Color(0xFF2DD4BF), // تركواز
     Color(0xFFE5E7EB), // رمادي فاتح
+    Color(0xFFFDE68A), // ذهبي فاتح
+    Color(0xFF86EFAC), // أخضر فاتح
+    Color(0xFFC4B5FD), // بنفسجي فاتح
 )
 
 /** مصفوفة عكس الألوان: صفحة PDF بيضاء بنص أسود تتحول لخلفية غامقة بنص فاتح للقراءة الليلية. */
@@ -605,18 +618,6 @@ fun PdfViewerDialog(
                                 ) {
                                     item {
                                         ToolChip(
-                                            selected = activeTool == PdfTool.PAN && !laserMode,
-                                            label = "تحريك",
-                                            icon = Icons.Filled.PanTool,
-                                            onClick = {
-                                                laserMode = false
-                                                activeTool = PdfTool.PAN
-                                            },
-                                            testTag = "pdf_tool_pan",
-                                        )
-                                    }
-                                    item {
-                                        ToolChip(
                                             selected = activeTool == PdfTool.PEN,
                                             label = "قلم",
                                             icon = Icons.Filled.Draw,
@@ -698,8 +699,71 @@ fun PdfViewerDialog(
                                 }
                             }
 
-                            // Color dots + stroke thickness slider for Pen / Highlighter
-                            if (activeTool == PdfTool.PEN || activeTool == PdfTool.HIGHLIGHTER) {
+                            // قسم الأشكال: بيترسم بنفس لون وسمك القلم، وبيتحفظ مع باقي الملاحظات.
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                item {
+                                    Text(
+                                        text = "أشكال:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                item {
+                                    ToolChip(
+                                        selected = activeTool == PdfTool.RECT,
+                                        label = "مستطيل",
+                                        icon = Icons.Filled.CropSquare,
+                                        onClick = {
+                                            laserMode = false
+                                            activeTool = PdfTool.RECT
+                                        },
+                                        testTag = "pdf_shape_rect",
+                                    )
+                                }
+                                item {
+                                    ToolChip(
+                                        selected = activeTool == PdfTool.CIRCLE,
+                                        label = "دايرة",
+                                        icon = Icons.Filled.Circle,
+                                        onClick = {
+                                            laserMode = false
+                                            activeTool = PdfTool.CIRCLE
+                                        },
+                                        testTag = "pdf_shape_circle",
+                                    )
+                                }
+                                item {
+                                    ToolChip(
+                                        selected = activeTool == PdfTool.ARROW,
+                                        label = "سهم",
+                                        icon = Icons.Filled.NorthEast,
+                                        onClick = {
+                                            laserMode = false
+                                            activeTool = PdfTool.ARROW
+                                        },
+                                        testTag = "pdf_shape_arrow",
+                                    )
+                                }
+                                item {
+                                    ToolChip(
+                                        selected = activeTool == PdfTool.LINE,
+                                        label = "خط",
+                                        icon = Icons.Filled.Remove,
+                                        onClick = {
+                                            laserMode = false
+                                            activeTool = PdfTool.LINE
+                                        },
+                                        testTag = "pdf_shape_line",
+                                    )
+                                }
+                            }
+
+                            // Color dots + stroke thickness slider for Pen / Highlighter / shapes
+                            if (activeTool == PdfTool.PEN || activeTool == PdfTool.HIGHLIGHTER || isShapeTool(activeTool)) {
                                 val palette = if (activeTool == PdfTool.HIGHLIGHTER) HIGHLIGHTER_COLORS else PEN_COLORS
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -798,28 +862,11 @@ fun PdfViewerDialog(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clipToBounds()
-                                    .onSizeChanged { containerSize = it },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                            Box(
-                                modifier = Modifier
+                                    .onSizeChanged { containerSize = it }
+                                    // السحب بيتقاس على الإطار الثابت حوالين الصفحة مش على الصفحة نفسها،
+                                    // وإلا الصفحة تتحرك مع الصباع في الوقت اللي بنقيس فيه الحركة.
                                     .then(
-                                        if (containerSize.width <= 0 || containerSize.height <= 0) {
-                                            // أول إطار قبل ما نعرف مساحة العرض: خليها تملأ المساحة بدل مقاس 1 بكسل.
-                                            Modifier.fillMaxSize()
-                                        } else {
-                                            // requiredSize مش size: مقاس الصفحة المكبّرة أكبر من المساحة المتاحة،
-                                            // و size بيتقصّر على قيود الأب فالتكبير ما كانش بيبان خالص.
-                                            Modifier.requiredSize(
-                                                width = with(localDensity) { pageWidthPx.toDp() },
-                                                height = with(localDensity) { pageHeightPx.toDp() },
-                                            )
-                                        },
-                                    )
-                                    .offset { IntOffset(panOffset.x.roundToInt(), panOffset.y.roundToInt()) }
-                                    .onSizeChanged { canvasBoxSize = it }
-                                    .then(
-                                        if (activeTool == PdfTool.PAN) {
+                                        if (activeTool == PdfTool.PAN && !laserMode) {
                                             Modifier.pointerInput(currentPage, uri) {
                                                 detectTransformGestures { _, pan, zoom, _ ->
                                                     val nextZoom = (zoomScale * zoom).coerceIn(1f, MAX_PDF_ZOOM)
@@ -844,6 +891,27 @@ fun PdfViewerDialog(
                                             Modifier
                                         },
                                     ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                            Box(
+                                modifier = Modifier
+                                    .then(
+                                        if (containerSize.width <= 0 || containerSize.height <= 0) {
+                                            // أول إطار قبل ما نعرف مساحة العرض: خليها تملأ المساحة بدل مقاس 1 بكسل.
+                                            Modifier.fillMaxSize()
+                                        } else {
+                                            // requiredSize مش size: مقاس الصفحة المكبّرة أكبر من المساحة المتاحة،
+                                            // و size بيتقصّر على قيود الأب فالتكبير ما كانش بيبان خالص.
+                                            Modifier.requiredSize(
+                                                width = with(localDensity) { pageWidthPx.toDp() },
+                                                height = with(localDensity) { pageHeightPx.toDp() },
+                                            )
+                                        },
+                                    )
+                                    // absoluteOffset مش offset: offset بيتقلب في الاتجاه من اليمين للشمال،
+                                    // فكانت الصفحة بتتحرك عكس صباعه.
+                                    .absoluteOffset { IntOffset(panOffset.x.roundToInt(), panOffset.y.roundToInt()) }
+                                    .onSizeChanged { canvasBoxSize = it }
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Image(
@@ -902,12 +970,63 @@ fun PdfViewerDialog(
                                                     )
                                                 }
 
+                                                PdfTool.RECT, PdfTool.CIRCLE, PdfTool.ARROW, PdfTool.LINE -> Modifier.pointerInput(
+                                                    activeTool,
+                                                    activeColor,
+                                                    activeWidth,
+                                                    bounds,
+                                                    currentPage,
+                                                ) {
+                                                    detectDragGestures(
+                                                        onDragStart = { startPos ->
+                                                            if (bounds.width <= 0f || bounds.height <= 0f) return@detectDragGestures
+                                                            val nx = ((startPos.x - bounds.left) / bounds.width).coerceIn(0f, 1f)
+                                                            val ny = ((startPos.y - bounds.top) / bounds.height).coerceIn(0f, 1f)
+                                                            inProgressStroke = PdfStroke(
+                                                                tool = activeTool,
+                                                                colorArgb = activeColor.toArgb(),
+                                                                widthRatio = activeWidth,
+                                                                points = listOf(PdfPoint(nx, ny), PdfPoint(nx, ny)),
+                                                            )
+                                                        },
+                                                        onDrag = { change, _ ->
+                                                            change.consume()
+                                                            val cur = inProgressStroke ?: return@detectDragGestures
+                                                            if (cur.points.isEmpty()) return@detectDragGestures
+                                                            val nx = ((change.position.x - bounds.left) / bounds.width).coerceIn(0f, 1f)
+                                                            val ny = ((change.position.y - bounds.top) / bounds.height).coerceIn(0f, 1f)
+                                                            inProgressStroke = cur.copy(
+                                                                points = listOf(cur.points.first(), PdfPoint(nx, ny)),
+                                                            )
+                                                        },
+                                                        onDragEnd = {
+                                                            inProgressStroke?.let { finished ->
+                                                                val a = finished.points.firstOrNull()
+                                                                val b = finished.points.getOrNull(1)
+                                                                if (a != null && b != null) {
+                                                                    val dx = b.x - a.x
+                                                                    val dy = b.y - a.y
+                                                                    // ضغطة صغيرة بالغلط ما تسيبش شكل بايظ على الصفحة.
+                                                                    if ((dx * dx) + (dy * dy) > 0.0004f) {
+                                                                        pageStrokes.add(finished)
+                                                                        persistCurrentPage()
+                                                                    }
+                                                                }
+                                                            }
+                                                            inProgressStroke = null
+                                                        },
+                                                        onDragCancel = {
+                                                            inProgressStroke = null
+                                                        },
+                                                    )
+                                                }
+
                                                 PdfTool.ERASER -> Modifier
                                                     .pointerInput(bounds, currentPage) {
                                                         detectTapGestures { tap ->
                                                             val nx = ((tap.x - bounds.left) / bounds.width).coerceIn(0f, 1f)
                                                             val ny = ((tap.y - bounds.top) / bounds.height).coerceIn(0f, 1f)
-                                                            val removed = pageStrokes.removeAll { strokeContainsNormalizedPoint(it, nx, ny) }
+                                                            val removed = pageStrokes.removeAll { strokeHitTest(it, nx, ny) }
                                                             if (removed) persistCurrentPage()
                                                         }
                                                     }
@@ -916,7 +1035,7 @@ fun PdfViewerDialog(
                                                             change.consume()
                                                             val nx = ((change.position.x - bounds.left) / bounds.width).coerceIn(0f, 1f)
                                                             val ny = ((change.position.y - bounds.top) / bounds.height).coerceIn(0f, 1f)
-                                                            val removed = pageStrokes.removeAll { strokeContainsNormalizedPoint(it, nx, ny) }
+                                                            val removed = pageStrokes.removeAll { strokeHitTest(it, nx, ny) }
                                                             if (removed) persistCurrentPage()
                                                         }
                                                     }
@@ -962,6 +1081,69 @@ fun PdfViewerDialog(
                                             alpha = if (isHighlight) 0.36f else 0.96f,
                                         )
                                         val pxWidth = (stroke.widthRatio * bounds.width).coerceAtLeast(if (isHighlight) 8f else 2f)
+
+                                        // الأشكال بتترسم من نقطتين: أول نقطة وآخر نقطة من السحب.
+                                        if (isShapeTool(stroke.tool)) {
+                                            val a = stroke.points.first()
+                                            val b = stroke.points.getOrNull(1) ?: a
+                                            val x0 = bounds.left + a.x * bounds.width
+                                            val y0 = bounds.top + a.y * bounds.height
+                                            val x1 = bounds.left + b.x * bounds.width
+                                            val y1 = bounds.top + b.y * bounds.height
+                                            val topLeft = Offset(minOf(x0, x1), minOf(y0, y1))
+                                            val w = kotlin.math.abs(x1 - x0)
+                                            val h = kotlin.math.abs(y1 - y0)
+                                            when (stroke.tool) {
+                                                PdfTool.RECT -> drawRect(
+                                                    color = strokeColor,
+                                                    topLeft = topLeft,
+                                                    size = Size(w, h),
+                                                    style = Stroke(width = pxWidth, join = StrokeJoin.Round),
+                                                )
+
+                                                PdfTool.CIRCLE -> drawOval(
+                                                    color = strokeColor,
+                                                    topLeft = topLeft,
+                                                    size = Size(w, h),
+                                                    style = Stroke(width = pxWidth),
+                                                )
+
+                                                PdfTool.ARROW -> {
+                                                    drawLine(
+                                                        color = strokeColor,
+                                                        start = Offset(x0, y0),
+                                                        end = Offset(x1, y1),
+                                                        strokeWidth = pxWidth,
+                                                        cap = StrokeCap.Round,
+                                                    )
+                                                    val len = kotlin.math.sqrt(((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)).toDouble())
+                                                    val head = (len * 0.22).coerceAtLeast(pxWidth * 4.0)
+                                                    val ang = kotlin.math.atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())
+                                                    val spread = Math.PI / 7.0
+                                                    listOf(ang + Math.PI - spread, ang + Math.PI + spread).forEach { wing ->
+                                                        drawLine(
+                                                            color = strokeColor,
+                                                            start = Offset(x1, y1),
+                                                            end = Offset(
+                                                                x1 + (kotlin.math.cos(wing) * head).toFloat(),
+                                                                y1 + (kotlin.math.sin(wing) * head).toFloat(),
+                                                            ),
+                                                            strokeWidth = pxWidth,
+                                                            cap = StrokeCap.Round,
+                                                        )
+                                                    }
+                                                }
+
+                                                else -> drawLine(
+                                                    color = strokeColor,
+                                                    start = Offset(x0, y0),
+                                                    end = Offset(x1, y1),
+                                                    strokeWidth = pxWidth,
+                                                    cap = StrokeCap.Round,
+                                                )
+                                            }
+                                            return
+                                        }
                                         if (stroke.points.size == 1) {
                                             val p = stroke.points.first()
                                             drawCircle(
@@ -1057,6 +1239,46 @@ fun PdfViewerDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
+                                    // التحريك بقى هنا مع التكبير والوضع الليلي، وبيبان مفعّل بلون واضح.
+                                    IconButton(
+                                        onClick = {
+                                            laserMode = false
+                                            activeTool = PdfTool.PAN
+                                        },
+                                        modifier = Modifier
+                                            .testTag("pdf_pan_tool_button")
+                                            .background(
+                                                color = if (activeTool == PdfTool.PAN && !laserMode) {
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                } else {
+                                                    Color.Transparent
+                                                },
+                                                shape = CircleShape,
+                                            ),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PanTool,
+                                            contentDescription = if (activeTool == PdfTool.PAN && !laserMode) {
+                                                "وضع التحريك مفعّل"
+                                            } else {
+                                                "تحريك الصفحة"
+                                            },
+                                            tint = if (activeTool == PdfTool.PAN && !laserMode) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
+                                    HorizontalDivider(
+                                        modifier = Modifier
+                                            .width(24.dp)
+                                            .padding(vertical = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                    )
+
                                     IconButton(
                                         enabled = zoomScale < MAX_PDF_ZOOM,
                                         onClick = {
@@ -1407,6 +1629,44 @@ fun PdfViewerDialog(
 }
 
 @Composable
+private fun isShapeTool(tool: PdfTool): Boolean =
+    tool == PdfTool.RECT || tool == PdfTool.CIRCLE || tool == PdfTool.ARROW || tool == PdfTool.LINE
+
+/**
+ * لمسة الممحاة: الأشكال بتتقاس على حوافها مش على خط وهمي بين نقطتيها.
+ */
+private fun strokeHitTest(stroke: PdfStroke, nx: Float, ny: Float): Boolean {
+    if (!isShapeTool(stroke.tool)) return strokeContainsNormalizedPoint(stroke, nx, ny)
+    val a = stroke.points.firstOrNull() ?: return false
+    val b = stroke.points.getOrNull(1) ?: a
+    val left = minOf(a.x, b.x)
+    val right = maxOf(a.x, b.x)
+    val top = minOf(a.y, b.y)
+    val bottom = maxOf(a.y, b.y)
+    val r = 0.03f
+    return when (stroke.tool) {
+        PdfTool.RECT -> {
+            val nearVertical = (kotlin.math.abs(nx - left) <= r || kotlin.math.abs(nx - right) <= r) &&
+                ny >= top - r && ny <= bottom + r
+            val nearHorizontal = (kotlin.math.abs(ny - top) <= r || kotlin.math.abs(ny - bottom) <= r) &&
+                nx >= left - r && nx <= right + r
+            nearVertical || nearHorizontal
+        }
+
+        PdfTool.CIRCLE -> {
+            val cx = (left + right) / 2f
+            val cy = (top + bottom) / 2f
+            val rx = ((right - left) / 2f).coerceAtLeast(0.001f)
+            val ry = ((bottom - top) / 2f).coerceAtLeast(0.001f)
+            val dx = (nx - cx) / rx
+            val dy = (ny - cy) / ry
+            kotlin.math.abs(kotlin.math.sqrt((dx * dx) + (dy * dy)) - 1f) <= 0.18f
+        }
+
+        else -> strokeContainsNormalizedPoint(stroke, nx, ny)
+    }
+}
+
 private fun ToolChip(
     selected: Boolean,
     label: String,
