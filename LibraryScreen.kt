@@ -1088,7 +1088,11 @@ private fun ColumnScope.BotLibraryTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var started by remember { mutableStateOf(false) }
+    // المقدمة بتظهر مرة واحدة بس في أول استخدام، وبعد كده التاب بيفتح على قائمة الكتب على طول.
+    val botPrefs = remember(context) {
+        context.getSharedPreferences("bot_library_prefs", Context.MODE_PRIVATE)
+    }
+    var started by remember { mutableStateOf(botPrefs.getBoolean("started", false)) }
     var catalogue by remember { mutableStateOf<List<BotBook>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -1245,6 +1249,7 @@ private fun ColumnScope.BotLibraryTab(
                         Button(
                             onClick = {
                                 started = true
+                                botPrefs.edit().putBoolean("started", true).apply()
                                 if (catalogue.isEmpty()) refreshKey += 1
                             },
                             shape = RoundedCornerShape(14.dp),
