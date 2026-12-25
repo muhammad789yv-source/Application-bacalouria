@@ -666,7 +666,7 @@ fun LibraryBookDetailDialog(
                         enabled = !isDownloadingDirect,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(48.dp)
                             .testTag("read_direct_pdf_button"),
                         shape = RoundedCornerShape(14.dp),
                     ) {
@@ -679,7 +679,7 @@ fun LibraryBookDetailDialog(
                         onClick = onDownload,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(48.dp)
                             .testTag("download_pdf_button"),
                         shape = RoundedCornerShape(14.dp),
                     ) {

@@ -681,7 +681,7 @@ fun UserProfileScreen(
                         onClick = onSignOut,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(48.dp)
                             .testTag("user_sign_out_button"),
                         shape = RoundedCornerShape(14.dp),
                     ) {

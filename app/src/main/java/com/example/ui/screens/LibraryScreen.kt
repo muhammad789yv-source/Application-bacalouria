@@ -276,7 +276,7 @@ fun LibraryScreen(
                                 containerColor = Color.White,
                                 contentColor = HeroGradientStart,
                             ),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .height(48.dp)

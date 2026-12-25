@@ -481,7 +481,7 @@ private fun ChallengesHeader(
                     onClick = onCreate,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp),
+                        .height(48.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF2F6BFF),
@@ -681,7 +681,7 @@ private fun ChallengeCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = onCopyCode,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -690,7 +690,7 @@ private fun ChallengeCard(
                             }
                             OutlinedButton(
                                 onClick = onShareCode,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1117,8 +1117,8 @@ private fun CreateChallengeForm(
             enabled = !isGenerating && topic.trim().isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text("ولّد الأسئلة وابدأ", fontWeight = FontWeight.Bold)
         }
@@ -1289,8 +1289,8 @@ private fun ChallengeQuiz(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text(
                 text = when {
@@ -1464,8 +1464,8 @@ private fun ManualQuestionsEditor(
             enabled = added.isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
-            shape = RoundedCornerShape(16.dp),
+                .height(48.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Text("ابدأ التحدي بالأسئلة دي", fontWeight = FontWeight.Bold)
         }
@@ -1520,7 +1520,7 @@ private fun ResultView(
                 onClick = { onShare(shareText) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp),
+                    .height(48.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1533,7 +1533,7 @@ private fun ResultView(
             onClick = onDone,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp),
+                .height(48.dp),
             shape = RoundedCornerShape(14.dp),
         ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
