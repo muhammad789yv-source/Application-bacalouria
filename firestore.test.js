@@ -94,8 +94,8 @@ test("Registry owner manages admins and user accounts", async () => {
       studentTrack: "علمي علوم",
       dailyGoalMinutes: 180,
       examDateEpochDays: 20620,
-      streakDays: 2,
-      totalStudyMinutes: 60,
+      streakDays: 1,
+      totalStudyMinutes: 0,
       accountStatus: "ACTIVE",
       role: "STUDENT",
       createdAt: created,
@@ -953,4 +953,61 @@ test("Chunked file_blobs uploads and direct-uploaded library books/covers", asyn
   );
 });
 
+test("Study statistics cannot be set by the student who owns the profile", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
 
+  const profile = {
+    userId: ALICE_UID,
+    displayName: "أحمد علي",
+    email: "alice@example.com",
+    studentTrack: "علمي علوم",
+    dailyGoalMinutes: 180,
+    examDateEpochDays: 20620,
+    streakDays: 1,
+    totalStudyMinutes: 0,
+    accountStatus: "ACTIVE",
+    role: "STUDENT",
+    createdAt: created,
+    updatedAt: created,
+  };
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(profile));
+
+  // A fresh profile cannot start with invented study figures
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).set({
+      ...profile,
+      userId: BOB_UID,
+      displayName: "عمر",
+      streakDays: 500,
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(BOB_UID).set({
+      ...profile,
+      userId: BOB_UID,
+      displayName: "عمر",
+      totalStudyMinutes: 90000,
+    })
+  );
+
+  // Streak days are not writable by the student at all
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ streakDays: 400, updatedAt: pastDate(1000) })
+  );
+
+  // Study minutes only move by one logged session (max 300) and only upwards
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 90000, updatedAt: pastDate(1000) })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 60, updatedAt: pastDate(1000) })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 5000, updatedAt: pastDate(1000) })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 0, updatedAt: pastDate(1000) })
+  );
+});

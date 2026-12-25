@@ -328,6 +328,16 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    // Study statistics are derived from logged sessions, not profile fields: a client
+    // may add the minutes of one session (300 max) and nothing else. Streak days are
+    // not client-writable at all; they need a trusted writer.
+    function isLoggedSessionMinutes(data, prev) {
+      return data.diff(prev).affectedKeys().hasOnly(['totalStudyMinutes', 'updatedAt']) &&
+        data.totalStudyMinutes is int &&
+        data.totalStudyMinutes > prev.totalStudyMinutes &&
+        data.totalStudyMinutes <= prev.totalStudyMinutes + 300;
+    }
+
     // --- Admin Registry (managed exclusively by Primary Owner) ---
     match /admins/{adminUid} {
       allow get: if isSignedIn() && (request.auth.uid == adminUid || isPrimaryOwner());
@@ -349,6 +359,8 @@ service cloud.firestore {
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
         incoming().userId == request.auth.uid &&
+        incoming().streakDays <= 1 &&
+        incoming().totalStudyMinutes == 0 &&
         incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'accountStatus', 'role', 'createdAt', 'updatedAt']) &&
         (!('accountStatus' in incoming()) || incoming().accountStatus == 'ACTIVE') &&
@@ -359,9 +371,12 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt && (
-          // Profile owner can edit their own study fields (never status/role/adminNote)
+          // Profile owner can edit their own study fields (never status/role/adminNote,
+          // and never the study statistics)
           (isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'schoolName', 'preferredDarkMode', 'updatedAt'])) ||
+          // Study minutes only grow, and only by the length of a single logged session
+          (isOwner(userId) && isLoggedSessionMinutes(incoming(), existing())) ||
           // Admin / Owner can moderate account status and admin notes
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'updatedAt'])) ||
