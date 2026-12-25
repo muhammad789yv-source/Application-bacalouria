@@ -606,6 +606,7 @@ data class Challenge(
     val createdBy: String = "",
     val createdByName: String = "",
     val status: String = "OPEN",
+    val visibility: String = "PUBLIC",
     val challengerScore: Long = 0L,
     val challengerPoints: Long = 0L,
     val challengerSeconds: Long = 0L,

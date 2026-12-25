@@ -5,7 +5,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -15,8 +14,8 @@ import kotlinx.coroutines.tasks.await
 /**
  * تحدي بين طالبين على نفس الأسئلة.
  *
- * صاحب التحدي بيلعب الأول ونتيجته بتتحفظ مع التحدي نفسه، وبعد كده أي طالب تاني
- * يقبل التحدي بيلعب نفس الأسئلة، ووقتها بنحسب الفائز من النقاط.
+ * صاحب التحدي بيكتب اسمه واسم صاحبه، بيلعب الأول، ونتيجته بتتحفظ مع التحدي.
+ * بعد كده صاحبه بيدخل بكود الدعوة، بيلعب نفس الأسئلة، والنقاط تحدد الفائز.
  */
 class ChallengeRepository(
     private val db: FirebaseFirestore,
@@ -29,10 +28,14 @@ class ChallengeRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("يجب تسجيل الدخول أولاً للوصول إلى التحديات.")
 
+    /**
+     * كل التحديات، والأحدث الأول.
+     * الترتيب بيتم هنا مش في الاستعلام، عشان التحدي الجديد ميتخبّاش لو ختم الوقت
+     * على السيرفر لسه ما وصلش.
+     */
     fun observeChallenges(): Flow<List<Challenge>> = callbackFlow {
         val registration = challenges
-            .orderBy("createdAt", Query.Direction.DESCENDING)
-            .limit(80)
+            .limit(120)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
                     close(error)
@@ -41,22 +44,41 @@ class ChallengeRepository(
                 val list = snapshot?.documents
                     ?.mapNotNull { doc -> doc.toObject(Challenge::class.java) }
                     .orEmpty()
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
                 trySend(list)
             }
         awaitClose { registration.remove() }
     }
 
-    /**
-     * بينشئ تحدي جديد بنتيجة صاحبه.
-     * الأسئلة بتتخزن مع التحدي، فمفيش قراءة زيادة على الطالب اللي هيقبل.
-     */
+    /** بيجيب تحدي واحد بكود الدعوة (اللي هو معرّف التحدي). */
+    suspend fun findChallenge(code: String): Result<Challenge?> {
+        val clean = code.trim()
+        return try {
+            requireUserId()
+            if (clean.isEmpty()) return Result.success(null)
+            val snapshot = challenges.document(clean).get().await()
+            if (!snapshot.exists()) {
+                Result.success(null)
+            } else {
+                Result.success(snapshot.toObject(Challenge::class.java))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "challenges/$clean")
+            Result.failure(e)
+        }
+    }
+
     suspend fun createChallenge(
         title: String,
         subject: String,
         topic: String,
+        challengerName: String,
+        opponentName: String,
+        visibility: String,
         timeLimitMinutes: Long,
         pointsPerQuestion: Long,
-        displayName: String,
         questions: List<ChallengeQuestion>,
         score: Long,
         points: Long,
@@ -74,24 +96,29 @@ class ChallengeRepository(
             val safeScore = score.coerceIn(0L, safeTotal)
             val safePoints = points.coerceIn(0L, 50_000L)
             val cleanSubject = subject.trim().take(50).ifBlank { "عام" }
+            val cleanChallenger = challengerName.trim().take(80).ifBlank { "طالب بكالوريا" }
+            val cleanOpponent = opponentName.trim().take(80)
             val ref = challenges.document()
             path = ref.path
 
             val payload = hashMapOf<String, Any>(
-                "title" to title.trim().take(120).ifBlank { "تحدي $cleanSubject" },
+                "title" to title.trim().take(120).ifBlank {
+                    if (cleanOpponent.isBlank()) "تحدي $cleanSubject" else "$cleanChallenger × $cleanOpponent"
+                },
                 "subject" to cleanSubject,
                 "topic" to topic.trim().take(120),
                 "questionCount" to safeTotal,
                 "timeLimitMinutes" to timeLimitMinutes.coerceIn(1L, 60L),
                 "pointsPerQuestion" to pointsPerQuestion.coerceIn(1L, 100L),
                 "createdBy" to uid,
-                "createdByName" to displayName.trim().take(80).ifBlank { "طالب بكالوريا" },
+                "createdByName" to cleanChallenger,
                 "status" to "OPEN",
+                "visibility" to if (visibility == "FRIEND") "FRIEND" else "PUBLIC",
                 "challengerScore" to safeScore,
                 "challengerPoints" to safePoints,
                 "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
                 "opponentId" to "",
-                "opponentName" to "",
+                "opponentName" to cleanOpponent,
                 "opponentScore" to 0L,
                 "opponentPoints" to 0L,
                 "opponentSeconds" to 0L,
@@ -130,7 +157,7 @@ class ChallengeRepository(
         return try {
             val uid = requireUserId()
             if (uid == challenge.createdBy) {
-                return Result.failure(IllegalStateException("ده تحديك انت، مستني طالب تاني يقبله."))
+                return Result.failure(IllegalStateException("ده تحديك انت، ابعت الكود لصاحبك."))
             }
             if (challenge.opponentId.isNotBlank()) {
                 return Result.failure(IllegalStateException("التحدي ده اتقبل خلاص من طالب تاني."))
@@ -145,7 +172,6 @@ class ChallengeRepository(
             }
             val updates = hashMapOf<String, Any>(
                 "opponentId" to uid,
-                "opponentName" to displayName.trim().take(80).ifBlank { "طالب بكالوريا" },
                 "opponentScore" to safeScore,
                 "opponentPoints" to safePoints,
                 "opponentSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
@@ -153,6 +179,10 @@ class ChallengeRepository(
                 "winnerId" to winner,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
+            // لو صاحب التحدي كتب اسم صاحبه، بنسيب الاسم زي ما هو.
+            if (challenge.opponentName.isBlank()) {
+                updates["opponentName"] = displayName.trim().take(80).ifBlank { "طالب بكالوريا" }
+            }
             challenges.document(challenge.id).update(updates).await()
             Result.success(winner == uid)
         } catch (e: CancellationException) {

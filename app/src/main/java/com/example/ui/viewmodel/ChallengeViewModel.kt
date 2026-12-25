@@ -20,8 +20,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * التحديات بين الطلبة: الذكاء الاصطناعي بيكتب الأسئلة، والطالب بيجاوب،
- * وبعدين بيبعت التحدي لباقي الطلبة والنقاط بتحدد الفائز.
+ * التحديات بين الطلبة: الذكاء الاصطناعي بيكتب الأسئلة، صاحب التحدي بيلعب الأول،
+ * وبعدين صاحبه بيدخل بكود الدعوة ويلعب نفس الأسئلة والنقاط تحدد الفائز.
  */
 class ChallengeViewModel(
     private val repository: ChallengeRepository,
@@ -35,6 +35,13 @@ class ChallengeViewModel(
 
     private val _isSubmitting = MutableStateFlow(false)
     val isSubmitting: StateFlow<Boolean> = _isSubmitting.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    fun clearError() {
+        _lastError.value = null
+    }
 
     val challengesState: StateFlow<UiState<List<Challenge>>> =
         repository.observeChallenges()
@@ -95,10 +102,11 @@ class ChallengeViewModel(
     }
 
     fun publishChallenge(
-        title: String,
         subject: String,
         topic: String,
-        displayName: String,
+        challengerName: String,
+        opponentName: String,
+        visibility: String,
         timeLimitMinutes: Long,
         pointsPerQuestion: Long,
         questions: List<ChallengeQuestion>,
@@ -108,25 +116,30 @@ class ChallengeViewModel(
         onPublished: (String) -> Unit,
     ) {
         if (_isSubmitting.value) return
+        _lastError.value = null
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
                 repository.createChallenge(
-                    title = title,
+                    title = "",
                     subject = subject,
                     topic = topic,
+                    challengerName = challengerName,
+                    opponentName = opponentName,
+                    visibility = visibility,
                     timeLimitMinutes = timeLimitMinutes,
                     pointsPerQuestion = pointsPerQuestion,
-                    displayName = displayName,
                     questions = questions,
                     score = score,
                     points = points,
                     elapsedSeconds = elapsedSeconds,
                 ).onSuccess { challengeId ->
-                    onNotify("تم نشر التحدي! ابعت اللينك لصحابك عشان يقبلوه.")
+                    onNotify("تم نشر التحدي! ابعت الكود لصاحبك.")
                     onPublished(challengeId)
                 }.onFailure { err ->
-                    onNotify(err.localizedMessage ?: friendlyArabicFirestoreError(err))
+                    val message = err.localizedMessage ?: friendlyArabicFirestoreError(err)
+                    _lastError.value = message
+                    onNotify(message)
                 }
             } finally {
                 _isSubmitting.value = false
@@ -143,6 +156,7 @@ class ChallengeViewModel(
         onFinished: (Boolean) -> Unit,
     ) {
         if (_isSubmitting.value) return
+        _lastError.value = null
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
@@ -156,11 +170,51 @@ class ChallengeViewModel(
                     onNotify(if (won) "مبروك! كسبت التحدي 🎉" else "خلصت التحدي، شوف النتيجة.")
                     onFinished(won)
                 }.onFailure { err ->
-                    onNotify(err.localizedMessage ?: friendlyArabicFirestoreError(err))
+                    val message = err.localizedMessage ?: friendlyArabicFirestoreError(err)
+                    _lastError.value = message
+                    onNotify(message)
                 }
             } finally {
                 _isSubmitting.value = false
             }
+        }
+    }
+
+    /** بيفتح التحدي بكود الدعوة اللي صاحبه بعتهوله. */
+    fun joinByCode(code: String, onFound: (Challenge) -> Unit) {
+        val clean = code.trim()
+            .substringAfterLast('/')
+            .substringAfterLast('=')
+            .substringAfterLast(':')
+            .trim()
+        if (clean.isEmpty()) {
+            onNotify("الصق كود الدعوة الأول.")
+            return
+        }
+        _lastError.value = null
+        viewModelScope.launch {
+            repository.findChallenge(clean)
+                .onSuccess { challenge ->
+                    when {
+                        challenge == null -> {
+                            _lastError.value = "مفيش تحدّي بالكود ده. اتأكد إن الكود كامل."
+                            onNotify("مفيش تحدّي بالكود ده.")
+                        }
+
+                        challenge.createdBy == currentUserId ->
+                            onNotify("ده تحديك انت، ابعت الكود لصاحبك.")
+
+                        challenge.opponentId.isNotBlank() ->
+                            onNotify("التحدي ده اتقبل خلاص.")
+
+                        else -> onFound(challenge)
+                    }
+                }
+                .onFailure { err ->
+                    val message = err.localizedMessage ?: friendlyArabicFirestoreError(err)
+                    _lastError.value = message
+                    onNotify(message)
+                }
         }
     }
 

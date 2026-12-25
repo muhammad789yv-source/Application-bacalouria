@@ -281,6 +281,7 @@ fun AppRoot(
     val challengesState by challengeViewModel.challengesState.collectAsStateWithLifecycle()
     val isGeneratingChallenge by challengeViewModel.isGenerating.collectAsStateWithLifecycle()
     val isSubmittingChallenge by challengeViewModel.isSubmitting.collectAsStateWithLifecycle()
+    val challengeLastError by challengeViewModel.lastError.collectAsStateWithLifecycle()
 
     val libraryBooksState by libraryViewModel.booksState.collectAsStateWithLifecycle()
     val savedBooksState by libraryViewModel.savedBooksState.collectAsStateWithLifecycle()
@@ -352,15 +353,18 @@ fun AppRoot(
             isAdmin = isAdmin,
             isGenerating = isGeneratingChallenge,
             isSubmitting = isSubmittingChallenge,
+            lastError = challengeLastError,
+            onClearError = { challengeViewModel.clearError() },
             onGenerateQuestions = { subject, topic, count, difficulty, onReady ->
                 challengeViewModel.generateQuestions(subject, topic, count, difficulty, onReady)
             },
-            onPublishChallenge = { subject, topic, timeLimit, questions, score, points, seconds, onPublished ->
+            onPublishChallenge = { subject, topic, challengerName, opponentName, visibility, timeLimit, questions, score, points, seconds, onPublished ->
                 challengeViewModel.publishChallenge(
-                    title = "تحدي $subject",
                     subject = subject,
                     topic = topic,
-                    displayName = profile?.displayName ?: defaultDisplayName,
+                    challengerName = challengerName,
+                    opponentName = opponentName,
+                    visibility = visibility,
                     timeLimitMinutes = timeLimit,
                     pointsPerQuestion = 10L,
                     questions = questions,
@@ -380,6 +384,7 @@ fun AppRoot(
                     onFinished = onFinished,
                 )
             },
+            onJoinByCode = { code, onFound -> challengeViewModel.joinByCode(code, onFound) },
             onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
             onNotify = { mainViewModel.showMessage(it) },
             onClose = { showChallenges = false },
