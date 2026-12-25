@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import android.util.Log
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,6 +69,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -111,6 +113,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -200,36 +203,52 @@ private val NIGHT_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
 )
 
 /** يرسم صفحة من الملف بالدقة المناسبة لدرجة التكبير المطلوبة. */
-private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int, targetWidthPx: Float): Bitmap? = runCatching {
+private fun renderPdfPageResult(
+    renderer: PdfRenderer,
+    pageIndex: Int,
+    targetWidthPx: Float,
+): Result<Bitmap> = runCatching {
     synchronized(renderer) {
         renderer.openPage(pageIndex).use { page ->
-            val scale = (targetWidthPx / page.width.coerceAtLeast(1)).coerceIn(1f, 6f)
+            // الصورة بتترندر بعرض العرض الحقيقي بالظبط: لو الصفحة الأصلية أكبر بننزّلها
+            // (كانت بتتثبت عند 1f فالصفحة اللي جواها صورة كبيرة كانت بتترندر أضعاف الحجم المطلوب)،
+            // ولو أصغر بنكبّرها. الحد الأقصى للذاكرة بس.
+            val scale = (targetWidthPx / page.width.coerceAtLeast(1)).coerceIn(0.1f, 6f)
             val width = (page.width * scale).toInt().coerceIn(300, 3500)
             val height = (page.height * scale).toInt().coerceIn(400, 5000)
-            // RGB_565 نصّ الذاكرة: صفحات PDF نص أبيض على أبيض، مش محتاجة قناة شفافية.
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.RGB_565)
+            // ARGB_8888 مش RGB_565: كتبه سكان ملوّن، و16 بت بتخلي الألوان باهتة والتدرجات تطلع شرايط.
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(android.graphics.Color.WHITE)
             page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             bmp
         }
     }
-}.getOrNull()
+}
 
-/** كاش صغير لآخر الصفحات المترندرة، عشان الرجوع والرجوع للأمام يبقوا فوريين. */
+/** نفس الدالة بس بترجّع null بدل الخطأ، للاستخدام في التجهيز المسبق والذكاء الاصطناعي. */
+private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int, targetWidthPx: Float): Bitmap? =
+    renderPdfPageResult(renderer, pageIndex, targetWidthPx).getOrNull()
+
+/**
+ * كاش صغير لآخر الصفحات المترندرة، عشان الرجوع والرجوع للأمام يبقوا فوريين.
+ * المفتاح فيه عرض الرندر: صفحة اترندرت بعرض صغير متتقدّمش لطلب بعرض أكبر.
+ */
 private object PdfPageCache {
-    private const val MAX_PAGES = 3
+    private const val MAX_PAGES = 2
 
-    private val entries = object : LinkedHashMap<Int, Bitmap>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Bitmap>?): Boolean =
+    private val entries = object : LinkedHashMap<String, Bitmap>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean =
             size > MAX_PAGES
     }
 
-    @Synchronized
-    fun get(page: Int): Bitmap? = entries[page]
+    private fun key(page: Int, widthPx: Int): String = "$page@${widthPx.coerceAtLeast(1) / 160}"
 
     @Synchronized
-    fun put(page: Int, bitmap: Bitmap) {
-        entries[page] = bitmap
+    fun get(page: Int, widthPx: Int): Bitmap? = entries[key(page, widthPx)]
+
+    @Synchronized
+    fun put(page: Int, widthPx: Int, bitmap: Bitmap) {
+        entries[key(page, widthPx)] = bitmap
     }
 }
 
@@ -324,6 +343,8 @@ fun PdfViewerDialog(
     var renderedBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(uri) { mutableStateOf(true) }
     var errorMessage by remember(uri) { mutableStateOf<String?>(null) }
+    // كل مرة بيفشل فيها الرندر بنزوّد الرقم ده عشان نحاول تاني لما يضغط على الرسالة.
+    var renderAttempt by remember(uri) { mutableIntStateOf(0) }
 
     // Annotation toolbar & state
     var showAnnotationBar by remember { mutableStateOf(false) }
@@ -467,7 +488,7 @@ fun PdfViewerDialog(
     }
 
     // Load PDF page + persisted annotations for that page
-    LaunchedEffect(rendererHolder, currentPage, docKey, renderStep, containerSize.width) {
+    LaunchedEffect(rendererHolder, currentPage, docKey, renderStep, containerSize.width, renderAttempt) {
         val renderer = rendererHolder.second ?: return@LaunchedEffect
         if (renderer.pageCount <= 0) {
             errorMessage = "الملف لا يحتوي على صفحات قابلة للعرض."
@@ -476,42 +497,63 @@ fun PdfViewerDialog(
         }
         // مش بنعرض مؤشر التحميل لو فيه صفحة معروضة بالفعل (إعادة رندر التكبير مثلاً).
         isLoading = renderedBitmap == null
+        // بنمسح رسالة الخطأ القديمة عشان المحاولة الجديدة تبان، وميظهرش خطأ قديم وهو بيحاول.
+        errorMessage = null
         inProgressStroke = null
         laserTrail.clear()
         laserAlpha = 1f
         laserDrawing = false
         val targetIndex = currentPage.coerceIn(0, renderer.pageCount - 1)
         val baseRender = renderStep <= 1.05f
+        // لازم نستنى العرض الحقيقي المقاس. أول إطار بيفضل عرضه صفر، وكان بيخلّي الرندر
+        // يقع على حد 720 بكسل ويتخزن في الكاش، فالصفحة تفضل مغبّشة بعد كده.
+        if (containerSize.width <= 0) {
+            isLoading = true
+            return@LaunchedEffect
+        }
         // بنرندر بعرض البكسل اللي الصفحة هتتعرض بيه فعلاً (عرض المساحة × التكبير)،
         // بس بحد أقصى 3500 بكسل عشان الذاكرة ما تنفجرش على الأجهزة الضعيفة.
         val targetWidthPx = (containerSize.width.toFloat() * zoomScale).coerceIn(720f, 3500f)
+        val targetWidthInt = targetWidthPx.toInt()
         val bitmap = withContext(Dispatchers.IO) {
-            val cached = if (baseRender) PdfPageCache.get(targetIndex) else null
+            val cached = if (baseRender) PdfPageCache.get(targetIndex, targetWidthInt) else null
             if (cached != null) {
-                cached
+                Result.success(cached)
             } else {
-                val fresh = renderPdfPage(renderer, targetIndex, targetWidthPx)
-                if (fresh != null && baseRender) PdfPageCache.put(targetIndex, fresh)
-                fresh
+                var attempt = renderPdfPageResult(renderer, targetIndex, targetWidthPx)
+                // لو فشل الرندر بالعرض الكامل بنجرّب تاني بعرض أصغر قبل ما نعلن الفشل،
+                // لأن أشهر سبب للفشل هو إن الصورة كبيرة على الذاكرة.
+                if (attempt.isFailure && targetWidthPx > 900f) {
+                    attempt = renderPdfPageResult(renderer, targetIndex, 800f)
+                }
+                attempt.onSuccess { if (baseRender) PdfPageCache.put(targetIndex, targetWidthInt, it) }
+                attempt
             }
         }
-        bitmap?.let { pageAspect = it.height.toFloat() / it.width.toFloat() }
+        bitmap.exceptionOrNull()?.let { err ->
+            Log.e("PdfViewer", "تعذر رندر الصفحة ${targetIndex + 1}", err)
+        }
+        val pageBitmap = bitmap.getOrNull()
+        pageBitmap?.let { pageAspect = it.height.toFloat() / it.width.toFloat() }
         val loadedStrokes = PdfAnnotationStore.loadPageStrokes(context, docKey, targetIndex)
         pageStrokes.clear()
         pageStrokes.addAll(loadedStrokes)
-        if (bitmap != null) {
-            renderedBitmap = bitmap
+        if (pageBitmap != null) {
+            renderedBitmap = pageBitmap
             errorMessage = null
         } else {
-            errorMessage = "تعذر عرض هذه الصفحة من الملف."
+            // بنمسح الصفحة القديمة عشان متفضلش معروضة مع رسالة الخطأ.
+            renderedBitmap = null
+            errorMessage = "الصفحة دي مش قابلة للعرض في الملف ده. اضغط على الرسالة عشان نحاول تاني."
         }
         isLoading = false
         // بنجهّز الصفحة اللي بعدها في الخلفية، فالتقليب للأمام يبقى فوري.
         if (baseRender) {
             val nextIndex = targetIndex + 1
-            if (nextIndex < renderer.pageCount && PdfPageCache.get(nextIndex) == null) {
+            if (nextIndex < renderer.pageCount && PdfPageCache.get(nextIndex, targetWidthInt) == null) {
                 scope.launch(Dispatchers.IO) {
-                    renderPdfPage(renderer, nextIndex, 1440f)?.let { PdfPageCache.put(nextIndex, it) }
+                    renderPdfPage(renderer, nextIndex, targetWidthPx)
+                        ?.let { PdfPageCache.put(nextIndex, targetWidthInt, it) }
                 }
             }
         }
@@ -876,11 +918,26 @@ fun PdfViewerDialog(
                 ) {
                     when {
                         errorMessage != null -> {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .clickable { renderAttempt += 1 }
+                                    .padding(16.dp),
+                            ) {
+                                Text(
+                                    text = errorMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    textAlign = TextAlign.Center,
+                                )
+                                OutlinedButton(
+                                    onClick = { renderAttempt += 1 },
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Text("جرّب تعرض الصفحة تاني", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
 
                         renderedBitmap != null -> {
