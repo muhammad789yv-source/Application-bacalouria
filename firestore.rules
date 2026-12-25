@@ -715,13 +715,19 @@ service cloud.firestore {
     // --- Student Challenges: a student writes a quiz with the AI, plays it, and another student accepts it ---
     match /challenges/{challengeId} {
       allow get: if isSignedIn() && isValidId(challengeId);
-      allow list: if isSignedIn();
+      // التحدي «لصاحبي بس» مبيظهرش في قايمة حد، وبيتفتح بكود الدعوة (get) بس.
+      allow list: if isSignedIn() && (
+        resource.data.get('visibility', 'PUBLIC') == 'PUBLIC' ||
+        resource.data.createdBy == request.auth.uid ||
+        resource.data.opponentId == request.auth.uid
+      );
 
       allow create: if isSignedIn() &&
         isUserActiveForCommunity() &&
         isValidId(challengeId) &&
         incoming().createdBy == request.auth.uid &&
         incoming().status == 'OPEN' &&
+        incoming().visibility in ['PUBLIC', 'FRIEND'] &&
         incoming().opponentId == '' &&
         incoming().winnerId == '' &&
         incoming().questionCount >= 1 &&
@@ -734,8 +740,8 @@ service cloud.firestore {
         incoming().challengerPoints >= 0 &&
         incoming().questions.size() >= 1 &&
         incoming().questions.size() <= 10 &&
-        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']);
+        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']);
 
       allow update: if isSignedIn() &&
         isUserActiveForCommunity() &&
@@ -749,7 +755,7 @@ service cloud.firestore {
         incoming().status == 'FINISHED' &&
         incoming().opponentScore >= 0 &&
         incoming().opponentPoints >= 0 &&
-        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'status', 'winnerId', 'updatedAt']);
 
       allow delete: if isAdmin() && isValidId(challengeId);
