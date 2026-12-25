@@ -90,6 +90,7 @@ import com.example.ui.screens.BacklogScreen
 import com.example.ui.screens.CompetitionsScreen
 import com.example.ui.screens.ControlPanelScreen
 import com.example.ui.screens.FocusTimerScreen
+import com.example.ui.screens.AdminWebScreen
 import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
@@ -316,9 +317,16 @@ fun AppRoot(
     }
 
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    var showBooksAdminPanel by remember { mutableStateOf(false) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
+
+    // لوحة إدارة موقع الكتب تتفتح فوق كل حاجة، ومش بتلمس باقي الشاشات.
+    if (showBooksAdminPanel) {
+        AdminWebScreen(onClose = { showBooksAdminPanel = false })
+        return
+    }
 
     BackHandler(enabled = currentTab != AppTab.HOME) {
         currentTab = AppTab.HOME
@@ -732,6 +740,7 @@ fun AppRoot(
                 blobRepository = fileBlobRepository,
                 onNotify = { mainViewModel.showMessage(it) },
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
+                onOpenAdminPanel = { showBooksAdminPanel = true },
                 onShareReport = {
                     shareStudyReport(
                         context = context,
