@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import com.example.data.FileBlobLimits
 import com.example.data.FileBlobRepository
 import com.example.data.MediaAttachment
+import com.example.utils.CrashReporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -129,6 +130,7 @@ suspend fun encodeImageUriToAttachment(
     onProgress: (Float) -> Unit = {},
 ): Result<MediaAttachment> = withContext(Dispatchers.IO) {
     runCatching {
+        CrashReporter.mark(context, "فك الصورة")
         val name = (queryDisplayName(context, uri) ?: "صورة_${System.currentTimeMillis()}.jpg").take(140)
         val scaled = decodeSafeBitmapFromUri(context, uri, maxDimension = 1600)
             ?: error("تعذر قراءة الصورة المختارة. جرّب اختيار صورة أخرى بصيغة JPG أو PNG.")
@@ -152,6 +154,7 @@ suspend fun encodeImageUriToAttachment(
         }
 
         val repo = blobRepository ?: error("تعذر رفع الصورة عالية الدقة حالياً.")
+        CrashReporter.mark(context, "رفع الصورة للسحابة")
         val uploaded = repo.uploadBytes(
             kind = "IMAGE",
             name = name,
@@ -359,6 +362,7 @@ class VoiceNoteRecorder(private val context: Context) {
         onProgress: (Float) -> Unit = {},
     ): Result<MediaAttachment> = withContext(Dispatchers.IO) {
         runCatching {
+            CrashReporter.mark(context, "إيقاف التسجيل وتجهيزه")
             val rec = recorder ?: error("لا يوجد تسجيل نشط.")
             val file = outputFile ?: error("لم يتم إنشاء ملف الصوت.")
             val elapsedSec = ((System.currentTimeMillis() - startedAtMs) / 1000L)
