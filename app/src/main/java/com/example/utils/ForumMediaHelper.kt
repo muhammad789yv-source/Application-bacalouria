@@ -251,11 +251,24 @@ fun buildLinkAttachment(title: String, rawUrl: String): Result<MediaAttachment> 
     )
 }
 
-fun decodeBase64Bitmap(base64: String?): Bitmap? {
+/**
+ * يفك الصورة المرفقة بحجم معقول بدل الحجم الأصلي.
+ * الصورة الكبيرة بتحجز ذاكرة كبيرة، ومع كذا صورة في قائمة المنتدى التطبيق يقف بنفاد الذاكرة،
+ * وده اللي كان بيحصل أول ما يترفع مرفق جديد.
+ */
+fun decodeBase64Bitmap(base64: String?, maxDimension: Int = 1200): Bitmap? {
     if (base64.isNullOrBlank()) return null
     return try {
         val bytes = Base64.decode(base64, Base64.DEFAULT)
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val longest = max(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        if (longest > 0) {
+            while (longest / sample > maxDimension * 2) sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     } catch (_: Exception) {
         null
     }
