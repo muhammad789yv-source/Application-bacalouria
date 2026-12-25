@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -741,7 +742,9 @@ fun PdfViewerDialog(
                                             // أول إطار قبل ما نعرف مساحة العرض: خليها تملأ المساحة بدل مقاس 1 بكسل.
                                             Modifier.fillMaxSize()
                                         } else {
-                                            Modifier.size(
+                                            // requiredSize مش size: مقاس الصفحة المكبّرة أكبر من المساحة المتاحة،
+                                            // و size بيتقصّر على قيود الأب فالتكبير ما كانش بيبان خالص.
+                                            Modifier.requiredSize(
                                                 width = with(localDensity) { pageWidthPx.toDp() },
                                                 height = with(localDensity) { pageHeightPx.toDp() },
                                             )
