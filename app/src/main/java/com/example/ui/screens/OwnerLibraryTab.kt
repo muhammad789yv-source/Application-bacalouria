@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Visibility
@@ -46,7 +47,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -125,6 +125,7 @@ fun OwnerLibraryTab(
     var fileSizeLabel by remember { mutableStateOf("") }
     var pagesText by remember { mutableStateOf("") }
     var published by remember { mutableStateOf(true) }
+    var listFilter by remember { mutableStateOf("الكل") }
 
     var isUploadingCover by remember { mutableStateOf(false) }
     var isUploadingPdf by remember { mutableStateOf(false) }
@@ -519,13 +520,33 @@ fun OwnerLibraryTab(
             shape = RoundedCornerShape(14.dp),
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("نشر للطلاب فوراً", style = MaterialTheme.typography.bodyMedium)
-            Switch(checked = published, onCheckedChange = { published = it })
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("مين يقدر يشوف الملف ده؟", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !published,
+                    onClick = { published = false },
+                    label = { Text("خاص — محفوظ عندي") },
+                    leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.weight(1f).testTag("owner_book_private_chip"),
+                )
+                FilterChip(
+                    selected = published,
+                    onClick = { published = true },
+                    label = { Text("عام — لكل الطلبة") },
+                    leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.weight(1f).testTag("owner_book_public_chip"),
+                )
+            }
+            Text(
+                text = if (published) {
+                    "كل الطلبة هيقدروا ينزّلوا الملف ويقرّوه من المكتبة."
+                } else {
+                    "بيتحفظ في حسابك لوحدك، الطلبة مش هيشوفوه، ومش بيتحذف غير لما تحذفه انت بنفسك."
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -584,15 +605,45 @@ fun OwnerLibraryTab(
             is UiState.Error -> Text(booksState.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             is UiState.Success -> {
                 val books = booksState.data
+                val privateCount = books.count { !it.published }
+                val publicCount = books.size - privateCount
                 Text("الكتب والملازم المضافة (${books.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("الكل", "عام", "خاص").forEach { option ->
+                        FilterChip(
+                            selected = listFilter == option,
+                            onClick = { listFilter = option },
+                            label = {
+                                Text(
+                                    when (option) {
+                                        "عام" -> "عام ($publicCount)"
+                                        "خاص" -> "خاص ($privateCount)"
+                                        else -> "الكل (${books.size})"
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+                val shownBooks = when (listFilter) {
+                    "عام" -> books.filter { it.published }
+                    "خاص" -> books.filter { !it.published }
+                    else -> books
+                }
                 if (books.isEmpty()) {
                     Text(
                         text = "لم تضف أي ملف PDF بعد.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                } else if (shownBooks.isEmpty()) {
+                    Text(
+                        text = if (listFilter == "خاص") "مفيش ملفات خاصة عندك." else "مفيش ملفات عامة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
-                    books.forEach { book ->
+                    shownBooks.forEach { book ->
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -630,7 +681,7 @@ fun OwnerLibraryTab(
                                     )
                                     Text(
                                         text = buildString {
-                                            append(if (book.published) "منشور (${book.downloadCount} تحميل)" else "مخفي (مسودة)")
+                                            append(if (book.published) "عام • لكل الطلبة (${book.downloadCount} تحميل)" else "خاص • محفوظ عندك فقط")
                                             if (book.hasDirectPdf) append(" • مرفوع مباشرة")
                                         },
                                         style = MaterialTheme.typography.labelSmall,

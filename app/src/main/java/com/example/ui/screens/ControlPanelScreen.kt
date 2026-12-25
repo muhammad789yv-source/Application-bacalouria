@@ -154,6 +154,7 @@ fun ControlPanelScreen(
     blobRepository: FileBlobRepository? = null,
     onNotify: (String) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenAdminPanel: () -> Unit = {},
     onShareReport: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
@@ -205,6 +206,24 @@ fun ControlPanelScreen(
                         )
                     }
                     LiveCloudBadge(configVersion = liveConfig.configVersion)
+                }
+            }
+
+            // مدخل لوحة إدارة موقع الكتب (رفع الكتب والأكواد) للأدمن والمالك.
+            if (isAdmin || isPrimaryOwner) {
+                item {
+                    Button(
+                        onClick = onOpenAdminPanel,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("open_books_admin_panel_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(Icons.Filled.LibraryBooks, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("لوحة إدارة موقع الكتب (رفع الكتب والأكواد)")
+                    }
                 }
             }
 
