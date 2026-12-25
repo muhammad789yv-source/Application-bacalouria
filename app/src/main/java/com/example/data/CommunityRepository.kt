@@ -8,6 +8,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -16,6 +17,9 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+/** سقف قراءة المنتدى: كان بيقرا كل البوستات مع مرفقاتها في كل لقطة. */
+private const val MAX_FORUM_POSTS = 200L
 
 class CommunityRepository(
     private val db: FirebaseFirestore,
@@ -208,6 +212,9 @@ class CommunityRepository(
         val path = "forum_posts"
         emitAll(
             db.collection(path)
+                // أحدث 200 بوست بس؛ الترتيب النهائي (المثبّت الأول) بيحصل تحت في الكود.
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(MAX_FORUM_POSTS)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
