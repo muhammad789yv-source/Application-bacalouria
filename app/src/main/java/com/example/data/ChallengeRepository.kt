@@ -5,6 +5,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +28,11 @@ class ChallengeRepository(
     private fun requireUserId(): String =
         auth.currentUser?.uid
             ?: throw IllegalStateException("يجب تسجيل الدخول أولاً للوصول إلى التحديات.")
+
+    private fun isPermissionDenied(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .any { it.code == FirebaseFirestoreException.Code.PERMISSION_DENIED }
 
     /**
      * كل التحديات، والأحدث الأول.
@@ -113,7 +119,6 @@ class ChallengeRepository(
                 "createdBy" to uid,
                 "createdByName" to cleanChallenger,
                 "status" to "OPEN",
-                "visibility" to if (visibility == "FRIEND") "FRIEND" else "PUBLIC",
                 "challengerScore" to safeScore,
                 "challengerPoints" to safePoints,
                 "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
@@ -135,8 +140,29 @@ class ChallengeRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            ref.set(payload).await()
-            Result.success(ref.id)
+            val wanted = if (visibility == "FRIEND") "FRIEND" else "PUBLIC"
+            // المحاولة الأولى: التحدي بنوع الظهور، وده اللي بتقبله القواعد الجديدة.
+            try {
+                ref.set(payload + ("visibility" to wanted)).await()
+                return Result.success(ref.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isPermissionDenied(e)) {
+                    handleFirestoreError(e, OperationType.CREATE, path)
+                    return Result.failure(e)
+                }
+            }
+            // المحاولة التانية: من غير نوع الظهور، وده اللي بتقبله القواعد القديمة.
+            try {
+                ref.set(payload).await()
+                Result.success(ref.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.CREATE, path)
+                Result.failure(e)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

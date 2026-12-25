@@ -138,7 +138,7 @@ fun ChallengesScreen(
         playTarget = null
         lastResult = null
         publishedCode = null
-        onClearError()
+        // بنسيب رسالة الخطأ ظاهرة، عشان لو الكتابة اترفضت يشوف السبب حتى بعد ما يرجع للقايمة.
     }
 
     BackHandler(enabled = true) {
