@@ -94,9 +94,11 @@ class ChallengeRepository(
         return try {
             val uid = requireUserId()
             val valid = questions
-                .filter { it.question.trim().length >= 3 && it.options.size == 4 && it.options.all { o -> o.isNotBlank() } }
+                .filter { it.question.trim().length >= 3 && it.options.size >= 2 && it.options.all { o -> o.isNotBlank() } }
                 .take(10)
-            require(valid.isNotEmpty()) { "الأسئلة مش كاملة، جرّب توليدها تاني." }
+            require(valid.isNotEmpty()) {
+                "الأسئلة اللي اتولدت مش صالحة للحفظ (${questions.size} سؤال). جرّب توليدها تاني."
+            }
 
             val safeTotal = valid.size.toLong()
             val safeScore = score.coerceIn(0L, safeTotal)
@@ -150,7 +152,7 @@ class ChallengeRepository(
             } catch (e: Exception) {
                 if (!isPermissionDenied(e)) {
                     handleFirestoreError(e, OperationType.CREATE, path)
-                    return Result.failure(e)
+                    return Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
                 }
             }
             // المحاولة التانية: من غير نوع الظهور، وده اللي بتقبله القواعد القديمة.
@@ -161,13 +163,13 @@ class ChallengeRepository(
                 throw e
             } catch (e: Exception) {
                 handleFirestoreError(e, OperationType.CREATE, path)
-                Result.failure(e)
+                Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
         }
     }
 
