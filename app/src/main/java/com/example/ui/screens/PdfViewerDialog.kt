@@ -111,6 +111,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -159,6 +160,12 @@ private val PEN_COLORS = listOf(
 
 /** أقصى تكبير للصفحة. فوق كده الرندر بيستهلك ذاكرة أكتر من فايدته. */
 private const val MAX_PDF_ZOOM = 6f
+
+/**
+ * علامة اتجاه من الشمال لليمين. الأرقام والشرطة المائلة في سطر عربي بيتقلب ترتيبها،
+ * فبنحطها حوالين العداد عشان «الصفحة الحالية / الإجمالي» تفضل بالترتيب ده دايماً.
+ */
+private const val LRM = "\u200E"
 
 /**
  * عرض الصفحة اللي بتتبعت للذكاء الاصطناعي. أعرض من الشاشة عن قصد،
@@ -1284,6 +1291,8 @@ fun PdfViewerDialog(
                                         onClick = {
                                             laserMode = false
                                             activeTool = PdfTool.PAN
+                                            // التحريك مش رسم، فبنقفل شريط القلم عشان شريط الصفحات يرجع.
+                                            showAnnotationBar = false
                                         },
                                         modifier = Modifier
                                             .testTag("pdf_pan_tool_button")
@@ -1484,8 +1493,10 @@ fun PdfViewerDialog(
                 }
 
                 // Footer page navigation
+                // مع القلم مفتوح بنعرض شريط القلم بس؛ تغيير الصفحة ساعتها من شريط الحرف
+                // (المراجع والانتقال) أو بزر «تحريك» أو بقفل القلم من الهيدر.
                 if (pageCount > 1) {
-                    AnimatedVisibility(visible = barsExpanded) {
+                    AnimatedVisibility(visible = barsExpanded && !showAnnotationBar) {
                         Column {
                     HorizontalDivider()
                     Surface(color = MaterialTheme.colorScheme.surface) {
@@ -1522,8 +1533,10 @@ fun PdfViewerDialog(
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "الصفحة السابقة")
                                 }
                                 Text(
-                                    text = "${currentPage + 1} / $pageCount",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    text = "$LRM${currentPage + 1} / $pageCount$LRM",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        textDirection = TextDirection.Ltr,
+                                    ),
                                     fontWeight = FontWeight.Bold,
                                 )
                                 FilledTonalIconButton(
