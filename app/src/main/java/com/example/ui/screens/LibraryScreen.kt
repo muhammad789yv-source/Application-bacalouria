@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.Manifest
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -737,14 +745,73 @@ private data class BotBook(
     val fileName: String,
 )
 
+/** كتاب اتحمّل على الجهاز واتحفظ في مجلد التنزيلات. */
+private data class BotSavedBook(
+    val id: String,
+    val title: String,
+    val uriString: String,
+    val fileName: String,
+    val savedAt: Long,
+)
+
 /** الكتاب أكبر من الحد اللي سيرفر البوت بيسمح بيه (20 ميجا)، فبيتحمّل من البوت بس. */
 private class BotBookTooBigException : Exception("الكتاب أكبر من 20 ميجا، متاح من البوت.")
+
+/**
+ * فهرس بسيط للكتب اللي التطبيق نزّلها، عشان قسم «اللي نزّلته» يفضل موجود بعد قفل التطبيق.
+ * الملفات نفسها بتتحفظ في مجلد التنزيلات العام، مش هنا.
+ */
+private object BotDownloadsStore {
+    private const val INDEX_FILE = "bot_downloads.json"
+
+    fun load(context: Context): List<BotSavedBook> = runCatching {
+        val file = File(context.filesDir, INDEX_FILE)
+        if (!file.exists()) return emptyList()
+        val array = JSONArray(file.readText(Charsets.UTF_8))
+        val result = ArrayList<BotSavedBook>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val id = item.optString("id")
+            val uri = item.optString("uri")
+            if (id.isEmpty() || uri.isEmpty()) continue
+            result.add(
+                BotSavedBook(
+                    id = id,
+                    title = item.optString("title"),
+                    uriString = uri,
+                    fileName = item.optString("name"),
+                    savedAt = item.optLong("at"),
+                ),
+            )
+        }
+        result
+    }.getOrDefault(emptyList())
+
+    fun save(context: Context, books: List<BotSavedBook>) {
+        runCatching {
+            val array = JSONArray()
+            books.forEach { book ->
+                array.put(
+                    JSONObject().apply {
+                        put("id", book.id)
+                        put("title", book.title)
+                        put("uri", book.uriString)
+                        put("name", book.fileName)
+                        put("at", book.savedAt)
+                    },
+                )
+            }
+            File(context.filesDir, INDEX_FILE).writeText(array.toString(), Charsets.UTF_8)
+        }
+    }
+}
 
 /**
  * كتالوج البوت وتحميل الكتب، من موقع البوت نفسه:
  * - action=catalog بيرجّع كل الكتب، وبيتقرأ كل مرة عشان أي إضافة أو تعديل أو حذف يبان فوراً.
  * - action=dl&id=... بيرجّع ملف الكتاب نفسه، من غير تسجيل دخول.
- * كل ده من غير أي كتابة في قاعدة البيانات، فقواعد Firestore القديمة مش بتأثر عليه.
+ * الكتاب بيتنزّل في ملف مؤقت، وبعدين بيتحفظ في مجلد التنزيلات العام باسمه الحقيقي:
+ * MediaStore على أندرويد 10 وأحدث، ومسار التنزيلات القديم قبل كده.
  */
 private object BotCatalogueApi {
     private const val ENDPOINT = "https://bacalouria-books-bot.vercel.app/api/miniapp"
@@ -758,8 +825,6 @@ private object BotCatalogueApi {
     private var cachedAt: Long = 0L
 
     fun botLinkFor(bookId: String): String = BOT_LINK_PREFIX + Uri.encode(bookId)
-
-    fun cachedCount(): Int = cached?.size ?: 0
 
     suspend fun load(forceRefresh: Boolean): Result<List<BotBook>> = withContext(Dispatchers.IO) {
         val snapshot = cached
@@ -786,13 +851,22 @@ private object BotCatalogueApi {
         }
     }
 
-    /** ينزّل ملف الكتاب في [dir] ويحدّث نسبة التحميل أول بأول. */
-    suspend fun downloadTo(
-        dir: File,
+    /** ينزّل الكتاب ويحفظه في مجلد التنزيلات العام باسمه الحقيقي. */
+    suspend fun download(
+        context: Context,
         book: BotBook,
         onProgress: (Float) -> Unit,
-    ): Result<File> = withContext(Dispatchers.IO) {
+    ): Result<BotSavedBook> = withContext(Dispatchers.IO) {
         runCatching {
+            val extension = when {
+                book.isVideo -> ".mp4"
+                book.fileName.endsWith(".mp4", ignoreCase = true) -> ".mp4"
+                else -> ".pdf"
+            }
+            val displayName = buildDisplayName(book, extension)
+            val mimeType = if (extension == ".mp4") "video/mp4" else "application/pdf"
+
+            val temp = File(context.cacheDir, "bot_${book.id}$extension")
             val url = URL("$ENDPOINT?action=dl&id=${Uri.encode(book.id)}")
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -803,17 +877,9 @@ private object BotCatalogueApi {
                 val code = connection.responseCode
                 if (code == 413) throw BotBookTooBigException()
                 if (code !in 200..299) error("تعذر تحميل الكتاب (كود $code). جرّب تاني.")
-                val total = connection.contentLengthLong
-                val extension = when {
-                    book.isVideo -> ".mp4"
-                    book.fileName.endsWith(".mp4", ignoreCase = true) -> ".mp4"
-                    else -> ".pdf"
-                }
-                if (!dir.exists()) dir.mkdirs()
-                val target = File(dir, book.id + extension)
-                val partial = File(dir, book.id + extension + ".part")
+                val total = connection.contentLength.toLong()
                 connection.inputStream.use { input ->
-                    partial.outputStream().use { out ->
+                    temp.outputStream().use { out ->
                         val buffer = ByteArray(64 * 1024)
                         var written = 0L
                         while (true) {
@@ -827,20 +893,134 @@ private object BotCatalogueApi {
                         }
                     }
                 }
-                if (partial.length() <= 0L) {
-                    partial.delete()
-                    error("الملف اللي رجع من السيرفر فاضي. جرّب تاني.")
-                }
-                if (target.exists()) target.delete()
-                if (!partial.renameTo(target)) {
-                    partial.copyTo(target, overwrite = true)
-                    partial.delete()
-                }
-                onProgress(1f)
-                target
             } finally {
                 runCatching { connection.disconnect() }
             }
+
+            if (temp.length() <= 0L) {
+                temp.delete()
+                error("الملف اللي رجع من السيرفر فاضي. جرّب تاني.")
+            }
+
+            val saved = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    publishToMediaStore(context, temp, displayName, mimeType)
+                } else {
+                    publishToLegacyDownloads(context, temp, displayName)
+                }
+            } finally {
+                temp.delete()
+            }
+            onProgress(1f)
+            BotSavedBook(
+                id = book.id,
+                title = book.title,
+                uriString = saved.toString(),
+                fileName = displayName,
+                savedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun buildDisplayName(book: BotBook, extension: String): String {
+        val raw = book.title.ifBlank { book.fileName.ifBlank { book.id } }
+        val cleaned = raw
+            .replace('/', ' ')
+            .replace('\\', ' ')
+            .replace(':', ' ')
+            .replace('*', ' ')
+            .replace('?', ' ')
+            .replace('"', ' ')
+            .replace('<', ' ')
+            .replace('>', ' ')
+            .replace('|', ' ')
+            .trim()
+            .take(80)
+            .ifBlank { "book_${book.id}" }
+        return cleaned + extension
+    }
+
+    /** أندرويد 10 وأحدث: مجلد التنزيلات العام عن طريق MediaStore، من غير أي صلاحية. */
+    private fun publishToMediaStore(
+        context: Context,
+        source: File,
+        desiredName: String,
+        mimeType: String,
+    ): Uri {
+        val resolver = context.contentResolver
+        val finalName = uniqueMediaStoreName(resolver, desiredName)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, finalName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val uri = resolver.insert(collection, values) ?: error("تعذر إنشاء الملف في مجلد التنزيلات.")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                source.inputStream().use { input -> input.copyTo(out, 64 * 1024) }
+            } ?: error("تعذر الكتابة في مجلد التنزيلات.")
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            resolver.update(uri, done, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+        return uri
+    }
+
+    private fun uniqueMediaStoreName(resolver: android.content.ContentResolver, desiredName: String): String {
+        var candidate = desiredName
+        var counter = 1
+        while (mediaStoreNameTaken(resolver, candidate) && counter < 50) {
+            counter += 1
+            candidate = withCounterSuffix(desiredName, counter)
+        }
+        return candidate
+    }
+
+    private fun mediaStoreNameTaken(resolver: android.content.ContentResolver, name: String): Boolean {
+        val projection = arrayOf(MediaStore.MediaColumns._ID)
+        val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+        return runCatching {
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                arrayOf(name),
+                null,
+            )?.use { cursor -> cursor.moveToFirst() } ?: false
+        }.getOrDefault(false)
+    }
+
+    /** قبل أندرويد 10: مسار التنزيلات القديم، ومحتاج صلاحية الكتابة. */
+    private fun publishToLegacyDownloads(
+        context: Context,
+        source: File,
+        desiredName: String,
+    ): Uri {
+        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        if (!downloads.exists()) downloads.mkdirs()
+        var target = File(downloads, desiredName)
+        var counter = 1
+        while (target.exists() && counter < 50) {
+            counter += 1
+            target = File(downloads, withCounterSuffix(desiredName, counter))
+        }
+        source.copyTo(target, overwrite = false)
+        runCatching {
+            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
+        }
+        return Uri.fromFile(target)
+    }
+
+    private fun withCounterSuffix(name: String, counter: Int): String {
+        val dot = name.lastIndexOf('.')
+        return if (dot <= 0) {
+            "$name ($counter)"
+        } else {
+            name.substring(0, dot) + " ($counter)" + name.substring(dot)
         }
     }
 
@@ -907,11 +1087,6 @@ private fun ColumnScope.BotLibraryTab(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val booksDir = remember(context) {
-        (context.getExternalFilesDir("bot_books") ?: File(context.filesDir, "bot_books")).apply {
-            if (!exists()) mkdirs()
-        }
-    }
 
     var started by remember { mutableStateOf(false) }
     var catalogue by remember { mutableStateOf<List<BotBook>>(emptyList()) }
@@ -922,19 +1097,11 @@ private fun ColumnScope.BotLibraryTab(
     var refreshKey by remember { mutableIntStateOf(0) }
     var downloadingId by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableStateOf(0f) }
-    var downloadedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var savedBooks by remember { mutableStateOf<List<BotSavedBook>>(emptyList()) }
     var tooBigIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingBook by remember { mutableStateOf<BotBook?>(null) }
 
-    val scanDownloads: () -> Unit = {
-        val files = booksDir.listFiles()
-        downloadedIds = files
-            ?.filter { it.isFile && !it.name.endsWith(".part") }
-            ?.map { it.name.substringBeforeLast('.') }
-            ?.toSet()
-            .orEmpty()
-    }
-
-    LaunchedEffect(Unit) { scanDownloads() }
+    LaunchedEffect(Unit) { savedBooks = BotDownloadsStore.load(context) }
 
     LaunchedEffect(refreshKey) {
         isLoading = true
@@ -950,6 +1117,10 @@ private fun ColumnScope.BotLibraryTab(
         isLoading = false
     }
 
+    val openSaved: (BotSavedBook) -> Unit = { saved ->
+        onOpenLocalPdf(LocalPdfItem(uriString = saved.uriString, title = saved.title))
+    }
+
     val openInBot: (BotBook) -> Unit = { book ->
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(BotCatalogueApi.botLinkFor(book.id)))
         runCatching { context.startActivity(intent) }
@@ -961,13 +1132,12 @@ private fun ColumnScope.BotLibraryTab(
             scope.launch {
                 downloadingId = book.id
                 downloadProgress = 0f
-                BotCatalogueApi.downloadTo(booksDir, book) { value -> downloadProgress = value }
-                    .onSuccess { file ->
-                        scanDownloads()
-                        onNotify("تم تحميل «${book.title}»")
-                        onOpenLocalPdf(
-                            LocalPdfItem(uriString = Uri.fromFile(file).toString(), title = book.title),
-                        )
+                BotCatalogueApi.download(context, book) { value -> downloadProgress = value }
+                    .onSuccess { saved ->
+                        savedBooks = (listOf(saved) + savedBooks.filterNot { it.id == saved.id })
+                        BotDownloadsStore.save(context, savedBooks)
+                        onNotify("تم تنزيل «${saved.title}» في مجلد التنزيلات")
+                        onOpenLocalPdf(LocalPdfItem(uriString = saved.uriString, title = saved.title))
                     }
                     .onFailure { error ->
                         if (error is BotBookTooBigException) {
@@ -983,9 +1153,31 @@ private fun ColumnScope.BotLibraryTab(
         }
     }
 
-    val downloadedBooks = remember(catalogue, downloadedIds) {
-        catalogue.filter { it.id in downloadedIds }
+    // قبل أندرويد 10 لازم صلاحية الكتابة عشان الكتاب يوصل لمجلد التنزيلات العام.
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val book = pendingBook
+        pendingBook = null
+        if (granted && book != null) {
+            startDownload(book)
+        } else if (!granted) {
+            onNotify("من غير صلاحية التخزين مش هنقدر نحفظ الكتاب في مجلد التنزيلات.")
+        }
     }
+
+    val requestDownload: (BotBook) -> Unit = { book ->
+        val needsLegacyPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        if (needsLegacyPermission) {
+            pendingBook = book
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            startDownload(book)
+        }
+    }
+
     val sectionFilters = remember(catalogue) {
         listOf("الكل") + catalogue.map { it.sectionName }.distinct()
     }
@@ -1034,7 +1226,7 @@ private fun ColumnScope.BotLibraryTab(
                             )
                         }
                         Text(
-                            text = "كل كتب البوت جوه التطبيق: ابحث، اضغط تحميل، والكتاب يتحفظ على جهازك وتقرأه من غير ما تسيب التطبيق.",
+                            text = "كل كتب البوت جوه التطبيق: ابحث، اضغط تنزيل، والكتاب بيتحفظ في مجلد التنزيلات على جهازك وتقرأه من هنا أو من أي قارئ PDF.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
@@ -1066,198 +1258,175 @@ private fun ColumnScope.BotLibraryTab(
                     }
                 }
             }
-            return@LazyColumn
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "مكتبة بوتي",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (catalogue.isNotEmpty()) "${catalogue.size} كتاب • بيتحدّث لوحده" else "بنحدّث القائمة…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                OutlinedButton(
-                    onClick = { refreshKey += 1 },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Text("تحديث")
-                }
-            }
-        }
-
-        item {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("ابحث باسم الكتاب أو المادة...") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = if (query.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
-                        }
-                    }
-                } else null,
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("bot_search_input"),
-            )
-        }
-
-        if (sectionFilters.size > 1) {
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(sectionFilters) { section ->
-                        FilterChip(
-                            selected = selectedSection == section,
-                            onClick = { selectedSection = section },
-                            label = { Text(section) },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (downloadedBooks.isNotEmpty()) {
-            item {
-                Text(
-                    text = "اللي نزّلته على جهازك (${downloadedBooks.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            items(downloadedBooks, key = { "saved_${it.id}" }) { book ->
-                BotBookCard(
-                    book = book,
-                    isDownloaded = true,
-                    isTooBig = false,
-                    isDownloading = false,
-                    progress = 1f,
-                    onDownload = {},
-                    onOpen = {
-                        val file = booksDir.listFiles()?.firstOrNull {
-                            it.isFile && it.name.substringBeforeLast('.') == book.id
-                        }
-                        if (file != null) {
-                            onOpenLocalPdf(
-                                LocalPdfItem(uriString = Uri.fromFile(file).toString(), title = book.title),
-                            )
-                        } else {
-                            onNotify("الملف مش موجود على الجهاز، نزّله تاني.")
-                        }
-                    },
-                    onOpenInBot = { openInBot(book) },
-                )
-            }
-            item {
-                Text(
-                    text = "كل الكتب",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-
-        if (isLoading && catalogue.isEmpty()) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 40.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(strokeWidth = 2.5.dp)
-                }
-            }
-        } else if (errorText != null && catalogue.isEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = errorText.orEmpty(),
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                        OutlinedButton(
-                            onClick = { refreshKey += 1 },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.height(48.dp),
-                        ) {
-                            Text("جرّب تاني")
-                        }
-                    }
-                }
-            }
-        } else if (visibleBooks.isEmpty()) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.LibraryBooks,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                        modifier = Modifier.size(52.dp),
-                    )
-                    Text(
-                        text = "مفيش كتاب مطابق للبحث",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "جرّب كلمة تانية أو اختار «الكل» في الفلتر.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
         } else {
-            items(visibleBooks, key = { it.id }) { book ->
-                BotBookCard(
-                    book = book,
-                    isDownloaded = book.id in downloadedIds,
-                    isTooBig = book.id in tooBigIds,
-                    isDownloading = downloadingId == book.id,
-                    progress = if (downloadingId == book.id) downloadProgress else 0f,
-                    onDownload = { startDownload(book) },
-                    onOpen = {
-                        val file = booksDir.listFiles()?.firstOrNull {
-                            it.isFile && it.name.substringBeforeLast('.') == book.id
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "مكتبة بوتي",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (catalogue.isNotEmpty()) {
+                                "${catalogue.size} كتاب • بيتحدّث لوحده"
+                            } else {
+                                "بنحدّث القائمة…"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { refreshKey += 1 },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Text("تحديث")
+                    }
+                }
+            }
+
+            item {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("ابحث باسم الكتاب أو المادة...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                            }
                         }
-                        if (file != null) {
-                            onOpenLocalPdf(
-                                LocalPdfItem(uriString = Uri.fromFile(file).toString(), title = book.title),
-                            )
-                        } else {
-                            onNotify("الملف مش موجود على الجهاز، نزّله تاني.")
-                        }
-                    },
-                    onOpenInBot = { openInBot(book) },
+                    } else null,
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bot_search_input"),
                 )
+            }
+
+            if (sectionFilters.size > 1) {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(sectionFilters) { section ->
+                            FilterChip(
+                                selected = selectedSection == section,
+                                onClick = { selectedSection = section },
+                                label = { Text(section) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (savedBooks.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "اللي نزّلته على جهازك (${savedBooks.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                items(savedBooks) { saved ->
+                    BotSavedCard(
+                        saved = saved,
+                        onOpen = { openSaved(saved) },
+                    )
+                }
+                item {
+                    Text(
+                        text = "كل الكتب",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            if (isLoading && catalogue.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 40.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.5.dp)
+                    }
+                }
+            } else if (errorText != null && catalogue.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = errorText.orEmpty(),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            OutlinedButton(
+                                onClick = { refreshKey += 1 },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text("جرّب تاني")
+                            }
+                        }
+                    }
+                }
+            } else if (visibleBooks.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.LibraryBooks,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                            modifier = Modifier.size(52.dp),
+                        )
+                        Text(
+                            text = "مفيش كتاب مطابق للبحث",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "جرّب كلمة تانية أو اختار «الكل» في الفلتر.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                items(visibleBooks) { book ->
+                    BotBookCard(
+                        book = book,
+                        isDownloaded = savedBooks.any { it.id == book.id },
+                        isTooBig = book.id in tooBigIds,
+                        isDownloading = downloadingId == book.id,
+                        progress = if (downloadingId == book.id) downloadProgress else 0f,
+                        onDownload = { requestDownload(book) },
+                        onOpen = {
+                            savedBooks.firstOrNull { it.id == book.id }?.let(openSaved)
+                        },
+                        onOpenInBot = { openInBot(book) },
+                    )
+                }
             }
         }
     }
@@ -1313,7 +1482,7 @@ private fun BotBookCard(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "بنحمّل… ${(progress.coerceIn(0f, 1f) * 100).toInt()}%",
+                        text = "بننزّل… ${(progress.coerceIn(0f, 1f) * 100).toInt()}%",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1352,8 +1521,49 @@ private fun BotBookCard(
                 ) {
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("تحميل", fontWeight = FontWeight.Bold)
+                    Text("تنزيل", fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BotSavedCard(saved: BotSavedBook, onOpen: () -> Unit) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = saved.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "محفوظ في مجلد التنزيلات: ${saved.fileName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            OutlinedButton(
+                onClick = onOpen,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("افتح الكتاب", fontWeight = FontWeight.Bold)
             }
         }
     }
