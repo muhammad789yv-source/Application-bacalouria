@@ -73,6 +73,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.example.data.FileBlobRepository
+import com.example.utils.CrashReporter
 import com.example.data.MediaAttachment
 import com.example.utils.ForumMediaLimits
 import com.example.utils.VoiceNotePlayer
@@ -148,6 +149,7 @@ fun ForumAttachmentControls(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        CrashReporter.mark(context, "تم اختيار صورة")
         scope.launch {
             isProcessing = true
             uploadProgress = 0f
@@ -156,7 +158,10 @@ fun ForumAttachmentControls(
                 uri = uri,
                 blobRepository = blobRepository,
                 onProgress = { uploadProgress = it },
-            ).onSuccess { onAttachmentReady(it) }
+            ).onSuccess {
+                CrashReporter.mark(context, "الصورة اتجهزت")
+                onAttachmentReady(it)
+            }
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر إرفاق الصورة.") }
             isProcessing = false
             uploadProgress = null
@@ -167,6 +172,7 @@ fun ForumAttachmentControls(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        CrashReporter.mark(context, "تم اختيار ملف")
         scope.launch {
             isProcessing = true
             uploadProgress = 0f
@@ -175,7 +181,10 @@ fun ForumAttachmentControls(
                 uri = uri,
                 blobRepository = blobRepository,
                 onProgress = { uploadProgress = it },
-            ).onSuccess { onAttachmentReady(it) }
+            ).onSuccess {
+                CrashReporter.mark(context, "الملف اتجهز")
+                onAttachmentReady(it)
+            }
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر إرفاق الملف.") }
             isProcessing = false
             uploadProgress = null
@@ -184,8 +193,10 @@ fun ForumAttachmentControls(
 
     val startRecording: () -> Unit = {
         micDeniedBanner = false
+        CrashReporter.mark(context, "بدء التسجيل الصوتي")
         recorder.start()
             .onSuccess {
+                CrashReporter.mark(context, "التسجيل بدأ")
                 recordingSeconds = 0L
                 isRecording = true
             }
@@ -259,8 +270,9 @@ fun ForumAttachmentControls(
             Spacer(modifier = Modifier.height(6.dp))
         }
 
-        if (isProcessing && uploadProgress != null) {
-            val pct = (uploadProgress!! * 100f).toInt().coerceIn(0, 100)
+        val shownUploadProgress = uploadProgress
+        if (isProcessing && shownUploadProgress != null) {
+            val pct = (shownUploadProgress * 100f).toInt().coerceIn(0, 100)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -274,7 +286,7 @@ fun ForumAttachmentControls(
                     fontWeight = FontWeight.Bold,
                 )
                 LinearProgressIndicator(
-                    progress = { uploadProgress!!.coerceIn(0f, 1f) },
+                    progress = { shownUploadProgress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -349,9 +361,15 @@ fun ForumAttachmentControls(
                 IconButton(
                     enabled = !isProcessing,
                     onClick = {
-                        imagePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
+                        CrashReporter.mark(context, "فتح معرض الصور")
+                        try {
+                            imagePicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        } catch (e: Exception) {
+                            onNotify("تعذر فتح معرض الصور على الجهاز ده.")
+                            CrashReporter.clearSteps(context)
+                        }
                     },
                     modifier = Modifier.testTag("attach_image_button"),
                 ) {
@@ -384,7 +402,13 @@ fun ForumAttachmentControls(
                         if (granted) {
                             startRecording()
                         } else {
-                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            CrashReporter.mark(context, "طلب إذن الميكروفون")
+                            try {
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } catch (e: Exception) {
+                                onNotify("تعذر طلب إذن الميكروفون.")
+                                CrashReporter.clearSteps(context)
+                            }
                         }
                     },
                     modifier = Modifier.testTag("record_voice_button"),
@@ -425,7 +449,13 @@ fun ForumAttachmentControls(
             onDismiss = { showFileOrLinkDialog = false },
             onPickDeviceFile = {
                 showFileOrLinkDialog = false
-                filePicker.launch(arrayOf("application/pdf", "application/*", "text/*"))
+                CrashReporter.mark(context, "فتح ملف من الجهاز")
+                try {
+                    filePicker.launch(arrayOf("application/pdf", "application/*", "text/*"))
+                } catch (e: Exception) {
+                    onNotify("تعذر فتح ملفات الجهاز.")
+                    CrashReporter.clearSteps(context)
+                }
             },
             onAttachLink = { title, url ->
                 buildLinkAttachment(title, url)
@@ -472,9 +502,10 @@ private fun PendingAttachmentPreview(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (thumb != null) {
+            val previewBitmap = thumb
+            if (previewBitmap != null) {
                 Image(
-                    bitmap = thumb!!.asImageBitmap(),
+                    bitmap = previewBitmap.asImageBitmap(),
                     contentDescription = "معاينة الصورة المرفقة",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -639,9 +670,10 @@ fun ForumAttachmentViewer(
                 downloadProgress = null
             }
 
-            if (bitmap != null) {
+            val shownBitmap = bitmap
+            if (shownBitmap != null) {
                 Image(
-                    bitmap = bitmap!!.asImageBitmap(),
+                    bitmap = shownBitmap.asImageBitmap(),
                     contentDescription = attachment.name.ifBlank { "صورة مرفقة" },
                     contentScale = ContentScale.Crop,
                     modifier = modifier
@@ -663,7 +695,7 @@ fun ForumAttachmentViewer(
                             contentAlignment = Alignment.Center,
                         ) {
                             Image(
-                                bitmap = bitmap!!.asImageBitmap(),
+                                bitmap = shownBitmap.asImageBitmap(),
                                 contentDescription = attachment.name.ifBlank { "معاينة الصورة" },
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -904,10 +936,11 @@ fun ForumAttachmentViewer(
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    if (isDownloading && downloadProgress != null) {
+                    val shownDownloadProgress = downloadProgress
+                    if (isDownloading && shownDownloadProgress != null) {
                         Spacer(modifier = Modifier.height(6.dp))
                         LinearProgressIndicator(
-                            progress = { downloadProgress!!.coerceIn(0f, 1f) },
+                            progress = { shownDownloadProgress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
