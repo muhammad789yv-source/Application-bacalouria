@@ -223,6 +223,24 @@ service cloud.firestore {
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
+    // The reply counter is only allowed to move in the same atomic write that creates
+    // or deletes the reply it counts, and only for that reply's author. addForumReply
+    // and deleteForumReply in CommunityRepository each commit a single batch:
+    // reply write + counter write + lastReplyId pointing at that reply.
+    function isReplyCreatedInThisWrite(postId, replyId) {
+      return replyId is string && replyId.size() >= 1 && replyId.size() <= 128 &&
+        !exists(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)) &&
+        existsAfter(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)) &&
+        getAfter(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)).data.authorId == request.auth.uid;
+    }
+
+    function isReplyDeletedInThisWrite(postId, replyId) {
+      return replyId is string && replyId.size() >= 1 && replyId.size() <= 128 &&
+        exists(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)) &&
+        get(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId)).data.authorId == request.auth.uid &&
+        !existsAfter(/databases/$(database)/documents/forum_posts/$(postId)/replies/$(replyId));
+    }
+
     function isValidForumReport(data) {
       return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
         data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80 &&
@@ -609,12 +627,25 @@ service cloud.firestore {
           // Author can edit title/body/solved
           (existing().authorId == request.auth.uid && isUserActiveForCommunity() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'solved', 'updatedAt'])) ||
-          // Active students can upvote or bump replyCount when adding a reply
+          // Active students can upvote
           (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['upvotedBy', 'replyCount', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['upvotedBy', 'updatedAt'])) ||
+          // ... and raise the counter by exactly one, but only in the atomic write that
+          // creates the reply being counted
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'lastReplyId', 'updatedAt']) &&
+            incoming().replyCount == existing().replyCount + 1 &&
+            ('lastReplyId' in incoming()) &&
+            isReplyCreatedInThisWrite(postId, incoming().lastReplyId)) ||
+          // ... or lower it when they delete their own reply
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'lastReplyId', 'updatedAt']) &&
+            incoming().replyCount == existing().replyCount - 1 &&
+            ('lastReplyId' in incoming()) &&
+            isReplyDeletedInThisWrite(postId, incoming().lastReplyId)) ||
           // Admins can pin, mark solved, moderate content
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'solved', 'replyCount', 'lastReplyId', 'upvotedBy', 'updatedAt']))
         );
 
       allow delete: if isSignedIn() && isValidId(postId) &&

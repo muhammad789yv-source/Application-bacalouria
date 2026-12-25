@@ -439,14 +439,19 @@ class CommunityRepository(
                 "text" to cleanText,
                 "createdAt" to FieldValue.serverTimestamp(),
             )
-            replyRef.set(basePayload + attachmentFields(attachment)).await()
-            db.collection("forum_posts").document(postId)
+            // One atomic write: firestore.rules only accepts a counter change in the
+            // same batch that creates the reply it counts (see isReplyCreatedInThisWrite).
+            db.batch()
+                .set(replyRef, basePayload + attachmentFields(attachment))
                 .update(
+                    db.collection("forum_posts").document(postId),
                     mapOf(
                         "replyCount" to FieldValue.increment(1L),
+                        "lastReplyId" to replyRef.id,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
+                .commit()
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -463,23 +468,20 @@ class CommunityRepository(
             requireUserId()
             val postRef = db.collection("forum_posts").document(postId)
             val replyRef = postRef.collection("replies").document(replyId)
-            replyRef.delete().await()
-            runCatching {
-                db.runTransaction { tx ->
-                    val snap = tx.get(postRef)
-                    if (snap.exists()) {
-                        val current = snap.getLong("replyCount") ?: 0L
-                        val next = (current - 1L).coerceAtLeast(0L)
-                        tx.update(
-                            postRef,
-                            mapOf(
-                                "replyCount" to next,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        )
-                    }
-                }.await()
-            }
+            // Same atomic shape as addForumReply: the counter may only drop in the
+            // batch that deletes the reply it counted.
+            db.batch()
+                .delete(replyRef)
+                .update(
+                    postRef,
+                    mapOf(
+                        "replyCount" to FieldValue.increment(-1L),
+                        "lastReplyId" to replyId,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                .commit()
+                .await()
             if (!attachmentBlobId.isNullOrBlank()) {
                 runCatching { blobRepository?.deleteBlob(attachmentBlobId) }
             }

@@ -351,23 +351,29 @@ test("Forum posts, replies, and UGC reports moderation", async () => {
     })
   );
 
-  // Bob replies and increments replyCount
-  await assertSucceeds(
-    bobDb.collection("forum_posts").doc("post_1").collection("replies").doc("rep_1").set({
-      postId: "post_1",
-      authorId: BOB_UID,
-      authorName: "نور",
-      authorTrack: "علمي رياضة",
-      authorRole: "STUDENT",
-      text: "ابحث دائماً عن دالة ومشتقتها بجوارها.",
-      createdAt: pastDate(5000),
-    })
-  );
+  // Bob replies and raises replyCount in the same atomic write
+  const replyBatch = bobDb.batch();
+  replyBatch.set(bobDb.collection("forum_posts").doc("post_1").collection("replies").doc("rep_1"), {
+    postId: "post_1",
+    authorId: BOB_UID,
+    authorName: "نور",
+    authorTrack: "علمي رياضة",
+    authorRole: "STUDENT",
+    text: "ابحث دائماً عن دالة ومشتقتها بجوارها.",
+    createdAt: pastDate(5000),
+  });
+  replyBatch.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 1,
+    lastReplyId: "rep_1",
+    updatedAt: pastDate(4000),
+  });
+  await assertSucceeds(replyBatch.commit());
+
+  // Bob upvotes in a write of its own
   await assertSucceeds(
     bobDb.collection("forum_posts").doc("post_1").update({
-      replyCount: 1,
       upvotedBy: [BOB_UID],
-      updatedAt: pastDate(4000),
+      updatedAt: pastDate(3500),
     })
   );
 
@@ -1010,4 +1016,75 @@ test("Study statistics cannot be set by the student who owns the profile", async
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({ totalStudyMinutes: 0, updatedAt: pastDate(1000) })
   );
+});
+
+test("A forum reply counter only moves with the reply it counts", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("forum_posts").doc("post_1").set({
+      authorId: ALICE_UID,
+      authorName: "يوسف",
+      authorTrack: "علمي رياضة",
+      authorRole: "STUDENT",
+      subject: "رياضيات",
+      title: "سؤال في التكامل",
+      body: "كيف أختار قيمة u؟",
+      pinned: false,
+      solved: false,
+      replyCount: 0,
+      upvotedBy: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // The old hole: bump the counter without replying
+  await assertFails(
+    bobDb.collection("forum_posts").doc("post_1").update({ replyCount: 5, updatedAt: pastDate(1000) })
+  );
+  await assertFails(
+    bobDb.collection("forum_posts").doc("post_1").update({ replyCount: 1, updatedAt: pastDate(1000) })
+  );
+
+  // A real reply and its counter in one batch is accepted
+  const replyRef = bobDb.collection("forum_posts").doc("post_1").collection("replies").doc("reply_1");
+  const replyPayload = {
+    postId: "post_1",
+    authorId: BOB_UID,
+    authorName: "عمر",
+    authorTrack: "أدبي",
+    authorRole: "STUDENT",
+    text: "جرب التعويض بـ sin x",
+    createdAt: pastDate(2000),
+  };
+  const batch = bobDb.batch();
+  batch.set(replyRef, replyPayload);
+  batch.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 1,
+    lastReplyId: "reply_1",
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(batch.commit());
+
+  // Replaying an existing reply id does not raise it again
+  const replay = bobDb.batch();
+  replay.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 2,
+    lastReplyId: "reply_1",
+    updatedAt: pastDate(1000),
+  });
+  await assertFails(replay.commit());
+
+  // Deleting the reply and lowering the counter together is accepted
+  const removal = bobDb.batch();
+  removal.delete(replyRef);
+  removal.update(bobDb.collection("forum_posts").doc("post_1"), {
+    replyCount: 0,
+    lastReplyId: "reply_1",
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(removal.commit());
 });
