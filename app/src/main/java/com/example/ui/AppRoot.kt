@@ -1,6 +1,9 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -43,9 +46,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -60,6 +63,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -76,6 +80,7 @@ import com.example.R
 import com.example.data.AiHistoryRepository
 import com.example.data.AiRepository
 import com.example.data.AppRepository
+import com.example.data.BookSource
 import com.example.data.CommunityRepository
 import com.example.data.ChallengeRepository
 import com.example.data.CompetitionRepository
@@ -282,6 +287,7 @@ fun AppRoot(
     val isGeneratingChallenge by challengeViewModel.isGenerating.collectAsStateWithLifecycle()
     val isSubmittingChallenge by challengeViewModel.isSubmitting.collectAsStateWithLifecycle()
     val challengeLastError by challengeViewModel.lastError.collectAsStateWithLifecycle()
+    val challengeGenerationProgress by challengeViewModel.generationProgress.collectAsStateWithLifecycle()
 
     val libraryBooksState by libraryViewModel.booksState.collectAsStateWithLifecycle()
     val savedBooksState by libraryViewModel.savedBooksState.collectAsStateWithLifecycle()
@@ -343,6 +349,8 @@ fun AppRoot(
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
+    // كتاب بوتي اللي الطالب عايز يمتحن فيه: بنفتح شاشة التحديات وهي بتسأله ٢٠ ولا ٤٠ سؤال.
+    var pendingBookQuiz by remember { mutableStateOf<BookSource?>(null) }
 
     // تحديات الطلبة شاشة كاملة فوق التطبيق.
     if (showChallenges) {
@@ -409,6 +417,18 @@ fun AppRoot(
             },
             onJoinByCode = { code, onFound -> challengeViewModel.joinByCode(code, onFound) },
             onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
+            onGenerateBookQuestions = { book, count, difficulty, onReady ->
+                challengeViewModel.generateBookQuestions(context, book, count, difficulty, onReady)
+            },
+            onGenerateBookQuestionsFromDescription = { book, count, difficulty, onReady ->
+                challengeViewModel.generateBookQuestionsFromDescription(book, count, difficulty, onReady)
+            },
+            onGradeEssay = { question, answer, onGraded ->
+                challengeViewModel.gradeEssay(question, answer, onGraded)
+            },
+            pendingBookQuiz = pendingBookQuiz,
+            onConsumePendingBookQuiz = { pendingBookQuiz = null },
+            generationProgress = challengeGenerationProgress,
             onNotify = { mainViewModel.showMessage(it) },
             onClose = { showChallenges = false },
         )
@@ -486,6 +506,16 @@ fun AppRoot(
                     prefilledTopic = book.title
                     prefilledChatPrompt = "اشرح لي أهم موضوعات وقوانين «${book.title}» (${book.subject} - ${book.grade} - ${book.term}) وأهم نقاط الامتحان فيه."
                     currentTab = AppTab.AI
+                },
+                onQuizBotBook = { title, description, category, section, uriString ->
+                    pendingBookQuiz = BookSource(
+                        title = title,
+                        description = description,
+                        category = category,
+                        section = section,
+                        localUri = uriString,
+                    )
+                    showChallenges = true
                 },
                 onAddBookToBacklog = { book ->
                     mainViewModel.addLesson(
@@ -921,7 +951,7 @@ fun AppRoot(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 1300.dp
+        val useRail = maxWidth >= 600.dp
 
         if (useRail) {
             Scaffold(
@@ -938,31 +968,39 @@ fun AppRoot(
                         modifier = Modifier.fillMaxHeight(),
                         containerColor = MaterialTheme.colorScheme.surface,
                     ) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        allTabs.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                                icon = {
-                                    NavTabIcon(
-                                        tab = tab,
-                                        selected = selected,
-                                        showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
-                                    )
-                                },
-                                label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                modifier = Modifier.testTag(tab.testTag),
-                            )
+                        // القائمة الجانبية فيها 11 عنصر. لو اتسابت من غير تمرير بيتضغط ارتفاع كل عنصر،
+                        // فيطلع نص «مستخدم» فوق أيقونة «التحكم» اللي تحته. التمرير بيخلي كل عنصر بطوله الحقيقي.
+                        Column(
+                            modifier = Modifier
+                                .width(80.dp)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            allTabs.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    icon = {
+                                        NavTabIcon(
+                                            tab = tab,
+                                            selected = selected,
+                                            showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                        )
+                                    },
+                                    label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    modifier = Modifier.testTag(tab.testTag),
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.weight(1f))
                     }
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
                         screenContent()
@@ -1061,3 +1099,4 @@ private fun NavTabIcon(
         )
     }
 }
+

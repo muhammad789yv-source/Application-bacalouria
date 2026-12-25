@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,14 +75,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BaccalaureateDefaults
+import com.example.data.BookSource
 import com.example.data.Challenge
 import com.example.data.ChallengeQuestion
+import com.example.data.EssayGrade
 import com.example.data.QuizDifficulty
 import com.example.data.UiState
 import kotlinx.coroutines.delay
 
 /** ثواني كل سؤال. */
 private const val SECONDS_PER_QUESTION = 30
+
+/** السؤال المقالي محتاج وقت أكتر من الاختيار من متعدد. */
+private const val ESSAY_SECONDS = 180
 
 /**
  * تحديات الطلبة: طالب يكتب اسمه واسم صاحبه، الذكاء الاصطناعي يكتب الأسئلة،
@@ -145,6 +151,26 @@ fun ChallengesScreen(
     ) -> Unit,
     onJoinByCode: (String, (Challenge) -> Unit) -> Unit,
     onDeleteChallenge: (String) -> Unit,
+    onGenerateBookQuestions: (
+        book: BookSource,
+        count: Int,
+        difficulty: QuizDifficulty,
+        onReady: (List<ChallengeQuestion>) -> Unit,
+    ) -> Unit,
+    onGenerateBookQuestionsFromDescription: (
+        book: BookSource,
+        count: Int,
+        difficulty: QuizDifficulty,
+        onReady: (List<ChallengeQuestion>) -> Unit,
+    ) -> Unit,
+    onGradeEssay: (
+        question: ChallengeQuestion,
+        answer: String,
+        onGraded: (EssayGrade) -> Unit,
+    ) -> Unit,
+    pendingBookQuiz: BookSource?,
+    onConsumePendingBookQuiz: () -> Unit,
+    generationProgress: Pair<Int, Int>?,
     onNotify: (String) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -189,6 +215,10 @@ fun ChallengesScreen(
     var lastResult by remember { mutableStateOf<ChallengeResult?>(null) }
     var publishedCode by remember { mutableStateOf<String?>(null) }
     var draftId by remember { mutableStateOf<String?>(null) }
+    // امتحان فردي من كتاب بوتي: مفيش نشر ولا تحدي مع صاحب، والأسئلة المقالية بتتصحح بالذكاء الاصطناعي.
+    var soloBookQuiz by remember { mutableStateOf(false) }
+    // العدد اللي الطالب اختاره، عشان البديل الاحتياطي يستخدمه لو قراءة الصفحات فشلت.
+    var bookQuizCount by remember { mutableStateOf(0) }
 
     fun backToList() {
         mode = "list"
@@ -197,6 +227,8 @@ fun ChallengesScreen(
         lastResult = null
         publishedCode = null
         draftId = null
+        // امتحان الكتاب فردي؛ بنرجّع الوضع الطبيعي عشان التحدي اللي بعده مع صاحب ينشر عادي.
+        soloBookQuiz = false
         // بنسيب رسالة الخطأ ظاهرة، عشان لو الكتابة اترفضت يشوف السبب حتى بعد ما يرجع للقايمة.
     }
 
@@ -204,6 +236,93 @@ fun ChallengesScreen(
         if (mode == "list") onClose() else backToList()
     }
 
+    // الطالب جاي من كتاب في بوتي: بنسأله ٢٠ ولا ٤٠ سؤال قبل ما نولّد.
+    if (pendingBookQuiz != null) {
+        val book = pendingBookQuiz
+        val finishWith: (List<ChallengeQuestion>) -> Unit = { questions ->
+            playQuestions = questions
+            playTarget = null
+            mode = "play"
+            onConsumePendingBookQuiz()
+        }
+        val startQuiz: (Int) -> Unit = { count ->
+            soloBookQuiz = true
+            bookQuizCount = count
+            subject = book.category.ifBlank { subject }
+            topic = book.title
+            onGenerateBookQuestions(book, count, difficulty, finishWith)
+        }
+        val startFromDescription: () -> Unit = {
+            soloBookQuiz = true
+            onGenerateBookQuestionsFromDescription(
+                book,
+                if (bookQuizCount > 0) bookQuizCount else 20,
+                difficulty,
+                finishWith,
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { if (!isGenerating) onConsumePendingBookQuiz() },
+            title = { Text("امتحنّي في الكتاب") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "الأسئلة بتتولّد من صفحات الكتاب نفسه: بنقرا صفحات موزّعة على الكتاب " +
+                            "ونبعت صورها للذكاء الاصطناعي، وكل سؤال بيقول جه من صفحة كام. " +
+                            "المجموعة مخلوطة: اختيار من متعدد وأسئلة مقالية بتتصحّح بالذكاء الاصطناعي، " +
+                            "فالامتحان ده فردي مش تحدي مع صاحبك.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (isGenerating) {
+                        val progress = generationProgress
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = if (progress != null) {
+                                    "بنجهّز ${progress.first} من ${progress.second} سؤال…"
+                                } else {
+                                    "بنجهّز الأسئلة…"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                    if (!isGenerating && lastError != null) {
+                        OutlinedButton(
+                            onClick = startFromDescription,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("جرّب من وصف الكتاب بدل الصفحات", fontWeight = FontWeight.Bold)
+                        }
+                        Text(
+                            text = "ده أضعف: الأسئلة هتتبنى على وصف الكتاب مش على نص صفحاته.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(enabled = !isGenerating, onClick = { startQuiz(20) }) { Text("٢٠ سؤال") }
+                    TextButton(enabled = !isGenerating, onClick = { startQuiz(40) }) { Text("٤٠ سؤال") }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isGenerating, onClick = { onConsumePendingBookQuiz() }) { Text("إلغاء") }
+            },
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -220,7 +339,11 @@ fun ChallengesScreen(
                 subtitle = when (mode) {
                     "create" -> "اكتب اسمك واسم صاحبك، والذكاء الاصطناعي هيكتب الأسئلة"
                     "manual" -> "اكتب الأسئلة بنفسك، من غير ذكاء اصطناعي"
-                    "play" -> "كل سؤال ليه ٣٠ ثانية"
+                    "play" -> if (soloBookQuiz) {
+                        "امتحان فردي من كتاب — المقالي بيتصحّح بالذكاء الاصطناعي"
+                    } else {
+                        "كل سؤال ليه ٣٠ ثانية"
+                    }
                     "done" -> "النتيجة"
                     else -> "تحدَّ صاحبك في نفس الأسئلة، والنقاط تحدد الفائز"
                 },
@@ -314,6 +437,8 @@ fun ChallengesScreen(
                 "play" -> ChallengeQuiz(
                     questions = playQuestions,
                     isSubmitting = isSubmitting,
+                    soloMode = soloBookQuiz,
+                    onGradeEssay = onGradeEssay,
                     onCancel = { backToList() },
                     onFinished = { score, points, seconds ->
                         val target = playTarget
@@ -325,7 +450,19 @@ fun ChallengesScreen(
                             lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, null)
                             mode = "done"
                         }
-                        when {
+                        if (soloBookQuiz) {
+                            // امتحان فردي من كتاب: مفيش مسودة ولا نشر ولا كود دعوة.
+                            draftId = null
+                            lastResult = ChallengeResult(
+                                score = score,
+                                points = points,
+                                total = playQuestions.size.toLong(),
+                                seconds = seconds,
+                                won = null,
+                                solo = true,
+                            )
+                            mode = "done"
+                        } else when {
                             // بنكمل مسودة (سواء اللي اتفتحت من القايمة أو اللي اتحفظت دلوقتي)
                             target != null && target.createdBy == currentUserId -> {
                                 onFinishDraft(target.id, score, points, seconds, publishAs) { newId -> finishPublished(newId) }
@@ -420,6 +557,8 @@ private data class ChallengeResult(
     val total: Long,
     val seconds: Long,
     val won: Boolean?,
+    /** امتحان فردي من كتاب بوتي: مفيش كود دعوة ولا نشر. */
+    val solo: Boolean = false,
 )
 
 @Composable
@@ -1145,6 +1284,8 @@ private fun CreateChallengeForm(
 private fun ChallengeQuiz(
     questions: List<ChallengeQuestion>,
     isSubmitting: Boolean,
+    soloMode: Boolean,
+    onGradeEssay: (ChallengeQuestion, String, (EssayGrade) -> Unit) -> Unit,
     onCancel: () -> Unit,
     onFinished: (score: Long, points: Long, seconds: Long) -> Unit,
 ) {
@@ -1168,20 +1309,52 @@ private fun ChallengeQuiz(
     var secondsLeft by remember { mutableStateOf(SECONDS_PER_QUESTION) }
     var score by remember { mutableStateOf(0L) }
     var points by remember { mutableStateOf(0L) }
+    // حالة السؤال المقالي: نص الإجابة، تصحيح الذكاء الاصطناعي، وعلامة إنه بيتصحّح دلوقتي.
+    var essayText by remember { mutableStateOf("") }
+    var essayGrade by remember { mutableStateOf<EssayGrade?>(null) }
+    var grading by remember { mutableStateOf(false) }
     val startedAt = remember { System.currentTimeMillis() }
     val question = questions[index]
+    val isEssay = question.format == "essay"
+    val questionSeconds = if (isEssay) ESSAY_SECONDS else SECONDS_PER_QUESTION
+
+    // بنسلّم إجابة المقالي للتصحيح. لو الإجابة فاضية بنسجّل صفر من غير ما نكلّم النموذج.
+    fun submitEssayAnswer() {
+        answered = true
+        val text = essayText.trim()
+        if (text.isEmpty()) {
+            essayGrade = EssayGrade(score = 0, verdict = "مفيش إجابة، السؤال فاضي.", modelAnswer = question.modelAnswer)
+            return
+        }
+        grading = true
+        onGradeEssay(question, text) { grade ->
+            essayGrade = grade
+            grading = false
+            if (grade.passed) score += 1L
+            points += grade.score.toLong()
+        }
+    }
 
     // عداد لكل سؤال لوحده.
     LaunchedEffect(index) {
-        secondsLeft = SECONDS_PER_QUESTION
+        secondsLeft = questionSeconds
         timedOut = false
+        essayText = ""
+        essayGrade = null
+        grading = false
+        // الامتحان الفردي من كتاب من غير وقت، عشان المقالي محتاج تركيز مش استعجال.
+        if (soloMode) return@LaunchedEffect
         while (secondsLeft > 0 && !answered) {
             delay(1_000L)
             if (!answered) secondsLeft -= 1
         }
         if (secondsLeft <= 0 && !answered) {
-            answered = true
             timedOut = true
+            if (question.format == "essay") {
+                submitEssayAnswer()
+            } else {
+                answered = true
+            }
         }
     }
 
@@ -1207,10 +1380,18 @@ private fun ChallengeQuiz(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = if (answered) "الوقت خلص" else "⏱ ${secondsLeft} ثانية",
+                text = when {
+                    soloMode -> "امتحان فردي بدون وقت"
+                    answered -> "الوقت خلص"
+                    else -> "⏱ ${secondsLeft} ثانية"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (secondsLeft <= 10 && !answered) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                color = if (!soloMode && secondsLeft <= 10 && !answered) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
             )
         }
         Text(
@@ -1218,38 +1399,106 @@ private fun ChallengeQuiz(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
         )
+        if (question.page > 0) {
+            Text(
+                text = "من صفحة ${question.page}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
 
-        question.options.forEachIndexed { optionIndex, option ->
-            val isCorrect = optionIndex.toLong() == question.correctIndex
-            val chosen = selected == optionIndex
-            val container = when {
-                !answered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                isCorrect -> MaterialTheme.colorScheme.primaryContainer
-                chosen -> MaterialTheme.colorScheme.errorContainer
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-            }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = container,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        if (isEssay) {
+            OutlinedTextField(
+                value = essayText,
+                onValueChange = { if (!answered) essayText = it },
+                enabled = !answered,
+                label = { Text("اكتب إجابتك بالتفصيل") },
+                minLines = 5,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                TextButton(
-                    enabled = !answered,
-                    onClick = { selected = optionIndex },
+            )
+            if (grading) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "الذكاء الاصطناعي بيصحّح إجابتك…",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            essayGrade?.let { grade ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (grade.passed) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = option,
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "تصحيح الذكاء الاصطناعي: ${grade.score} من ${grade.maxScore}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (grade.verdict.isNotBlank()) {
+                            Text(grade.verdict, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (grade.missing.isNotEmpty()) {
+                            Text(
+                                text = "ناقص في إجابتك: ${grade.missing.joinToString(" • ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        if (grade.modelAnswer.isNotBlank()) {
+                            Text(
+                                text = "إجابة نموذجية: ${grade.modelAnswer}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            question.options.forEachIndexed { optionIndex, option ->
+                val isCorrect = optionIndex.toLong() == question.correctIndex
+                val chosen = selected == optionIndex
+                val container = when {
+                    !answered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                    isCorrect -> MaterialTheme.colorScheme.primaryContainer
+                    chosen -> MaterialTheme.colorScheme.errorContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = container,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(
+                        enabled = !answered,
+                        onClick = { selected = optionIndex },
                         modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Start,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
+                    ) {
+                        Text(
+                            text = option,
+                            modifier = Modifier.fillMaxWidth(),
+                            textAlign = TextAlign.Start,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
         }
 
-        if (answered && question.explanation.isNotBlank()) {
+        if (!isEssay && answered && question.explanation.isNotBlank()) {
             Text(
                 text = question.explanation,
                 style = MaterialTheme.typography.bodySmall,
@@ -1265,16 +1514,20 @@ private fun ChallengeQuiz(
         }
 
         Button(
-            enabled = !isSubmitting,
+            enabled = !isSubmitting && !grading,
             onClick = {
                 if (!answered) {
-                    val chosen = selected
-                    val correct = chosen != null && chosen.toLong() == question.correctIndex
-                    if (correct) {
-                        score += 1L
-                        points += question.points
+                    if (isEssay) {
+                        submitEssayAnswer()
+                    } else {
+                        val chosen = selected
+                        val correct = chosen != null && chosen.toLong() == question.correctIndex
+                        if (correct) {
+                            score += 1L
+                            points += question.points
+                        }
+                        answered = true
                     }
-                    answered = true
                 } else {
                     if (index == questions.lastIndex) {
                         val seconds = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
@@ -1294,7 +1547,8 @@ private fun ChallengeQuiz(
         ) {
             Text(
                 text = when {
-                    !answered -> "تأكيد الإجابة"
+                    grading -> "بيتصحّح…"
+                    !answered -> if (isEssay) "سلّم الإجابة" else "تأكيد الإجابة"
                     index == questions.lastIndex -> "خلّص التحدي"
                     else -> "السؤال اللي بعده"
                 },
@@ -1500,7 +1754,7 @@ private fun ResultView(
             text = when (result?.won) {
                 true -> "مبروك! كسبت التحدي 🎉"
                 false -> "خسرت التحدي، جرّب تاني"
-                null -> "تم نشر التحدي"
+                null -> if (result?.solo == true) "خلصت الامتحان" else "تم نشر التحدي"
             },
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,

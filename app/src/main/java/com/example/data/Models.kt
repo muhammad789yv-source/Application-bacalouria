@@ -615,6 +615,14 @@ data class QuizQuestion(
     val options: List<String>,
     val correctIndex: Int,
     val explanation: String,
+    /** نوع السؤال: "mcq" اختيار من متعدد، أو "essay" سؤال مقالي مفتوح. */
+    val format: String = "mcq",
+    /** نقاط لازم تتواجد في الإجابة المقالية عشان تتقبل. */
+    val keyPoints: List<String> = emptyList(),
+    /** إجابة نموذجية مختصرة للسؤال المقالي. */
+    val modelAnswer: String = "",
+    /** رقم الصفحة اللي السؤال اتولد منها، 0 لو مش معروف. */
+    val page: Int = 0,
 )
 
 data class AiScheduleSuggestion(
@@ -682,7 +690,37 @@ data class ChallengeQuestion(
     val correctIndex: Long = 0L,
     val explanation: String = "",
     val points: Long = 10L,
+    /** "mcq" أو "essay". الوثائق القديمة مفيهاش الحقل ده فبتتقرأ كاختيار من متعدد. */
+    val format: String = "mcq",
+    /** نقاط الإجابة النموذجية للسؤال المقالي. */
+    val keyPoints: List<String> = emptyList(),
+    /** إجابة نموذجية مختصرة للسؤال المقالي. */
+    val modelAnswer: String = "",
+    /** رقم الصفحة اللي السؤال اتولد منها، 0 لو مش معروف. */
+    val page: Int = 0,
 )
+
+/** كتاب من مكتبة بوتي بنستخدمه مصدر لأسئلة الذكاء الاصطناعي. */
+data class BookSource(
+    val title: String,
+    val description: String = "",
+    val category: String = "",
+    val section: String = "",
+    /** مسار النسخة المنزّلة على الجهاز، اللي بنقرا منه الصفحات. */
+    val localUri: String = "",
+)
+
+/** تصحيح الذكاء الاصطناعي لإجابة سؤال مقالي. */
+data class EssayGrade(
+    val score: Int = 0,
+    val maxScore: Int = 10,
+    val verdict: String = "",
+    val missing: List<String> = emptyList(),
+    val modelAnswer: String = "",
+) {
+    /** الدرجة من 10 بتتحسب ناجحة من 6. */
+    val passed: Boolean get() = score >= 6
+}
 
 enum class QuizDifficulty(val labelAr: String, val promptLabel: String) {
     BASIC("أساسي", "مستوى أساسي لتثبيت الفهم"),

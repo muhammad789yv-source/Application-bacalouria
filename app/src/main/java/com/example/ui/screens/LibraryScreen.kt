@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
@@ -123,6 +124,14 @@ fun LibraryScreen(
     blobRepository: FileBlobRepository? = null,
     aiRepository: AiRepository? = null,
     onOpenAiPrompt: ((subject: String?, topic: String?, prompt: String) -> Unit)? = null,
+    /** امتحان من كتاب بوتي: بتبعت بيانات الكتاب ومسار النسخة المنزّلة لفوق عشان يتولّد الأسئلة. */
+    onQuizBotBook: ((
+        title: String,
+        description: String,
+        category: String,
+        section: String,
+        uriString: String,
+    ) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -365,6 +374,7 @@ fun LibraryScreen(
                 BotLibraryTab(
                     onNotify = onNotify,
                     onOpenLocalPdf = { viewingLocalPdf = it },
+                    onQuizBook = onQuizBotBook,
                 )
             } else {
                 LazyColumn(
@@ -1084,9 +1094,17 @@ private object BotCatalogueApi {
 private fun ColumnScope.BotLibraryTab(
     onNotify: (String) -> Unit,
     onOpenLocalPdf: (LocalPdfItem) -> Unit,
+    onQuizBook: ((
+        title: String,
+        description: String,
+        category: String,
+        section: String,
+        uriString: String,
+    ) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var quizAfterDownload by remember { mutableStateOf<String?>(null) }
 
     // المقدمة بتظهر مرة واحدة بس في أول استخدام، وبعد كده التاب بيفتح على قائمة الكتب على طول.
     val botPrefs = remember(context) {
@@ -1141,7 +1159,18 @@ private fun ColumnScope.BotLibraryTab(
                         savedBooks = (listOf(saved) + savedBooks.filterNot { it.id == saved.id })
                         BotDownloadsStore.save(context, savedBooks)
                         onNotify("تم تنزيل «${saved.title}» في مجلد التنزيلات")
-                        onOpenLocalPdf(LocalPdfItem(uriString = saved.uriString, title = saved.title))
+                        if (quizAfterDownload == saved.id) {
+                            quizAfterDownload = null
+                            onQuizBook?.invoke(
+                                saved.title,
+                                book.description,
+                                book.categoryName,
+                                book.sectionName,
+                                saved.uriString,
+                            )
+                        } else {
+                            onOpenLocalPdf(LocalPdfItem(uriString = saved.uriString, title = saved.title))
+                        }
                     }
                     .onFailure { error ->
                         if (error is BotBookTooBigException) {
@@ -1179,6 +1208,25 @@ private fun ColumnScope.BotLibraryTab(
             storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             startDownload(book)
+        }
+    }
+
+    // امتحان من الكتاب: لو النسخة مش منزّلة، بننزّلها الأول وبعدين نبدأ الأسئلة.
+    val startQuiz: (BotBook) -> Unit = { book ->
+        val saved = savedBooks.firstOrNull { it.id == book.id }
+        when {
+            saved != null -> onQuizBook?.invoke(
+                book.title,
+                book.description,
+                book.categoryName,
+                book.sectionName,
+                saved.uriString,
+            )
+            downloadingId == null -> {
+                quizAfterDownload = book.id
+                requestDownload(book)
+            }
+            else -> onNotify("استنى التنزيل اللي شغال يخلص الأول.")
         }
     }
 
@@ -1430,6 +1478,11 @@ private fun ColumnScope.BotLibraryTab(
                             savedBooks.firstOrNull { it.id == book.id }?.let(openSaved)
                         },
                         onOpenInBot = { openInBot(book) },
+                        onQuiz = if (onQuizBook != null) {
+                            { startQuiz(book) }
+                        } else {
+                            null
+                        },
                     )
                 }
             }
@@ -1447,6 +1500,7 @@ private fun BotBookCard(
     onDownload: () -> Unit,
     onOpen: () -> Unit,
     onOpenInBot: () -> Unit,
+    onQuiz: (() -> Unit)? = null,
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -1527,6 +1581,21 @@ private fun BotBookCard(
                     Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("تنزيل", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // اختبر نفسك من الكتاب ده: الأسئلة بتتولّد من محتواه عن طريق الذكاء الاصطناعي.
+            if (onQuiz != null && !book.isVideo) {
+                OutlinedButton(
+                    onClick = onQuiz,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) {
+                    Icon(Icons.Filled.Quiz, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("اختبرني في الكتاب", fontWeight = FontWeight.Bold)
                 }
             }
         }
