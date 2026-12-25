@@ -347,6 +347,31 @@ class AiRepository {
     private val primaryBookQuizModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, bookQuizSchema) }
     private val essayGradeModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, essayGradeSchema) }
 
+    // ===== خطة مذاكرة اليوم =====
+
+    private val dailyPlanSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "headline" to Schema.string(description = "Short Arabic headline for today's plan, one line"),
+                "tip" to Schema.string(description = "One short practical Arabic study tip for today"),
+                "tasks" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "subject" to Schema.string(description = "Arabic subject name, must be one of the subjects given"),
+                            "topic" to Schema.string(description = "Specific Arabic topic or lesson title to study"),
+                            "minutes" to Schema.integer(description = "Minutes for this task, between 20 and 90"),
+                            "reason" to Schema.string(description = "Short Arabic reason why this task today"),
+                        ),
+                    ),
+                    description = "Six to eight tasks that add up to roughly the daily goal",
+                ),
+            ),
+        )
+    }
+
+    private val dailyPlanModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, dailyPlanSchema) }
+    private val dailyPlanFastModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, dailyPlanSchema) }
+
     // ===== أسئلة من صور صفحات الكتاب =====
 
     private val bookPagesQuizSchema by lazy {
@@ -995,6 +1020,104 @@ class AiRepository {
             return Result.failure(lastFailure ?: IllegalStateException("تعذر توليد أسئلة من صفحات الكتاب."))
         }
         return Result.success(unique)
+    }
+
+    /**
+     * خطة مذاكرة لليوم من منهجه الحقيقي: مواده، متراكمه، وآخر 7 أيام من مذاكرته.
+     * مفيش اختراع لعدد أيام متبقي لو الطالب محدّدش تاريخ الامتحان.
+     */
+    suspend fun generateDailyPlan(
+        track: String,
+        subjects: List<String>,
+        examDaysLeft: Long?,
+        pendingLessons: List<BacklogLesson>,
+        lastSevenDaysMinutes: List<Pair<Long, Long>>,
+        dailyGoalMinutes: Long,
+    ): Result<DailyPlan> {
+        return try {
+            val subjectList = subjects.filter { it.isNotBlank() }.distinct().take(12)
+            if (subjectList.isEmpty()) {
+                return Result.failure(IllegalStateException("مفيش مواد معروفة عشان نبني عليها خطة."))
+            }
+            val studiedTotal = lastSevenDaysMinutes.sumOf { it.second }
+            val studiedDays = lastSevenDaysMinutes.count { it.second > 0L }
+            val prompt = buildString {
+                appendLine("أنت مخطط مذاكرة لطالب بكالوريا. اكتب خطة مذاكرة ليوم واحد بس، واقعية وقابلة للتنفيذ.")
+                appendLine("الشعبة: ${track.ifBlank { "غير محددة" }}.")
+                appendLine("المواد المتاحة: ${subjectList.joinToString("، ")}.")
+                appendLine("هدف الطالب اليومي: $dailyGoalMinutes دقيقة تقريباً.")
+                if (examDaysLeft != null) {
+                    appendLine("باقي $examDaysLeft يوم على الامتحان.")
+                } else {
+                    appendLine("الطالب لسه محددش تاريخ الامتحان، فمتبنيش الخطة على عدد أيام متبقي.")
+                }
+                appendLine("آخر 7 أيام: ذاكر $studiedDays يوم بإجمالي $studiedTotal دقيقة.")
+                if (pendingLessons.isNotEmpty()) {
+                    appendLine("دروسه المتراكمة (الأهم الأول):")
+                    pendingLessons.take(10).forEach { lesson ->
+                        appendLine("- ${lesson.subject}: ${lesson.title} (أولوية ${lesson.priorityEnum.labelAr})")
+                    }
+                }
+                appendLine("شروط:")
+                appendLine("- من 6 لـ 8 مهام، ومجموع دقايقها قريب من هدفه اليومي.")
+                appendLine("- كل مهمة بمادة من المواد اللي فوق، وموضوع محدد مش كلام عام.")
+                appendLine("- لو فيه متراكم، ابدأ بيه؛ ولو مذاكرته ضعيفة في مادة الأسبوع اللي فات، إدّيها وزن أكبر.")
+                appendLine("- سطر واحد لكل مهمة يوضح ليه النهاردة.")
+                appendLine("- كله بالعربي الفصيح والمختصر.")
+            }
+            val jsonString = runWithFallback(
+                firstModel = dailyPlanModel,
+                secondModel = dailyPlanFastModel,
+                firstTimeoutMs = PRIMARY_TIMEOUT_MS,
+                secondTimeoutMs = FAST_JSON_TIMEOUT_MS,
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+            if (jsonString.isBlank()) {
+                return Result.failure(IllegalStateException("لم يُرجع النموذج خطة."))
+            }
+            val root = JSONObject(jsonString)
+            val tasksArray = root.optJSONArray("tasks") ?: return Result.failure(IllegalStateException("الخطة رجعت فاضية."))
+            val tasks = buildList {
+                for (i in 0 until tasksArray.length()) {
+                    val obj = tasksArray.optJSONObject(i) ?: continue
+                    val subject = obj.optString("subject", "").trim().take(60)
+                    val topic = obj.optString("topic", "").trim().take(160)
+                    if (subject.isBlank() || topic.isBlank()) continue
+                    add(
+                        DailyPlanTask(
+                            subject = subject,
+                            topic = topic,
+                            minutes = obj.optInt("minutes", 30).coerceIn(15, 120).toLong(),
+                            reason = obj.optString("reason", "").trim().take(200),
+                        ),
+                    )
+                }
+            }.take(10)
+            if (tasks.isEmpty()) {
+                return Result.failure(IllegalStateException("الخطة رجعت من غير مهام صالحة."))
+            }
+            Result.success(
+                DailyPlan(
+                    epochDay = 0L,
+                    headline = root.optString("headline", "خطة النهاردة").trim().take(200),
+                    tip = root.optString("tip", "").trim().take(400),
+                    tasks = tasks,
+                ),
+            )
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Daily plan generation timed out", e)
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Daily plan generation failed: ${aiDiagnostic(e)}", e)
+            Result.failure(IllegalStateException(aiDiagnostic(e), e))
+        }
     }
 
     /** بيصحّح إجابة سؤال مقالي ويحدد الدرجة من 10 والنقاط اللي ناقصة. */

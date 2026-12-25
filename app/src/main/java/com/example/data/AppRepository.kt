@@ -509,6 +509,65 @@ class AppRepository(
         )
     }
 
+    /** خطة اليوم: مستند واحد لكل يوم تحت بيانات الطالب نفسه. */
+    fun observeDailyPlan(userId: String, epochDay: Long): Flow<DailyPlan?> = flow {
+        val path = "users/$userId/daily_plans/$epochDay"
+        emitAll(
+            db.collection("users").document(userId).collection("daily_plans")
+                .document(epochDay.toString())
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            DailyPlan::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                        )
+                    } else {
+                        null
+                    }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, userId)
+                    throw error
+                },
+        )
+    }
+
+    /** بيحفظ خطة اليوم. set() كامل عشان التعديل على مهمة واحدة يتبعت كله مرة واحدة. */
+    suspend fun saveDailyPlan(userId: String, plan: DailyPlan): Result<Unit> {
+        val path = "users/$userId/daily_plans/${plan.epochDay}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user mismatch" }
+            db.collection("users").document(uid).collection("daily_plans")
+                .document(plan.epochDay.toString())
+                .set(
+                    mapOf(
+                        "epochDay" to plan.epochDay,
+                        "headline" to plan.headline.take(200),
+                        "tip" to plan.tip.take(400),
+                        "tasks" to plan.tasks.take(12).map { task ->
+                            mapOf(
+                                "subject" to task.subject.take(60),
+                                "topic" to task.topic.take(160),
+                                "minutes" to task.minutes.coerceIn(5L, 180L),
+                                "reason" to task.reason.take(200),
+                                "done" to task.done,
+                            )
+                        },
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun logStudySession(
         userId: String,
         subject: String,

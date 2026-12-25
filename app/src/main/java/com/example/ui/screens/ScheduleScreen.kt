@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
@@ -53,18 +55,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.data.AiScheduleSuggestion
 import com.example.data.BaccalaureateDefaults
 import com.example.data.BacklogLesson
+import com.example.data.DailyPlan
 import com.example.data.LessonStatus
 import com.example.data.ScheduleItem
 import com.example.data.ScheduleStatus
 import com.example.data.UiState
 import com.example.ui.components.SubjectChipBadge
+import com.example.utils.currentEpochDay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +86,14 @@ fun ScheduleScreen(
     onGenerateAiPlan: (List<BacklogLesson>, Long) -> Unit,
     onImportAiPlan: (List<AiScheduleSuggestion>) -> Unit,
     onClearAiPlan: () -> Unit,
+    dailyPlan: DailyPlan?,
+    planLoading: Boolean,
+    planGenerating: Boolean,
+    planError: String?,
+    examDateEpochDays: Long,
+    onGenerateDailyPlan: () -> Unit,
+    onTogglePlanTask: (Int) -> Unit,
+    onSetExamDate: (Long) -> Unit,
 ) {
     var selectedDay by remember { mutableIntStateOf(1) }
     var showAddSheet by remember { mutableStateOf(false) }
@@ -118,6 +132,19 @@ fun ScheduleScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                item {
+                    DailyPlanCard(
+                        plan = dailyPlan,
+                        loading = planLoading,
+                        generating = planGenerating,
+                        error = planError,
+                        examDateEpochDays = examDateEpochDays,
+                        onGenerate = onGenerateDailyPlan,
+                        onToggleTask = onTogglePlanTask,
+                        onSetExamDate = onSetExamDate,
+                    )
+                }
+
                 item {
                     Column {
                         Text(
@@ -602,6 +629,256 @@ private fun AddScheduleSheet(
                     .height(48.dp)
                     .testTag("save_schedule_button"),
             ) { Text("حفظ الحصة") }
+        }
+    }
+}
+
+
+/**
+ * كارت «خطة النهاردة»: بيقرأ خطة اليوم المحفوظة، وبيعرض المهام اللي المستخدم بيعلّم عليها،
+ * ولو مفيش تاريخ امتحان بيطلبه هنا نفسه بدل ما يخترع مدة من عنده.
+ */
+@Composable
+private fun DailyPlanCard(
+    plan: DailyPlan?,
+    loading: Boolean,
+    generating: Boolean,
+    error: String?,
+    examDateEpochDays: Long,
+    onGenerate: () -> Unit,
+    onToggleTask: (Int) -> Unit,
+    onSetExamDate: (Long) -> Unit,
+) {
+    val todayEpoch = remember { currentEpochDay() }
+    val daysLeft = if (examDateEpochDays > 0L) (examDateEpochDays - todayEpoch).coerceAtLeast(0L) else null
+    var daysText by remember { mutableStateOf("") }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("daily_plan_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.EventNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "خطة النهاردة",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "على حسب متراكمك وآخر 7 أيام",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (daysLeft != null) {
+                    Text(
+                        text = "فاضل $daysLeft يوم",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+
+            when {
+                plan != null -> {
+                    if (plan.headline.isNotBlank()) {
+                        Text(
+                            text = plan.headline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        text = "${plan.doneCount} من ${plan.tasks.size} مهام • ${plan.totalMinutes} دقيقة",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    plan.tasks.forEachIndexed { index, task ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onToggleTask(index) }
+                                .padding(vertical = 8.dp, horizontal = 6.dp)
+                                .testTag("plan_task_$index"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (task.done) {
+                                    Icons.Filled.CheckCircle
+                                } else {
+                                    Icons.Filled.RadioButtonUnchecked
+                                },
+                                contentDescription = if (task.done) "تم" else "لسه",
+                                tint = if (task.done) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = task.subject,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = task.topic,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textDecoration = if (task.done) TextDecoration.LineThrough else TextDecoration.None,
+                                )
+                                if (task.reason.isNotBlank()) {
+                                    Text(
+                                        text = task.reason,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${task.minutes} د",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (plan.tip.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = plan.tip,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onGenerate,
+                        enabled = !generating,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("regenerate_daily_plan_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        if (generating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("بنعمل خطة جديدة...")
+                        } else {
+                            Text("خطة جديدة")
+                        }
+                    }
+                }
+
+                loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "بنجهّز خطة النهاردة...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                else -> {
+                    if (error != null) {
+                        Text(
+                            text = error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (daysLeft == null) {
+                        Text(
+                            text = "حدّد فاضل كام يوم على الامتحان عشان الخطة تبقى على أساسه.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = daysText,
+                                onValueChange = { daysText = it.filter(Char::isDigit).take(3) },
+                                label = { Text("فاضل كام يوم؟") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("plan_exam_days_field"),
+                            )
+                            Button(
+                                onClick = {
+                                    val days = daysText.toLongOrNull()?.coerceIn(1L, 730L)
+                                    if (days != null) onSetExamDate(todayEpoch + days)
+                                },
+                                enabled = daysText.toLongOrNull() != null,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.testTag("plan_exam_days_save"),
+                            ) {
+                                Text("حفظ")
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = onGenerate,
+                        enabled = !generating,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("generate_daily_plan_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        if (generating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text("بنجهّز الخطة...")
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(if (error != null) "حاول تاني" else "اعمل خطة النهاردة")
+                        }
+                    }
+                }
+            }
         }
     }
 }

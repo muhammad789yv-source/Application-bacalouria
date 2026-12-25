@@ -152,6 +152,33 @@ data class StudySession(
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
+/** مهمة واحدة في خطة مذاكرة اليوم. */
+@Keep
+@IgnoreExtraProperties
+data class DailyPlanTask(
+    val subject: String = "",
+    val topic: String = "",
+    val minutes: Long = 30L,
+    val reason: String = "",
+    val done: Boolean = false,
+)
+
+/** خطة مذاكرة يوم واحد، متخزنة باسم رقم اليوم عشان تفضل موجودة لو قفل التطبيق. */
+@Keep
+@IgnoreExtraProperties
+data class DailyPlan(
+    @DocumentId val id: String = "",
+    val epochDay: Long = 0L,
+    val headline: String = "",
+    val tip: String = "",
+    val tasks: List<DailyPlanTask> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val totalMinutes: Long get() = tasks.sumOf { it.minutes }
+    val doneCount: Int get() = tasks.count { it.done }
+}
+
 /**
  * تجميع جلسات المذاكرة بالأيام. شاشة اليوم وملف الطالب والتقرير الأسبوعي
  * كلهم بيستخدموا الحساب ده، عشان الأرقام تبقى واحدة في كل مكان.

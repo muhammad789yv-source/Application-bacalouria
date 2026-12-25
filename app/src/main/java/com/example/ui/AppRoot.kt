@@ -260,6 +260,10 @@ fun AppRoot(
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
     val isPrimaryOwner by mainViewModel.isPrimaryOwner.collectAsStateWithLifecycle()
     val snackbarMessage by mainViewModel.snackbarMessage.collectAsStateWithLifecycle()
+    val dailyPlan by mainViewModel.dailyPlan.collectAsStateWithLifecycle()
+    val planLoading by mainViewModel.planLoading.collectAsStateWithLifecycle()
+    val planGenerating by mainViewModel.planGenerating.collectAsStateWithLifecycle()
+    val planError by mainViewModel.planError.collectAsStateWithLifecycle()
 
     LaunchedEffect(isAdmin) {
         communityViewModel.setAdminAccess(isAdmin)
@@ -347,6 +351,11 @@ fun AppRoot(
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
     // كتاب بوتي اللي الطالب عايز يمتحن فيه: بنفتح شاشة التحديات وهي بتسأله ٢٠ ولا ٤٠ سؤال.
     var pendingBookQuiz by remember { mutableStateOf<BookSource?>(null) }
+    // لو التطبيق فتح قبل نص الليل وفضل مفتوح بعده، الخطة تتبع اليوم الجديد.
+    LaunchedEffect(currentTab) {
+        if (currentTab == AppTab.SCHEDULE) mainViewModel.refreshPlanDay()
+    }
+
 
     // تحديات الطلبة شاشة كاملة فوق التطبيق.
     if (showChallenges) {
@@ -572,6 +581,14 @@ fun AppRoot(
                 onGenerateAiPlan = { pending, goal -> aiViewModel.generateRecoverySchedule(pending, goal) },
                 onImportAiPlan = { suggestions -> mainViewModel.importAiSchedule(suggestions) },
                 onClearAiPlan = { aiViewModel.clearSchedulePlan() },
+                dailyPlan = dailyPlan,
+                planLoading = planLoading,
+                planGenerating = planGenerating,
+                planError = planError,
+                examDateEpochDays = profile?.examDateEpochDays ?: 0L,
+                onGenerateDailyPlan = { mainViewModel.generateTodayPlan() },
+                onTogglePlanTask = { index -> mainViewModel.togglePlanTask(index) },
+                onSetExamDate = { epochDays -> mainViewModel.setExamDate(epochDays) },
             )
 
             AppTab.FORUM -> ForumScreen(
