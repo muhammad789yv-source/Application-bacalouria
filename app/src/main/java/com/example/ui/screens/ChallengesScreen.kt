@@ -111,6 +111,25 @@ fun ChallengesScreen(
         seconds: Long,
         onFinished: (Boolean) -> Unit,
     ) -> Unit,
+    onSaveDraft: (
+        subject: String,
+        topic: String,
+        challengerName: String,
+        opponentName: String,
+        visibility: String,
+        timeLimitMinutes: Long,
+        pointsPerQuestion: Long,
+        questions: List<ChallengeQuestion>,
+        onSaved: (String) -> Unit,
+    ) -> Unit,
+    onFinishDraft: (
+        challengeId: String,
+        score: Long,
+        points: Long,
+        seconds: Long,
+        visibility: String,
+        onFinished: (String) -> Unit,
+    ) -> Unit,
     onJoinByCode: (String, (Challenge) -> Unit) -> Unit,
     onDeleteChallenge: (String) -> Unit,
     onNotify: (String) -> Unit,
@@ -132,6 +151,7 @@ fun ChallengesScreen(
     var playTarget by remember { mutableStateOf<Challenge?>(null) }
     var lastResult by remember { mutableStateOf<ChallengeResult?>(null) }
     var publishedCode by remember { mutableStateOf<String?>(null) }
+    var draftId by remember { mutableStateOf<String?>(null) }
 
     fun backToList() {
         mode = "list"
@@ -139,6 +159,7 @@ fun ChallengesScreen(
         playTarget = null
         lastResult = null
         publishedCode = null
+        draftId = null
         // بنسيب رسالة الخطأ ظاهرة، عشان لو الكتابة اترفضت يشوف السبب حتى بعد ما يرجع للقايمة.
     }
 
@@ -213,6 +234,17 @@ fun ChallengesScreen(
                             playQuestions = questions
                             playTarget = null
                             mode = "play"
+                            // بنحفظ مسودة فوراً، عشان لو التطبيق قفل في النص الأسئلة تفضل موجودة.
+                            onSaveDraft(
+                                subject,
+                                topic,
+                                myName,
+                                friendName,
+                                if (friendOnly) "FRIEND" else "PUBLIC",
+                                10L,
+                                10L,
+                                questions,
+                            ) { id -> draftId = id }
                         }
                     },
                 )
@@ -223,6 +255,16 @@ fun ChallengesScreen(
                         playQuestions = manualQuestions
                         playTarget = null
                         mode = "play"
+                        onSaveDraft(
+                            subject,
+                            topic,
+                            myName,
+                            friendName,
+                            if (friendOnly) "FRIEND" else "PUBLIC",
+                            10L,
+                            10L,
+                            manualQuestions,
+                        ) { id -> draftId = id }
                     },
                 )
 
@@ -232,27 +274,41 @@ fun ChallengesScreen(
                     onCancel = { backToList() },
                     onFinished = { score, points, seconds ->
                         val target = playTarget
-                        if (target == null) {
-                            onPublishChallenge(
-                                subject,
-                                topic,
-                                myName,
-                                friendName,
-                                if (friendOnly) "FRIEND" else "PUBLIC",
-                                10L,
-                                playQuestions,
-                                score,
-                                points,
-                                seconds,
-                            ) { newId ->
-                                publishedCode = newId
-                                lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, null)
-                                mode = "done"
+                        val draft = draftId
+                        val publishAs = if (friendOnly) "FRIEND" else "PUBLIC"
+                        fun finishPublished(newId: String) {
+                            draftId = null
+                            publishedCode = newId
+                            lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, null)
+                            mode = "done"
+                        }
+                        when {
+                            // بنكمل مسودة (سواء اللي اتفتحت من القايمة أو اللي اتحفظت دلوقتي)
+                            target != null && target.createdBy == currentUserId -> {
+                                onFinishDraft(target.id, score, points, seconds, publishAs) { newId -> finishPublished(newId) }
                             }
-                        } else {
-                            onAcceptChallenge(target, score, points, seconds) { won ->
-                                lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, won)
-                                mode = "done"
+                            target != null -> {
+                                onAcceptChallenge(target, score, points, seconds) { won ->
+                                    lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, won)
+                                    mode = "done"
+                                }
+                            }
+                            draft != null -> {
+                                onFinishDraft(draft, score, points, seconds, publishAs) { newId -> finishPublished(newId) }
+                            }
+                            else -> {
+                                onPublishChallenge(
+                                    subject,
+                                    topic,
+                                    myName,
+                                    friendName,
+                                    publishAs,
+                                    10L,
+                                    playQuestions,
+                                    score,
+                                    points,
+                                    seconds,
+                                ) { newId -> finishPublished(newId) }
                             }
                         }
                     },
@@ -577,6 +633,13 @@ private fun ChallengeCard(
                     )
                 }
 
+                challenge.status == "DRAFT" -> Text(
+                    text = "مسودة — لسه ما خلصتش التحدي",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Bold,
+                )
+
                 isMine -> Text(
                     text = "مستني صاحبك يدخل بالكود",
                     style = MaterialTheme.typography.labelSmall,
@@ -587,6 +650,15 @@ private fun ChallengeCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isMine && challenge.status == "DRAFT") {
+                    Button(
+                        onClick = onPlay,
+                        enabled = !isSubmitting,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("كمّل التحدي")
+                    }
+                }
                 if (!isMine && challenge.status == "OPEN") {
                     Button(
                         onClick = onPlay,

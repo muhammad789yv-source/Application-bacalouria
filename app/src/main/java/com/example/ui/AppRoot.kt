@@ -384,6 +384,29 @@ fun AppRoot(
                     onFinished = onFinished,
                 )
             },
+            onSaveDraft = { subject, topic, challengerName, opponentName, visibility, timeLimit, pointsPerQuestion, questions, onSaved ->
+                challengeViewModel.saveDraft(
+                    subject = subject,
+                    topic = topic,
+                    challengerName = challengerName,
+                    opponentName = opponentName,
+                    visibility = visibility,
+                    timeLimitMinutes = timeLimit,
+                    pointsPerQuestion = pointsPerQuestion,
+                    questions = questions,
+                    onSaved = onSaved,
+                )
+            },
+            onFinishDraft = { challengeId, score, points, seconds, visibility, onFinished ->
+                challengeViewModel.finishDraft(
+                    challengeId = challengeId,
+                    score = score,
+                    points = points,
+                    elapsedSeconds = seconds,
+                    visibility = visibility,
+                    onFinished = onFinished,
+                )
+            },
             onJoinByCode = { code, onFound -> challengeViewModel.joinByCode(code, onFound) },
             onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
             onNotify = { mainViewModel.showMessage(it) },

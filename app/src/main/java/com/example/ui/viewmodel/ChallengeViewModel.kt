@@ -69,6 +69,7 @@ class ChallengeViewModel(
     ) {
         if (_isGenerating.value) return
         if (topic.trim().isEmpty()) {
+            _lastError.value = "اكتب موضوع التحدي الأول عشان الذكاء الاصطناعي يكتب الأسئلة."
             onNotify("اكتب موضوع التحدي الأول عشان الذكاء الاصطناعي يكتب الأسئلة.")
             return
         }
@@ -151,6 +152,75 @@ class ChallengeViewModel(
         }
     }
 
+    /**
+     * بتحفظ المسودة أول ما الأسئلة تتولد، عشان لو التطبيق قفل في نص التحدي
+     * الأسئلة تفضل موجودة ويقدر يكمّل من القايمة.
+     */
+    fun saveDraft(
+        subject: String,
+        topic: String,
+        challengerName: String,
+        opponentName: String,
+        visibility: String,
+        timeLimitMinutes: Long,
+        pointsPerQuestion: Long,
+        questions: List<ChallengeQuestion>,
+        onSaved: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            repository.createChallenge(
+                title = "",
+                subject = subject,
+                topic = topic,
+                challengerName = challengerName,
+                opponentName = opponentName,
+                visibility = visibility,
+                timeLimitMinutes = timeLimitMinutes,
+                pointsPerQuestion = pointsPerQuestion,
+                questions = questions,
+                score = 0L,
+                points = 0L,
+                elapsedSeconds = 0L,
+                status = "DRAFT",
+            ).onSuccess { draftId ->
+                onSaved(draftId)
+            }.onFailure { err ->
+                // مش مشكلة كبيرة: لو المسودة اتحفظتش، النتيجة بتتحفظ في الآخر زي الأول.
+                _lastError.value = null
+            }
+        }
+    }
+
+    /** بيكمّل المسودة بعد اللعب ويحوّلها لتحدي مفتوح بكود الدعوة. */
+    fun finishDraft(
+        challengeId: String,
+        score: Long,
+        points: Long,
+        elapsedSeconds: Long,
+        visibility: String,
+        onFinished: (String) -> Unit,
+    ) {
+        if (_isSubmitting.value) return
+        _lastError.value = null
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            try {
+                repository.finishDraft(challengeId, score, points, elapsedSeconds, visibility)
+                    .onSuccess {
+                        onNotify("تم نشر التحدي! ابعت الكود لصاحبك.")
+                        onFinished(challengeId)
+                    }
+                    .onFailure { err ->
+                        val message = err.localizedMessage ?: friendlyArabicFirestoreError(err)
+                        _lastError.value = message
+                        onNotify(message)
+                    }
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
     fun acceptChallenge(
         challenge: Challenge,
         displayName: String,
@@ -192,6 +262,7 @@ class ChallengeViewModel(
             .substringAfterLast(':')
             .trim()
         if (clean.isEmpty()) {
+            _lastError.value = "الصق كود الدعوة الأول."
             onNotify("الصق كود الدعوة الأول.")
             return
         }
@@ -205,11 +276,15 @@ class ChallengeViewModel(
                             onNotify("مفيش تحدّي بالكود ده.")
                         }
 
-                        challenge.createdBy == currentUserId ->
+                        challenge.createdBy == currentUserId -> {
+                            _lastError.value = "ده تحديك انت، ابعت الكود لصاحبك."
                             onNotify("ده تحديك انت، ابعت الكود لصاحبك.")
+                        }
 
-                        challenge.opponentId.isNotBlank() ->
+                        challenge.opponentId.isNotBlank() -> {
+                            _lastError.value = "التحدي ده اتقبل خلاص من طالب تاني."
                             onNotify("التحدي ده اتقبل خلاص.")
+                        }
 
                         else -> onFound(challenge)
                     }
@@ -226,7 +301,11 @@ class ChallengeViewModel(
         viewModelScope.launch {
             repository.deleteChallenge(challengeId)
                 .onSuccess { onNotify("تم حذف التحدي.") }
-                .onFailure { err -> onNotify(err.localizedMessage ?: friendlyArabicFirestoreError(err)) }
+                .onFailure { err ->
+                    val message = err.localizedMessage ?: friendlyArabicFirestoreError(err)
+                    _lastError.value = message
+                    onNotify(message)
+                }
         }
     }
 }

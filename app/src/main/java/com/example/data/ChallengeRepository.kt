@@ -124,6 +124,7 @@ class ChallengeRepository(
         score: Long,
         points: Long,
         elapsedSeconds: Long,
+        status: String = "OPEN",
     ): Result<String> {
         var path = "challenges"
         return try {
@@ -155,7 +156,7 @@ class ChallengeRepository(
                 "pointsPerQuestion" to pointsPerQuestion.coerceIn(1L, 100L),
                 "createdBy" to uid,
                 "createdByName" to cleanChallenger,
-                "status" to "OPEN",
+                "status" to if (status == "DRAFT") "DRAFT" else "OPEN",
                 "challengerScore" to safeScore,
                 "challengerPoints" to safePoints,
                 "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
@@ -177,7 +178,8 @@ class ChallengeRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            val wanted = if (visibility == "FRIEND") "FRIEND" else "PUBLIC"
+            // المسودة بتبقى خاصة دايماً، عشان متظهرش لحد قبل ما صاحبها يخلّصها.
+            val wanted = if (status == "DRAFT") "FRIEND" else if (visibility == "FRIEND") "FRIEND" else "PUBLIC"
             // المحاولة الأولى: التحدي بنوع الظهور، وده اللي بتقبله القواعد الجديدة.
             try {
                 ref.set(payload + ("visibility" to wanted)).await()
@@ -253,6 +255,40 @@ class ChallengeRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * إكمال مسودة: صاحب التحدي بيسجل نتيجته والمسودة بتتحول لتحدي مفتوح.
+     * القواعد بتسمح بالتحديث ده لصاحب التحدي بس، وبنفس الحقول دي بالظبط.
+     */
+    suspend fun finishDraft(
+        challengeId: String,
+        score: Long,
+        points: Long,
+        elapsedSeconds: Long,
+        visibility: String,
+    ): Result<Unit> {
+        val path = "challenges/$challengeId"
+        return try {
+            requireUserId()
+            val safeScore = score.coerceIn(0L, 10L)
+            val safePoints = points.coerceIn(0L, 50_000L)
+            val updates = hashMapOf<String, Any>(
+                "status" to "OPEN",
+                "visibility" to if (visibility == "FRIEND") "FRIEND" else "PUBLIC",
+                "challengerScore" to safeScore,
+                "challengerPoints" to safePoints,
+                "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            challenges.document(challengeId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(IllegalStateException("تعذر حفظ نتيجة التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
         }
     }
 
