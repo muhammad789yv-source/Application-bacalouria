@@ -4,8 +4,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,10 +13,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.AppRoot
+import com.example.update.AppUpdater
+import com.example.update.UpdateInfo
 import com.example.ui.auth.AuthScreen
 import com.example.ui.theme.BaccalaureateTheme
 import com.example.utils.AppPreferences
@@ -47,11 +50,8 @@ import com.example.utils.configureAppCheck
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -158,111 +158,95 @@ private fun CrashReportHost() {
     )
 }
 
-private data class UpdateInfo(val versionCode: Int, val downloadUrl: String)
-
-private object AppUpdater {
-
-    private const val RELEASE_API =
-        "https://api.github.com/repos/muhammad789yv-source/Application-bacalouria/releases/latest"
-    private const val USER_AGENT = "BaccalaureateTracker"
-    private val VERSION_CODE_REGEX = Regex("versionCode\\s*:\\s*(\\d+)")
-
-    suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        var found: UpdateInfo? = null
-        try {
-            connection = (URL(RELEASE_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-            if (connection.responseCode in 200..299) {
-                val body = connection.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val remoteCode = VERSION_CODE_REGEX
-                    .find(json.optString("body"))
-                    ?.groupValues
-                    ?.getOrNull(1)
-                    ?.toIntOrNull()
-                if (remoteCode != null && remoteCode > BuildConfig.VERSION_CODE) {
-                    val assets = json.optJSONArray("assets")
-                    if (assets != null) {
-                        var index = 0
-                        while (index < assets.length() && found == null) {
-                            val asset = assets.optJSONObject(index)
-                            if (asset != null) {
-                                val name = asset.optString("name")
-                                val url = asset.optString("browser_download_url")
-                                if (name.endsWith(".apk", true) && url.startsWith("https://")) {
-                                    found = UpdateInfo(remoteCode, url)
-                                }
-                            }
-                            index++
-                        }
-                    }
-                    if (found == null) {
-                        val htmlUrl = json.optString("html_url")
-                        if (htmlUrl.startsWith("https://")) {
-                            found = UpdateInfo(remoteCode, htmlUrl)
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            found = null
-        } finally {
-            connection?.disconnect()
-        }
-        found
-    }
-
-    fun openDownload(activity: Activity, url: String) {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            activity.startActivity(intent)
-        } catch (_: Exception) {
-            // Silently ignore if no browser/downloader is available.
-        }
-    }
-}
-
 @Composable
 private fun UpdateCheckHost(activity: Activity) {
+    val scope = rememberCoroutineScope()
     var available by remember { mutableStateOf<UpdateInfo?>(null) }
     var dismissed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var waitingForPermission by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        available = AppUpdater.check()
+        available = AppUpdater.checkForUpdate()
+    }
+
+    fun downloadAndInstall(info: UpdateInfo) {
+        if (busy) return
+        busy = true
+        status = "بيتنزّل التحديث… استنى شوية."
+        scope.launch {
+            val apk = AppUpdater.downloadApk(activity, info)
+            busy = false
+            if (apk == null) {
+                status = "التنزيل ما نجحش. اتأكد من النت وجرّب تاني."
+                return@launch
+            }
+            status = null
+            try {
+                AppUpdater.installApk(activity, apk)
+            } catch (_: Exception) {
+                status = "تعذر فتح مثبّت التطبيق."
+            }
+        }
+    }
+
+    // بعد ما يرجع من شاشة السماح بالتثبيت، نكمّل لوحدنا من غير ما يدوس تاني.
+    LaunchedEffect(waitingForPermission) {
+        if (!waitingForPermission) return@LaunchedEffect
+        while (waitingForPermission) {
+            if (AppUpdater.canInstall(activity)) {
+                waitingForPermission = false
+                available?.let { downloadAndInstall(it) }
+                break
+            }
+            delay(700L)
+        }
     }
 
     val update = available
     if (update == null || dismissed) return
 
     AlertDialog(
-        onDismissRequest = { dismissed = true },
+        onDismissRequest = { if (!busy) dismissed = true },
         title = { Text("تحديث جديد متاح") },
         text = {
-            Text("توجد نسخة أحدث من التطبيق (إصدار #${update.versionCode}). يمكنك تنزيلها الآن دون فقدان بياناتك.")
+            Column {
+                Text(
+                    "نسخة أحدث من التطبيق (إصدار #${update.versionCode}). " +
+                        "هتتنزّل وتتثبّت من جوه التطبيق، وبياناتك بتفضل زي ما هي.",
+                )
+                val message = status
+                if (message != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(message, style = MaterialTheme.typography.bodySmall)
+                }
+                if (busy) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
         },
         confirmButton = {
             TextButton(
+                enabled = !busy,
                 onClick = {
-                    dismissed = true
-                    AppUpdater.openDownload(activity, update.downloadUrl)
+                    if (AppUpdater.canInstall(activity)) {
+                        downloadAndInstall(update)
+                    } else {
+                        status = "اسمح للتطبيق بتثبيت التطبيقات، وهنكمّل لوحدنا أول ما ترجع."
+                        waitingForPermission = true
+                        AppUpdater.openInstallPermissionSettings(activity)
+                    }
                 },
             ) {
-                Text("تنزيل التحديث")
+                Text(if (busy) "بيتنزّل…" else "تحديث الآن")
             }
         },
         dismissButton = {
-            TextButton(onClick = { dismissed = true }) {
-                Text("لاحقاً")
-            }
+            TextButton(
+                onClick = { if (!busy) dismissed = true },
+            ) { Text("لاحقاً") }
         },
     )
 }
