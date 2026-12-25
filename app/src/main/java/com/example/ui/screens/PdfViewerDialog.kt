@@ -108,6 +108,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 
 import androidx.compose.ui.platform.LocalView
@@ -141,6 +142,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private val PEN_COLORS = listOf(
     Color(0xFFDC2626), // أحمر
@@ -175,6 +177,9 @@ private const val LRM = "\u200E"
  * عشان النص الصغير في الكتب الممسوحة يفضل مقروء للموديل.
  */
 private const val AI_PAGE_RENDER_WIDTH_PX = 1600f
+
+/** أقصى وقت نستناه لعرض صفحة قبل ما نعتبره فشل، عشان السبينر ميفضلش معلق أبداً. */
+private const val RENDER_TIMEOUT_MS = 20_000L
 
 private val HIGHLIGHTER_COLORS = listOf(
     Color(0xFFFACC15), // أصفر
@@ -388,6 +393,12 @@ fun PdfViewerDialog(
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     var pageAspect by remember(uri) { mutableFloatStateOf(0f) }
     val localDensity = LocalDensity.current
+    // عرض بديل أول ما نرندر قبل ما صندوق الصفحة يتقاس: عرض الشاشة.
+    // من غيره الرندر كان بيستنى قياس صندوق مش موجود أصلاً، فيقف على «جاري عرض الصفحة…» للأبد.
+    val windowConfig = LocalConfiguration.current
+    val fallbackWidthPx = remember(windowConfig.screenWidthDp, localDensity) {
+        with(localDensity) { windowConfig.screenWidthDp.dp.roundToPx() }.coerceAtLeast(720)
+    }
 
     // In-reader AI Companion sheet
     var showAiSheet by remember { mutableStateOf(false) }
@@ -505,31 +516,28 @@ fun PdfViewerDialog(
         laserDrawing = false
         val targetIndex = currentPage.coerceIn(0, renderer.pageCount - 1)
         val baseRender = renderStep <= 1.05f
-        // لازم نستنى العرض الحقيقي المقاس. أول إطار بيفضل عرضه صفر، وكان بيخلّي الرندر
-        // يقع على حد 720 بكسل ويتخزن في الكاش، فالصفحة تفضل مغبّشة بعد كده.
-        if (containerSize.width <= 0) {
-            isLoading = true
-            return@LaunchedEffect
-        }
-        // بنرندر بعرض البكسل اللي الصفحة هتتعرض بيه فعلاً (عرض المساحة × التكبير)،
-        // بس بحد أقصى 3500 بكسل عشان الذاكرة ما تنفجرش على الأجهزة الضعيفة.
-        val targetWidthPx = (containerSize.width.toFloat() * zoomScale).coerceIn(720f, 3500f)
+        // بنرندر بعرض البكسل اللي الصفحة هتتعرض بيه فعلاً. لو القياس لسه مجاش بنستخدم
+        // عرض الشاشة كبديل، ولما القياس يوصل بيتعاد الرندر بدقة أدق.
+        val effectiveWidth = if (containerSize.width > 0) containerSize.width else fallbackWidthPx
+        val targetWidthPx = (effectiveWidth.toFloat() * zoomScale).coerceIn(720f, 3500f)
         val targetWidthInt = targetWidthPx.toInt()
-        val bitmap = withContext(Dispatchers.IO) {
-            val cached = if (baseRender) PdfPageCache.get(targetIndex, targetWidthInt) else null
-            if (cached != null) {
-                Result.success(cached)
-            } else {
-                var attempt = renderPdfPageResult(renderer, targetIndex, targetWidthPx)
-                // لو فشل الرندر بالعرض الكامل بنجرّب تاني بعرض أصغر قبل ما نعلن الفشل،
-                // لأن أشهر سبب للفشل هو إن الصورة كبيرة على الذاكرة.
-                if (attempt.isFailure && targetWidthPx > 900f) {
-                    attempt = renderPdfPageResult(renderer, targetIndex, 800f)
+        val bitmap = withTimeoutOrNull(RENDER_TIMEOUT_MS) {
+            withContext(Dispatchers.IO) {
+                val cached = if (baseRender) PdfPageCache.get(targetIndex, targetWidthInt) else null
+                if (cached != null) {
+                    Result.success(cached)
+                } else {
+                    var attempt = renderPdfPageResult(renderer, targetIndex, targetWidthPx)
+                    // لو فشل الرندر بالعرض الكامل بنجرّب تاني بعرض أصغر قبل ما نعلن الفشل،
+                    // لأن أشهر سبب للفشل هو إن الصورة كبيرة على الذاكرة.
+                    if (attempt.isFailure && targetWidthPx > 900f) {
+                        attempt = renderPdfPageResult(renderer, targetIndex, 800f)
+                    }
+                    attempt.onSuccess { if (baseRender) PdfPageCache.put(targetIndex, targetWidthInt, it) }
+                    attempt
                 }
-                attempt.onSuccess { if (baseRender) PdfPageCache.put(targetIndex, targetWidthInt, it) }
-                attempt
             }
-        }
+        } ?: Result.failure(IllegalStateException("انتهت مهلة عرض الصفحة."))
         bitmap.exceptionOrNull()?.let { err ->
             Log.e("PdfViewer", "تعذر رندر الصفحة ${targetIndex + 1}", err)
         }
@@ -948,7 +956,7 @@ fun PdfViewerDialog(
                             val baseWidth = if (containerSize.width > 0 && containerSize.height > 0) {
                                 containerSize.width.toFloat()
                             } else {
-                                1f
+                                fallbackWidthPx.toFloat()
                             }
                             val pageWidthPx = (baseWidth * zoomScale).coerceAtLeast(1f)
                             // ارتفاع الصفحة = العرض × نسبة الأبعاد. كانت مقسومة، فالصفحة كانت بتتحسب
