@@ -78,6 +78,7 @@ jobs:
           AndroidManifest.xml|app/src/main/AndroidManifest.xml
           file_paths.xml|app/src/main/res/xml/file_paths.xml
           strings.xml|app/src/main/res/values/strings.xml
+          google-services.json|app/google-services.json
           "
 
           while IFS='|' read -r source destination; do
