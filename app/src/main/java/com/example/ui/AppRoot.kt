@@ -282,6 +282,9 @@ fun AppRoot(
     val isGeneratingChallenge by challengeViewModel.isGenerating.collectAsStateWithLifecycle()
     val isSubmittingChallenge by challengeViewModel.isSubmitting.collectAsStateWithLifecycle()
     val challengeLastError by challengeViewModel.lastError.collectAsStateWithLifecycle()
+    val challengeStage by challengeViewModel.stage.collectAsStateWithLifecycle()
+    val challengeQuiz by challengeViewModel.quiz.collectAsStateWithLifecycle()
+    val challengeOutcome by challengeViewModel.outcome.collectAsStateWithLifecycle()
 
     val libraryBooksState by libraryViewModel.booksState.collectAsStateWithLifecycle()
     val savedBooksState by libraryViewModel.savedBooksState.collectAsStateWithLifecycle()
@@ -354,38 +357,39 @@ fun AppRoot(
             isGenerating = isGeneratingChallenge,
             isSubmitting = isSubmittingChallenge,
             lastError = challengeLastError,
+            stage = challengeStage,
+            quiz = challengeQuiz,
+            outcome = challengeOutcome,
             onClearError = { challengeViewModel.clearError() },
             onGenerateQuestions = { subject, topic, count, difficulty, onReady ->
                 challengeViewModel.generateQuestions(subject, topic, count, difficulty, onReady)
             },
-            onPublishChallenge = { subject, topic, challengerName, opponentName, visibility, timeLimit, questions, score, points, seconds, onPublished ->
-                challengeViewModel.publishChallenge(
+            onBeginCreatorQuiz = { subject, topic, challengerName, opponentName, visibility, timeLimit, pointsPerQuestion, questions ->
+                challengeViewModel.beginCreatorQuiz(
                     subject = subject,
                     topic = topic,
                     challengerName = challengerName,
                     opponentName = opponentName,
                     visibility = visibility,
                     timeLimitMinutes = timeLimit,
-                    pointsPerQuestion = 10L,
+                    pointsPerQuestion = pointsPerQuestion,
                     questions = questions,
-                    score = score,
-                    points = points,
-                    elapsedSeconds = seconds,
-                    onPublished = onPublished,
                 )
             },
-            onAcceptChallenge = { challenge, score, points, seconds, onFinished ->
-                challengeViewModel.acceptChallenge(
+            onResumeQuiz = { challenge -> challengeViewModel.resumeCreatorQuiz(challenge) },
+            onBeginOpponentQuiz = { challenge ->
+                challengeViewModel.beginOpponentQuiz(
                     challenge = challenge,
                     displayName = profile?.displayName ?: defaultDisplayName,
-                    score = score,
-                    points = points,
-                    elapsedSeconds = seconds,
-                    onFinished = onFinished,
                 )
             },
+            onSelectAnswer = { optionIndex -> challengeViewModel.selectAnswer(optionIndex) },
+            onConfirmAnswer = { challengeViewModel.confirmAnswer() },
+            onCancelQuiz = { challengeViewModel.cancelQuiz() },
+            onRetrySave = { challengeViewModel.retrySave() },
             onJoinByCode = { code, onFound -> challengeViewModel.joinByCode(code, onFound) },
             onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
+            onStageChange = { stage -> challengeViewModel.setStage(stage) },
             onNotify = { mainViewModel.showMessage(it) },
             onClose = { showChallenges = false },
         )

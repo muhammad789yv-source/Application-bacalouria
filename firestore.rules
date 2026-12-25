@@ -759,10 +759,48 @@ service cloud.firestore {
 
     // --- Student Challenges: a student writes a quiz with the AI, plays it, and another student accepts it ---
     match /challenges/{challengeId} {
+      // صاحب التحدي هو اللي بيسجل نتيجته، ومن غير ما يلمس أي حقل تاني في المستند:
+      // النتيجة بتتكتب على مراحل (صفر في الأول، وبعدين الدرجة الحقيقية) فالمستند
+      // مبيضيعش لو اللعب اتقطع في النص.
+      function challengerSavedOwnRun() {
+        return existing().status == 'OPEN' &&
+          existing().createdBy == request.auth.uid &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().status == 'OPEN' &&
+          incoming().opponentId == existing().opponentId &&
+          incoming().questions == existing().questions &&
+          incoming().challengerScore is int && incoming().challengerScore >= 0 &&
+          incoming().challengerScore <= incoming().questions.size() &&
+          incoming().challengerPoints is int && incoming().challengerPoints >= 0 &&
+          incoming().challengerPoints <= 50000 &&
+          incoming().challengerSeconds is int && incoming().challengerSeconds >= 0 &&
+          incoming().challengerSeconds <= 86400 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['challengerScore', 'challengerPoints', 'challengerSeconds', 'challengerFinished', 'updatedAt']);
+      }
+
+      // الطالب التاني بيسجل نتيجته مرة واحدة بس والتحدي بيتقفل.
+      // visibility مش مطلوبة في الـ hasAll هنا، عشان التحدي اللي اتكتب قبل ما الحقل ده
+      // يتوجد يفضل قابل للقبول بعد نشر القواعد الجديدة.
+      function opponentAcceptedChallenge() {
+        return existing().status == 'OPEN' &&
+          existing().opponentId == '' &&
+          request.auth.uid != existing().createdBy &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().questions == existing().questions &&
+          incoming().opponentId == request.auth.uid &&
+          incoming().status == 'FINISHED' &&
+          incoming().opponentScore is int && incoming().opponentScore >= 0 &&
+          incoming().opponentPoints is int && incoming().opponentPoints >= 0 &&
+          incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'status', 'winnerId', 'updatedAt']);
+      }
+
       allow get: if isSignedIn() && isValidId(challengeId);
-      // التحدي «لصاحبي بس» مبيظهرش في قايمة حد، وبيتفتح بكود الدعوة (get) بس.
+      // قايمة الطلبة بتجيب التحديات العامة بس. التحدي «لصاحبي بس» مبيظهرش لحد،
+      // وبيتفتح بكود الدعوة (get) بس. من غير الـ default القديم اللي كان بيسمح
+      // لأي list query إنها ترجّع كل حاجة.
       allow list: if isSignedIn() && (
-        resource.data.get('visibility', 'PUBLIC') == 'PUBLIC' ||
+        resource.data.visibility == 'PUBLIC' ||
         resource.data.createdBy == request.auth.uid ||
         resource.data.opponentId == request.auth.uid
       );
@@ -786,24 +824,16 @@ service cloud.firestore {
         incoming().questions.size() >= 1 &&
         incoming().questions.size() <= 10 &&
         incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']);
+        incoming().keys().hasOnly(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'challengerFinished', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']);
 
       allow update: if isSignedIn() &&
         isUserActiveForCommunity() &&
         isValidId(challengeId) &&
-        existing().status == 'OPEN' &&
-        existing().opponentId == '' &&
-        request.auth.uid != existing().createdBy &&
-        incoming().createdBy == existing().createdBy &&
-        incoming().questions == existing().questions &&
-        incoming().opponentId == request.auth.uid &&
-        incoming().status == 'FINISHED' &&
-        incoming().opponentScore >= 0 &&
-        incoming().opponentPoints >= 0 &&
-        incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'status', 'winnerId', 'updatedAt']);
+        (challengerSavedOwnRun() || opponentAcceptedChallenge());
 
-      allow delete: if isAdmin() && isValidId(challengeId);
+      // صاحب التحدي يقدر يحذف تحديه، والأدمن يقدر يحذف أي تحدّي.
+      allow delete: if isSignedIn() && isValidId(challengeId) &&
+        (existing().createdBy == request.auth.uid || isAdmin());
     }
 
     // --- Digital PDF Library (Owner/Admin uploads links & covers, Students browse & download) ---

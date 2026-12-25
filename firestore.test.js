@@ -1088,3 +1088,231 @@ test("A forum reply counter only moves with the reply it counts", async () => {
   });
   await assertSucceeds(removal.commit());
 });
+
+// ---------------------------------------------------------------------------
+// Student challenges: the creator writes their run in stages, the opponent
+// accepts once, friend-only documents stay out of other students' lists.
+// ---------------------------------------------------------------------------
+
+function challengeQuestions(count) {
+  return Array.from({ length: count }, (_, i) => ({
+    question: `سؤال ${i + 1}`,
+    options: ["أ", "ب", "ج", "د"],
+    correctIndex: 0,
+    explanation: "شرح",
+    points: 10,
+  }));
+}
+
+function challengePayload(uid, overrides = {}) {
+  const created = pastDate(10000);
+  return {
+    title: "تحدي التفاضل",
+    subject: "رياضيات",
+    topic: "التفاضل",
+    questionCount: 3,
+    timeLimitMinutes: 10,
+    pointsPerQuestion: 10,
+    createdBy: uid,
+    createdByName: "أحمد علي",
+    status: "OPEN",
+    visibility: "PUBLIC",
+    challengerScore: 0,
+    challengerPoints: 0,
+    challengerSeconds: 0,
+    challengerFinished: false,
+    opponentId: "",
+    opponentName: "",
+    opponentScore: 0,
+    opponentPoints: 0,
+    opponentSeconds: 0,
+    winnerId: "",
+    questions: challengeQuestions(3),
+    createdAt: created,
+    updatedAt: created,
+    ...overrides,
+  };
+}
+
+test("Student challenge: the creator saves their own run, then an opponent accepts it", async () => {
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // The challenge document is written as soon as the creator starts playing.
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_1").set(challengePayload(ALICE_UID))
+  );
+
+  // The creator saves the score at the end of the run.
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 3,
+      challengerPoints: 30,
+      challengerSeconds: 84,
+      challengerFinished: true,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // The same clause cannot be used to rewrite anything else on the document.
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 1,
+      visibility: "FRIEND",
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 1,
+      createdBy: BOB_UID,
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 1,
+      questions: challengeQuestions(2),
+      updatedAt: pastDate(900),
+    })
+  );
+  // The creator cannot claim the opponent slot through the score clause.
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      opponentId: ALICE_UID,
+      updatedAt: pastDate(900),
+    })
+  );
+  // The score cannot exceed the number of questions.
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 9,
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // Another student cannot write the creator's score.
+  await assertFails(
+    bobDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 0,
+      challengerPoints: 0,
+      updatedAt: pastDate(900),
+    })
+  );
+
+  // The opponent still accepts once, and the challenge closes.
+  await assertSucceeds(
+    bobDb.collection("challenges").doc("chal_1").update({
+      opponentId: BOB_UID,
+      opponentName: "عمر",
+      opponentScore: 2,
+      opponentPoints: 20,
+      opponentSeconds: 55,
+      status: "FINISHED",
+      winnerId: ALICE_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Once the challenge is finished nobody can move the score again.
+  await assertFails(
+    aliceDb.collection("challenges").doc("chal_1").update({
+      challengerScore: 2,
+      updatedAt: pastDate(400),
+    })
+  );
+  // And it cannot be accepted twice.
+  await assertFails(
+    bobDb.collection("challenges").doc("chal_1").update({
+      opponentScore: 3,
+      updatedAt: pastDate(400),
+    })
+  );
+});
+
+test("Student challenge: a document written before visibility existed can still be accepted", async () => {
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  const legacy = challengePayload(ALICE_UID);
+  delete legacy.visibility;
+  delete legacy.challengerFinished;
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("challenges").doc("chal_legacy").set(legacy);
+  });
+
+  // The invite code still opens it.
+  await assertSucceeds(bobDb.collection("challenges").doc("chal_legacy").get());
+
+  await assertSucceeds(
+    bobDb.collection("challenges").doc("chal_legacy").update({
+      opponentId: BOB_UID,
+      opponentName: "عمر",
+      opponentScore: 1,
+      opponentPoints: 10,
+      opponentSeconds: 40,
+      status: "FINISHED",
+      winnerId: BOB_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+test("Student challenge: friend-only documents never reach another student's list", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_public").set(challengePayload(ALICE_UID))
+  );
+  await assertSucceeds(
+    aliceDb
+      .collection("challenges")
+      .doc("chal_friend")
+      .set(challengePayload(ALICE_UID, { visibility: "FRIEND" }))
+  );
+
+  // The public list query other students run returns the public one only.
+  const publicForBob = await assertSucceeds(
+    bobDb.collection("challenges").where("visibility", "==", "PUBLIC").get()
+  );
+  const publicIds = publicForBob.docs.map((d) => d.id);
+  if (!publicIds.includes("chal_public")) {
+    throw new Error("the public challenge is missing from the public list query");
+  }
+  if (publicIds.includes("chal_friend")) {
+    throw new Error("a friend-only challenge leaked into another student's list query");
+  }
+
+  // An unconstrained list query cannot sweep the collection either.
+  await assertFails(bobDb.collection("challenges").get());
+
+  // The creator still sees their own friend-only challenge in their list.
+  const mine = await assertSucceeds(
+    aliceDb.collection("challenges").where("createdBy", "==", ALICE_UID).get()
+  );
+  if (!mine.docs.map((d) => d.id).includes("chal_friend")) {
+    throw new Error("the creator cannot list their own friend-only challenge");
+  }
+
+  // And the invite code still opens it.
+  await assertSucceeds(bobDb.collection("challenges").doc("chal_friend").get());
+});
+
+test("Student challenge: the creator and admins can delete, other students cannot", async () => {
+  await seedAdminRegistry([[OWNER_UID, "OWNER"]]);
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_del").set(challengePayload(ALICE_UID))
+  );
+  await assertFails(bobDb.collection("challenges").doc("chal_del").delete());
+  await assertSucceeds(aliceDb.collection("challenges").doc("chal_del").delete());
+
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("chal_admin").set(challengePayload(ALICE_UID))
+  );
+  await assertSucceeds(ownerDb.collection("challenges").doc("chal_admin").delete());
+});

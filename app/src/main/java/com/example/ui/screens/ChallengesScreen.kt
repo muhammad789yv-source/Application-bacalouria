@@ -65,14 +65,17 @@ import com.example.data.Challenge
 import com.example.data.ChallengeQuestion
 import com.example.data.QuizDifficulty
 import com.example.data.UiState
-import kotlinx.coroutines.delay
-
-/** ثواني كل سؤال. */
-private const val SECONDS_PER_QUESTION = 30
+import com.example.ui.viewmodel.ChallengeOutcome
+import com.example.ui.viewmodel.ChallengeQuizState
+import com.example.ui.viewmodel.ChallengeStage
+import com.example.ui.viewmodel.SECONDS_PER_QUESTION
 
 /**
  * تحديات الطلبة: طالب يكتب اسمه واسم صاحبه، الذكاء الاصطناعي يكتب الأسئلة،
  * يجاوب، وبعدين يبعت الكود لصاحبه يدخل بيه ويجاوب نفس الأسئلة.
+ *
+ * كل حالة اللعب (السؤال الحالي، الإجابات، النقاط، العداد) عايشة في الـ ViewModel،
+ * فالشاشة هنا بتعرض بس. أي recomposition أو رجوع للقايمة مش بيضيّع محاولة شغالة.
  */
 @Composable
 fun ChallengesScreen(
@@ -83,6 +86,9 @@ fun ChallengesScreen(
     isGenerating: Boolean,
     isSubmitting: Boolean,
     lastError: String?,
+    stage: ChallengeStage,
+    quiz: ChallengeQuizState?,
+    outcome: ChallengeOutcome?,
     onClearError: () -> Unit,
     onGenerateQuestions: (
         subject: String,
@@ -91,35 +97,31 @@ fun ChallengesScreen(
         difficulty: QuizDifficulty,
         onReady: (List<ChallengeQuestion>) -> Unit,
     ) -> Unit,
-    onPublishChallenge: (
+    onBeginCreatorQuiz: (
         subject: String,
         topic: String,
         challengerName: String,
         opponentName: String,
         visibility: String,
         timeLimitMinutes: Long,
+        pointsPerQuestion: Long,
         questions: List<ChallengeQuestion>,
-        score: Long,
-        points: Long,
-        seconds: Long,
-        onPublished: (String) -> Unit,
     ) -> Unit,
-    onAcceptChallenge: (
-        challenge: Challenge,
-        score: Long,
-        points: Long,
-        seconds: Long,
-        onFinished: (Boolean) -> Unit,
-    ) -> Unit,
+    onResumeQuiz: (Challenge) -> Unit,
+    onBeginOpponentQuiz: (Challenge) -> Unit,
+    onSelectAnswer: (Int) -> Unit,
+    onConfirmAnswer: () -> Unit,
+    onCancelQuiz: () -> Unit,
+    onRetrySave: () -> Unit,
     onJoinByCode: (String, (Challenge) -> Unit) -> Unit,
     onDeleteChallenge: (String) -> Unit,
+    onStageChange: (ChallengeStage) -> Unit,
     onNotify: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
     val allChallenges = (challengesState as? UiState.Success)?.data.orEmpty()
 
-    var mode by remember { mutableStateOf("list") }
     var subject by remember { mutableStateOf(BaccalaureateDefaults.subjects.first()) }
     var topic by remember { mutableStateOf("") }
     var questionCount by remember { mutableStateOf(5) }
@@ -128,22 +130,42 @@ fun ChallengesScreen(
     var friendName by remember { mutableStateOf("") }
     var friendOnly by remember { mutableStateOf(false) }
     var inviteCode by remember { mutableStateOf("") }
-    var playQuestions by remember { mutableStateOf<List<ChallengeQuestion>>(emptyList()) }
-    var playTarget by remember { mutableStateOf<Challenge?>(null) }
-    var lastResult by remember { mutableStateOf<ChallengeResult?>(null) }
-    var publishedCode by remember { mutableStateOf<String?>(null) }
 
-    fun backToList() {
-        mode = "list"
-        playQuestions = emptyList()
-        playTarget = null
-        lastResult = null
-        publishedCode = null
-        // بنسيب رسالة الخطأ ظاهرة، عشان لو الكتابة اترفضت يشوف السبب حتى بعد ما يرجع للقايمة.
+    // تحدّي بدأه الطالب واتقطع قبل ما يخلّص: المستند محفوظ والأسئلة موجودة،
+    // فبنعرضله يكمل بدل ما يبدأ من الأول.
+    val resumable = remember(allChallenges, currentUserId, stage) {
+        if (stage != ChallengeStage.LIST) {
+            null
+        } else {
+            allChallenges.firstOrNull { challenge ->
+                challenge.createdBy == currentUserId &&
+                    challenge.status == "OPEN" &&
+                    !challenge.challengerFinished &&
+                    challenge.challengerSeconds == 0L &&
+                    challenge.questions.isNotEmpty()
+            }
+        }
+    }
+
+    fun startCreatorRun(questions: List<ChallengeQuestion>) {
+        onBeginCreatorQuiz(
+            subject,
+            topic,
+            myName,
+            friendName,
+            if (friendOnly) "FRIEND" else "PUBLIC",
+            10L,
+            10L,
+            questions,
+        )
     }
 
     BackHandler(enabled = true) {
-        if (mode == "list") onClose() else backToList()
+        when (stage) {
+            ChallengeStage.LIST -> onClose()
+            ChallengeStage.PLAY -> onCancelQuiz()
+            else -> onStageChange(ChallengeStage.LIST)
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -155,17 +177,19 @@ fun ChallengesScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             ChallengesHeader(
-                subtitle = when (mode) {
-                    "create" -> "اكتب اسمك واسم صاحبك، والذكاء الاصطناعي هيكتب الأسئلة"
-                    "manual" -> "اكتب الأسئلة بنفسك، من غير ذكاء اصطناعي"
-                    "play" -> "كل سؤال ليه ٣٠ ثانية"
-                    "done" -> "النتيجة"
+                subtitle = when (stage) {
+                    ChallengeStage.CREATE -> "اكتب اسمك واسم صاحبك، والذكاء الاصطناعي هيكتب الأسئلة"
+                    ChallengeStage.MANUAL -> "اكتب الأسئلة بنفسك، من غير ذكاء اصطناعي"
+                    ChallengeStage.PLAY -> "كل سؤال ليه ٣٠ ثانية"
+                    ChallengeStage.DONE -> "النتيجة"
                     else -> "تحدَّ صاحبك في نفس الأسئلة، والنقاط تحدد الفائز"
                 },
-                onClose = { if (mode == "list") onClose() else backToList() },
+                onClose = {
+                    if (stage == ChallengeStage.LIST) onClose() else onStageChange(ChallengeStage.LIST)
+                },
             )
 
-            if (lastError != null && mode != "done") {
+            if (lastError != null && stage != ChallengeStage.DONE) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.fillMaxWidth(),
@@ -190,8 +214,8 @@ fun ChallengesScreen(
                 }
             }
 
-            when (mode) {
-                "create" -> CreateChallengeForm(
+            when (stage) {
+                ChallengeStage.CREATE -> CreateChallengeForm(
                     subject = subject,
                     onSubjectChange = { subject = it },
                     topic = topic,
@@ -207,65 +231,56 @@ fun ChallengesScreen(
                     friendOnly = friendOnly,
                     onFriendOnlyChange = { friendOnly = it },
                     isGenerating = isGenerating,
-                    onManualEntry = { mode = "manual" },
+                    isSubmitting = isSubmitting,
+                    onManualEntry = { onStageChange(ChallengeStage.MANUAL) },
                     onGenerate = {
                         onGenerateQuestions(subject, topic, questionCount, difficulty) { questions ->
-                            playQuestions = questions
-                            playTarget = null
-                            mode = "play"
+                            startCreatorRun(questions)
                         }
                     },
                 )
 
-                "manual" -> ManualQuestionsEditor(
-                    onCancel = { mode = "create" },
-                    onDone = { manualQuestions ->
-                        playQuestions = manualQuestions
-                        playTarget = null
-                        mode = "play"
-                    },
+                ChallengeStage.MANUAL -> ManualQuestionsEditor(
+                    onCancel = { onStageChange(ChallengeStage.CREATE) },
+                    onDone = { manualQuestions -> startCreatorRun(manualQuestions) },
                 )
 
-                "play" -> ChallengeQuiz(
-                    questions = playQuestions,
-                    isSubmitting = isSubmitting,
-                    onCancel = { backToList() },
-                    onFinished = { score, points, seconds ->
-                        val target = playTarget
-                        if (target == null) {
-                            onPublishChallenge(
-                                subject,
-                                topic,
-                                myName,
-                                friendName,
-                                if (friendOnly) "FRIEND" else "PUBLIC",
-                                10L,
-                                playQuestions,
-                                score,
-                                points,
-                                seconds,
-                            ) { newId ->
-                                publishedCode = newId
-                                lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, null)
-                                mode = "done"
-                            }
-                        } else {
-                            onAcceptChallenge(target, score, points, seconds) { won ->
-                                lastResult = ChallengeResult(score, points, playQuestions.size.toLong(), seconds, won)
-                                mode = "done"
+                ChallengeStage.PLAY -> {
+                    val activeQuiz = quiz
+                    if (activeQuiz == null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(strokeWidth = 2.5.dp)
+                                Spacer(Modifier.height(12.dp))
+                                Text("بنجهز التحدي…", style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                    },
-                )
+                    } else {
+                        ChallengeQuiz(
+                            quiz = activeQuiz,
+                            isSubmitting = isSubmitting,
+                            onSelect = onSelectAnswer,
+                            onConfirm = onConfirmAnswer,
+                            onCancel = onCancelQuiz,
+                        )
+                    }
+                }
 
-                "done" -> ResultView(
-                    result = lastResult,
-                    shareText = publishedCode?.let { code ->
+                ChallengeStage.DONE -> ResultView(
+                    outcome = outcome,
+                    shareText = outcome?.code?.let { code ->
                         "تحدي على متراكم البكالوريا بين $myName و${friendName.ifBlank { "صاحبك" }}.\n" +
                             "الموضوع: ${topic.ifBlank { subject }}\n" +
                             "كود الدعوة: $code\n" +
                             "افتح التطبيق → المسابقات → تحديات الطلبة → الصق الكود في «عندك كود دعوة؟»."
                     },
+                    isSubmitting = isSubmitting,
+                    onRetrySave = onRetrySave,
                     onShare = { text ->
                         try {
                             val send = Intent(Intent.ACTION_SEND).apply {
@@ -277,7 +292,7 @@ fun ChallengesScreen(
                             onNotify("تعذر فتح المشاركة.")
                         }
                     },
-                    onDone = { backToList() },
+                    onDone = { onStageChange(ChallengeStage.LIST) },
                 )
 
                 else -> ChallengesList(
@@ -287,39 +302,23 @@ fun ChallengesScreen(
                     isAdmin = isAdmin,
                     isSubmitting = isSubmitting,
                     inviteCode = inviteCode,
+                    resumable = resumable,
+                    onResume = { resumable?.let(onResumeQuiz) },
                     onInviteCodeChange = { inviteCode = it },
                     onJoinByCode = {
                         onJoinByCode(inviteCode) { challenge ->
                             inviteCode = ""
-                            playTarget = challenge
-                            playQuestions = challenge.questions
-                            mode = "play"
+                            onBeginOpponentQuiz(challenge)
                         }
                     },
-                    onCreate = { mode = "create" },
-                    onPlay = { challenge ->
-                        if (challenge.questions.isEmpty()) {
-                            onNotify("التحدي ده مافيهوش أسئلة، جرّب تحدّي تاني.")
-                        } else {
-                            playTarget = challenge
-                            playQuestions = challenge.questions
-                            mode = "play"
-                        }
-                    },
+                    onCreate = { onStageChange(ChallengeStage.CREATE) },
+                    onPlay = { challenge -> onBeginOpponentQuiz(challenge) },
                     onDelete = onDeleteChallenge,
                 )
             }
         }
     }
 }
-
-private data class ChallengeResult(
-    val score: Long,
-    val points: Long,
-    val total: Long,
-    val seconds: Long,
-    val won: Boolean?,
-)
 
 @Composable
 private fun ChallengesHeader(subtitle: String, onClose: () -> Unit) {
@@ -364,6 +363,8 @@ private fun ChallengesList(
     isAdmin: Boolean,
     isSubmitting: Boolean,
     inviteCode: String,
+    resumable: Challenge?,
+    onResume: () -> Unit,
     onInviteCodeChange: (String) -> Unit,
     onJoinByCode: () -> Unit,
     onCreate: () -> Unit,
@@ -393,6 +394,44 @@ private fun ChallengesList(
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("اعمل تحدّي جديد", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (resumable != null) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "عندك تحدّي مش مكتمل",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "${resumable.createdByName} × ${resumable.opponentName.ifBlank { "صاحبك" }} • ${resumable.subject} • ${resumable.questions.size} سؤال",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "الأسئلة محفوظة، تقدر تكمّل من أول السؤال ونتيجتك بتتسجل في الآخر.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = onResume,
+                            enabled = !isSubmitting,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Text("كمّل التحدي")
+                        }
+                    }
+                }
             }
         }
 
@@ -472,6 +511,7 @@ private fun ChallengesList(
                 ChallengeCard(
                     challenge = challenge,
                     isMine = false,
+                    canDelete = isAdmin || challenge.createdBy == currentUserId,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
                     onDelete = { onDelete(challenge.id) },
@@ -503,6 +543,7 @@ private fun ChallengesList(
                 ChallengeCard(
                     challenge = challenge,
                     isMine = true,
+                    canDelete = isAdmin || challenge.createdBy == currentUserId,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
                     onDelete = { onDelete(challenge.id) },
@@ -526,6 +567,7 @@ private fun ChallengesList(
 private fun ChallengeCard(
     challenge: Challenge,
     isMine: Boolean,
+    canDelete: Boolean,
     isSubmitting: Boolean,
     onPlay: () -> Unit,
     onDelete: () -> Unit,
@@ -593,8 +635,10 @@ private fun ChallengeCard(
                         Text(if (isSubmitting) "بيتحسب…" else "اقبل التحدي والعب")
                     }
                 }
-                OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(12.dp)) {
-                    Text("حذف")
+                if (canDelete) {
+                    OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(12.dp)) {
+                        Text("حذف")
+                    }
                 }
             }
         }
@@ -618,6 +662,7 @@ private fun CreateChallengeForm(
     friendOnly: Boolean,
     onFriendOnlyChange: (Boolean) -> Unit,
     isGenerating: Boolean,
+    isSubmitting: Boolean,
     onManualEntry: () -> Unit,
     onGenerate: () -> Unit,
 ) {
@@ -722,9 +767,18 @@ private fun CreateChallengeForm(
             )
         }
 
+        if (isSubmitting) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Text(
+                text = "بنحفظ التحدي ونبدأ…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
         Button(
             onClick = onGenerate,
-            enabled = !isGenerating && topic.trim().isNotEmpty(),
+            enabled = !isGenerating && !isSubmitting && topic.trim().isNotEmpty(),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
@@ -753,14 +807,18 @@ private fun CreateChallengeForm(
 
 @Composable
 private fun ChallengeQuiz(
-    questions: List<ChallengeQuestion>,
+    quiz: ChallengeQuizState,
     isSubmitting: Boolean,
+    onSelect: (Int) -> Unit,
+    onConfirm: () -> Unit,
     onCancel: () -> Unit,
-    onFinished: (score: Long, points: Long, seconds: Long) -> Unit,
 ) {
-    if (questions.isEmpty()) {
+    val question = quiz.question
+    if (question == null) {
         Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -771,30 +829,6 @@ private fun ChallengeQuiz(
         return
     }
 
-    var index by remember { mutableStateOf(0) }
-    var selected by remember { mutableStateOf<Int?>(null) }
-    var answered by remember { mutableStateOf(false) }
-    var timedOut by remember { mutableStateOf(false) }
-    var secondsLeft by remember { mutableStateOf(SECONDS_PER_QUESTION) }
-    var score by remember { mutableStateOf(0L) }
-    var points by remember { mutableStateOf(0L) }
-    val startedAt = remember { System.currentTimeMillis() }
-    val question = questions[index]
-
-    // عداد لكل سؤال لوحده.
-    LaunchedEffect(index) {
-        secondsLeft = SECONDS_PER_QUESTION
-        timedOut = false
-        while (secondsLeft > 0 && !answered) {
-            delay(1_000L)
-            if (!answered) secondsLeft -= 1
-        }
-        if (secondsLeft <= 0 && !answered) {
-            answered = true
-            timedOut = true
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -803,7 +837,7 @@ private fun ChallengeQuiz(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         LinearProgressIndicator(
-            progress = { (index + 1).toFloat() / questions.size.toFloat() },
+            progress = { (quiz.index + 1).toFloat() / quiz.questions.size.toFloat() },
             modifier = Modifier.fillMaxWidth(),
         )
         Row(
@@ -812,15 +846,23 @@ private fun ChallengeQuiz(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "سؤال ${index + 1} من ${questions.size}",
+                text = "سؤال ${quiz.index + 1} من ${quiz.questions.size}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = if (answered) "الوقت خلص" else "⏱ ${secondsLeft} ثانية",
+                text = when {
+                    quiz.timedOut -> "الوقت خلص"
+                    quiz.answered -> "تم تأكيد الإجابة"
+                    else -> "⏱ ${quiz.secondsLeft} ثانية"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (secondsLeft <= 10 && !answered) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                color = if (!quiz.answered && quiz.secondsLeft <= 10) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
             )
         }
         Text(
@@ -831,9 +873,9 @@ private fun ChallengeQuiz(
 
         question.options.forEachIndexed { optionIndex, option ->
             val isCorrect = optionIndex.toLong() == question.correctIndex
-            val chosen = selected == optionIndex
+            val chosen = quiz.selected == optionIndex
             val container = when {
-                !answered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                !quiz.answered -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
                 isCorrect -> MaterialTheme.colorScheme.primaryContainer
                 chosen -> MaterialTheme.colorScheme.errorContainer
                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
@@ -845,8 +887,8 @@ private fun ChallengeQuiz(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 TextButton(
-                    enabled = !answered,
-                    onClick = { selected = optionIndex },
+                    enabled = !quiz.answered,
+                    onClick = { onSelect(optionIndex) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -859,44 +901,24 @@ private fun ChallengeQuiz(
             }
         }
 
-        if (answered && question.explanation.isNotBlank()) {
+        if (quiz.answered && question.explanation.isNotBlank()) {
             Text(
                 text = question.explanation,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (timedOut) {
+        if (quiz.timedOut) {
             Text(
-                text = "الوقت خلص على السؤال ده.",
+                text = "الوقت خلص على السؤال ده، وبنجهز السؤال اللي بعده.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.error,
             )
         }
 
         Button(
-            enabled = !isSubmitting,
-            onClick = {
-                if (!answered) {
-                    val chosen = selected
-                    val correct = chosen != null && chosen.toLong() == question.correctIndex
-                    if (correct) {
-                        score += 1L
-                        points += question.points
-                    }
-                    answered = true
-                } else {
-                    if (index == questions.lastIndex) {
-                        val seconds = ((System.currentTimeMillis() - startedAt) / 1000L).coerceAtLeast(0L)
-                        onFinished(score, points, seconds)
-                    } else {
-                        index += 1
-                        selected = null
-                        answered = false
-                        timedOut = false
-                    }
-                }
-            },
+            enabled = !isSubmitting && (quiz.answered || quiz.selected != null),
+            onClick = onConfirm,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp),
@@ -904,8 +926,9 @@ private fun ChallengeQuiz(
         ) {
             Text(
                 text = when {
-                    !answered -> "تأكيد الإجابة"
-                    index == questions.lastIndex -> "خلّص التحدي"
+                    isSubmitting -> "بيتحسب…"
+                    !quiz.answered -> "تأكيد الإجابة"
+                    quiz.isLastQuestion -> "خلّص التحدي"
                     else -> "السؤال اللي بعده"
                 },
                 fontWeight = FontWeight.Bold,
@@ -1087,8 +1110,10 @@ private fun ManualQuestionsEditor(
 
 @Composable
 private fun ResultView(
-    result: ChallengeResult?,
+    outcome: ChallengeOutcome?,
     shareText: String?,
+    isSubmitting: Boolean,
+    onRetrySave: () -> Unit,
     onShare: (String) -> Unit,
     onDone: () -> Unit,
 ) {
@@ -1107,25 +1132,50 @@ private fun ResultView(
             modifier = Modifier.size(56.dp),
         )
         Text(
-            text = when (result?.won) {
+            text = when (outcome?.won) {
                 true -> "مبروك! كسبت التحدي 🎉"
                 false -> "خسرت التحدي، جرّب تاني"
-                null -> "تم نشر التحدي"
+                null -> if (outcome?.code != null) "تم نشر التحدي" else "خلصت التحدي"
             },
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
         )
-        if (result != null) {
+        if (outcome != null) {
             Text(
-                text = "${result.score} من ${result.total} صح • ${result.points} نقطة • ${result.seconds} ثانية",
+                text = "${outcome.score} من ${outcome.total} صح • ${outcome.points} نقطة • ${outcome.seconds} ثانية",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
         }
 
-        if (shareText != null) {
+        if (outcome != null && !outcome.saved) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "النتيجة دي معمولة على جهازك ولسه ما اتسجلتش على السيرفر. جرّب تحفظها تاني.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
+            Button(
+                onClick = onRetrySave,
+                enabled = !isSubmitting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(if (isSubmitting) "بيتحفظ…" else "حفظ النتيجة تاني", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (shareText != null && outcome?.saved == true) {
             Button(
                 onClick = { onShare(shareText) },
                 modifier = Modifier
@@ -1134,7 +1184,7 @@ private fun ResultView(
                 shape = RoundedCornerShape(14.dp),
             ) {
                 Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("ابعت الكود لصاحبك")
             }
         }
@@ -1147,7 +1197,7 @@ private fun ResultView(
             shape = RoundedCornerShape(14.dp),
         ) {
             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(Modifier.width(8.dp))
             Text("رجوع للتحديات")
         }
     }

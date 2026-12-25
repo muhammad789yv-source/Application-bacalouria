@@ -6,6 +6,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.QuerySnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -35,25 +36,68 @@ class ChallengeRepository(
             .any { it.code == FirebaseFirestoreException.Code.PERMISSION_DENIED }
 
     /**
-     * كل التحديات، والأحدث الأول.
-     * الترتيب بيتم هنا مش في الاستعلام، عشان التحدي الجديد ميتخبّاش لو ختم الوقت
-     * على السيرفر لسه ما وصلش.
+     * التحديات اللي تخص الطالب: العامة اللي أي حد يقدر يقبلها، والتحديات اللي هو
+     * صاحبها أو خصمها. التحدي «لصاحبي بس» مش بيظهر لحد تاني لأنه مش داخل في
+     * استعلاماتهم أصلاً، والقواعد بترفض أي استعلام مفتوح على المجموعة كلها.
+     *
+     * كل استعلام على حقل واحد بس، فمش محتاج أي composite index في Firebase.
      */
     fun observeChallenges(): Flow<List<Challenge>> = callbackFlow {
-        val registration = challenges
-            .limit(120)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snapshot?.documents
-                    ?.mapNotNull { doc -> doc.toObject(Challenge::class.java) }
-                    .orEmpty()
-                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
-                trySend(list)
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            trySend(emptyList())
+            awaitClose { }
+            return@callbackFlow
+        }
+
+        val publicDocs = linkedMapOf<String, Challenge>()
+        val createdDocs = linkedMapOf<String, Challenge>()
+        val opponentDocs = linkedMapOf<String, Challenge>()
+
+        fun publish() {
+            val merged = linkedMapOf<String, Challenge>()
+            createdDocs.forEach { (key, value) -> merged[key] = value }
+            opponentDocs.forEach { (key, value) -> merged[key] = value }
+            publicDocs.forEach { (key, value) -> if (!merged.containsKey(key)) merged[key] = value }
+            trySend(merged.values.sortedByDescending { it.createdAt?.seconds ?: 0L })
+        }
+
+        fun fill(target: MutableMap<String, Challenge>, snapshot: QuerySnapshot?) {
+            target.clear()
+            snapshot?.documents?.forEach { doc ->
+                val challenge = doc.toObject(Challenge::class.java)
+                if (challenge != null) target[doc.id] = challenge
             }
-        awaitClose { registration.remove() }
+            publish()
+        }
+
+        val registrations = listOf(
+            challenges.whereEqualTo("visibility", "PUBLIC").limit(120)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    fill(publicDocs, snapshot)
+                },
+            challenges.whereEqualTo("createdBy", uid).limit(120)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    fill(createdDocs, snapshot)
+                },
+            challenges.whereEqualTo("opponentId", uid).limit(120)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        close(error)
+                        return@addSnapshotListener
+                    }
+                    fill(opponentDocs, snapshot)
+                },
+        )
+        awaitClose { registrations.forEach { registration -> registration.remove() } }
     }
 
     /** بيجيب تحدي واحد بكود الدعوة (اللي هو معرّف التحدي). */
@@ -76,7 +120,12 @@ class ChallengeRepository(
         }
     }
 
-    suspend fun createChallenge(
+    /**
+     * بيكتب مستند التحدي أول ما صاحب التحدي يبدأ يلعب، والنتيجة بتتحط صفر.
+     * كده لو اللعب اتقطع في النص، الأسئلة وكود الدعوة موجودين ومش بيضيعوا،
+     * والنتيجة بتتحدث في الآخر بـ [finishChallengerRun].
+     */
+    suspend fun startChallenge(
         title: String,
         subject: String,
         topic: String,
@@ -86,9 +135,6 @@ class ChallengeRepository(
         timeLimitMinutes: Long,
         pointsPerQuestion: Long,
         questions: List<ChallengeQuestion>,
-        score: Long,
-        points: Long,
-        elapsedSeconds: Long,
     ): Result<String> {
         var path = "challenges"
         return try {
@@ -101,8 +147,6 @@ class ChallengeRepository(
             }
 
             val safeTotal = valid.size.toLong()
-            val safeScore = score.coerceIn(0L, safeTotal)
-            val safePoints = points.coerceIn(0L, 50_000L)
             val cleanSubject = subject.trim().take(50).ifBlank { "عام" }
             val cleanChallenger = challengerName.trim().take(80).ifBlank { "طالب بكالوريا" }
             val cleanOpponent = opponentName.trim().take(80)
@@ -121,9 +165,9 @@ class ChallengeRepository(
                 "createdBy" to uid,
                 "createdByName" to cleanChallenger,
                 "status" to "OPEN",
-                "challengerScore" to safeScore,
-                "challengerPoints" to safePoints,
-                "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
+                "challengerScore" to 0L,
+                "challengerPoints" to 0L,
+                "challengerSeconds" to 0L,
                 "opponentId" to "",
                 "opponentName" to cleanOpponent,
                 "opponentScore" to 0L,
@@ -143,33 +187,65 @@ class ChallengeRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             val wanted = if (visibility == "FRIEND") "FRIEND" else "PUBLIC"
-            // المحاولة الأولى: التحدي بنوع الظهور، وده اللي بتقبله القواعد الجديدة.
-            try {
-                ref.set(payload + ("visibility" to wanted)).await()
-                return Result.success(ref.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!isPermissionDenied(e)) {
-                    handleFirestoreError(e, OperationType.CREATE, path)
-                    return Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
+            // القواعد المتسطبة على السيرفر ممكن تكون أقدم من اللي في الريبو، فبنجرّب
+            // الشكل الجديد الأول وبعده الأشكال القديمة بالترتيب، وأول واحد يعدي هو اللي يتستخدم.
+            val attempts = listOf(
+                payload + ("visibility" to wanted) + ("challengerFinished" to false),
+                payload + ("visibility" to wanted),
+                payload,
+            )
+            var createError: Exception? = null
+            for (candidate in attempts) {
+                try {
+                    ref.set(candidate).await()
+                    return Result.success(ref.id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    createError = e
+                    if (!isPermissionDenied(e)) {
+                        handleFirestoreError(e, OperationType.CREATE, path)
+                        return Result.failure(
+                            IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e),
+                        )
+                    }
                 }
             }
-            // المحاولة التانية: من غير نوع الظهور، وده اللي بتقبله القواعد القديمة.
-            try {
-                ref.set(payload).await()
-                Result.success(ref.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.CREATE, path)
-                Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
-            }
+            val reason = createError?.localizedMessage ?: "صلاحيات غير كافية"
+            handleFirestoreError(createError ?: IllegalStateException(reason), OperationType.CREATE, path)
+            Result.failure(IllegalStateException("تعذر حفظ التحدي: $reason", createError))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
+        }
+    }
+
+    /** صاحب التحدي بيسجل نتيجته على مستنده هو، والقواعد بتسمح له بالحقول دي بس. */
+    suspend fun finishChallengerRun(
+        challengeId: String,
+        score: Long,
+        points: Long,
+        elapsedSeconds: Long,
+    ): Result<Unit> {
+        val path = "challenges/$challengeId"
+        return try {
+            requireUserId()
+            val updates = hashMapOf<String, Any>(
+                "challengerScore" to score.coerceAtLeast(0L),
+                "challengerPoints" to points.coerceIn(0L, 50_000L),
+                "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
+                "challengerFinished" to true,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            challenges.document(challengeId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
         }
     }
 
