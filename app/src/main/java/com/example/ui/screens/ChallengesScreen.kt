@@ -474,6 +474,7 @@ private fun ChallengesList(
                     isMine = false,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
+                    canDelete = isAdmin || challenge.createdBy == currentUserId || challenge.opponentId == currentUserId,
                     onDelete = { onDelete(challenge.id) },
                 )
             }
@@ -505,6 +506,7 @@ private fun ChallengesList(
                     isMine = true,
                     isSubmitting = isSubmitting,
                     onPlay = { onPlay(challenge) },
+                    canDelete = true,
                     onDelete = { onDelete(challenge.id) },
                 )
             }
@@ -528,6 +530,7 @@ private fun ChallengeCard(
     isMine: Boolean,
     isSubmitting: Boolean,
     onPlay: () -> Unit,
+    canDelete: Boolean,
     onDelete: () -> Unit,
 ) {
     val opponentLabel = challenge.opponentName.ifBlank { "مستني طالب يقبل" }
@@ -593,8 +596,10 @@ private fun ChallengeCard(
                         Text(if (isSubmitting) "بيتحسب…" else "اقبل التحدي والعب")
                     }
                 }
-                OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(12.dp)) {
-                    Text("حذف")
+                if (canDelete) {
+                    OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(12.dp)) {
+                        Text("حذف")
+                    }
                 }
             }
         }

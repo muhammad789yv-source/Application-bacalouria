@@ -6,10 +6,13 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -35,25 +38,57 @@ class ChallengeRepository(
             .any { it.code == FirebaseFirestoreException.Code.PERMISSION_DENIED }
 
     /**
-     * كل التحديات، والأحدث الأول.
-     * الترتيب بيتم هنا مش في الاستعلام، عشان التحدي الجديد ميتخبّاش لو ختم الوقت
-     * على السيرفر لسه ما وصلش.
+     * استعلام واحد مقيّد: القواعد بتحكم على كل مستند لوحده، فمفيش قراءة لكل المجموعة.
+     * لو المستند قديم ومن غير حقل الظهور، بنصلحه فوراً لو إحنا صاحبه (ترحيل).
      */
-    fun observeChallenges(): Flow<List<Challenge>> = callbackFlow {
-        val registration = challenges
-            .limit(120)
-            .addSnapshotListener { snapshot, error ->
-                if (error != null) {
-                    close(error)
-                    return@addSnapshotListener
-                }
-                val list = snapshot?.documents
-                    ?.mapNotNull { doc -> doc.toObject(Challenge::class.java) }
-                    .orEmpty()
-                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
-                trySend(list)
+    private fun challengeQueryFlow(
+        query: Query,
+        migrateMissingVisibility: Boolean = false,
+    ): Flow<List<Challenge>> = callbackFlow {
+        val registration = query.limit(80).addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                close(error)
+                return@addSnapshotListener
             }
+            val list = snapshot?.documents
+                ?.mapNotNull { doc ->
+                    val model = doc.toObject(Challenge::class.java) ?: return@mapNotNull null
+                    if (migrateMissingVisibility && !doc.contains("visibility")) {
+                        // ترحيل المستندات القديمة: من غير حقل الظهور = تحدي عام
+                        runCatching {
+                            challenges.document(doc.id).update(
+                                "visibility", "PUBLIC",
+                                "updatedAt", FieldValue.serverTimestamp(),
+                            )
+                        }
+                    }
+                    model
+                }
+                .orEmpty()
+            trySend(list)
+        }
         awaitClose { registration.remove() }
+    }
+
+    /**
+     * التحديات اللي تهمّني بس: العام، وتحدياتي، واللي انضميت لها.
+     * ثلاث استعلامات مقيّدة بدل قراءة المجموعة كلها، عشان قواعد الأمان تقدر
+     * تمنع تحدي الأصدقاء من الظهور لغير صاحبه.
+     */
+    fun observeChallenges(): Flow<List<Challenge>> {
+        val uid = auth.currentUser?.uid.orEmpty()
+        if (uid.isBlank()) return flowOf(emptyList())
+        val publicFlow = challengeQueryFlow(challenges.whereEqualTo("visibility", "PUBLIC"))
+        val mineFlow = challengeQueryFlow(
+            challenges.whereEqualTo("createdBy", uid),
+            migrateMissingVisibility = true,
+        )
+        val joinedFlow = challengeQueryFlow(challenges.whereEqualTo("opponentId", uid))
+        return combine(publicFlow, mineFlow, joinedFlow) { public, mine, joined ->
+            (public + mine + joined)
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        }
     }
 
     /** بيجيب تحدي واحد بكود الدعوة (اللي هو معرّف التحدي). */
