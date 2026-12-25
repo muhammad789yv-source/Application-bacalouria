@@ -1,6 +1,11 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -44,8 +49,6 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -60,6 +63,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -938,31 +943,23 @@ fun AppRoot(
                         modifier = Modifier.fillMaxHeight(),
                         containerColor = MaterialTheme.colorScheme.surface,
                     ) {
-                        Spacer(modifier = Modifier.weight(1f))
-                        allTabs.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                                icon = {
-                                    NavTabIcon(
-                                        tab = tab,
-                                        selected = selected,
-                                        showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
-                                    )
-                                },
-                                label = { Text(tab.labelAr, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                modifier = Modifier.testTag(tab.testTag),
-                            )
+                        // القائمة الجانبية فيها 11 عنصر. لو اتسابت من غير تمرير بيتضغط ارتفاع كل عنصر،
+                        // فيطلع نص «مستخدم» فوق أيقونة «التحكم» اللي تحته. التمرير بيخلي كل عنصر بطوله الحقيقي.
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            allTabs.forEach { tab ->
+                                RailTabItem(
+                                    tab = tab,
+                                    selected = currentTab == tab,
+                                    showBadge = tab == AppTab.CONTROL && isAdmin && openReportsCount > 0,
+                                    onClick = { currentTab = tab },
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.weight(1f))
                     }
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
                         screenContent()
@@ -1059,5 +1056,48 @@ private fun NavTabIcon(
             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
             contentDescription = tab.labelAr,
         )
+    }
+}
+
+/**
+ * عنصر القائمة الجانبية: أيقونة والنص جنبها في سطر واحد بارتفاع 48dp.
+ * عنصر Material الافتراضي بيحط النص تحت الأيقونة جوه ارتفاع ثابت، فلما القائمة تبقى 11 عنصر
+ * النص بيطلع برّه العنصر ويتراكب مع أيقونة اللي تحته (ده اللي كان بيحصل بين «مستخدم» و«التحكم»).
+ */
+@Composable
+private fun RailTabItem(
+    tab: AppTab,
+    selected: Boolean,
+    showBadge: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .height(48.dp)
+            .testTag(tab.testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            NavTabIcon(tab = tab, selected = selected, showBadge = showBadge)
+            Text(
+                text = tab.labelAr,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
     }
 }
