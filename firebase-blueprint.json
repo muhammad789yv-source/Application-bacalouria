@@ -344,7 +344,7 @@
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
-        "kind": { "type": "string", "enum": ["IMAGE", "FILE", "AUDIO", "BOOK_COVER", "BOOK_PDF"] },
+        "kind": { "type": "string", "enum": ["IMAGE", "FILE", "AUDIO", "BOOK_COVER", "BOOK_PDF", "VIDEO"] },
         "name": { "type": "string" },
         "mime": { "type": "string" },
         "chunkCount": { "type": "integer" },
@@ -353,6 +353,47 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "kind", "name", "mime", "chunkCount", "totalBytes", "createdAt"]
+    },
+    "DailyPlan": {
+      "title": "DailyPlan",
+      "description": "AI-generated daily study plan under a student profile",
+      "type": "object",
+      "properties": {
+        "epochDay": { "type": "integer" },
+        "headline": { "type": "string" },
+        "tip": { "type": "string" },
+        "tasks": { "type": "array", "items": { "type": "object" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["epochDay", "headline", "tip", "tasks", "createdAt", "updatedAt"]
+    },
+    "StudyVideo": {
+      "title": "StudyVideo",
+      "description": "Educational video shared via YouTube link, direct URL, or uploaded chunked blob",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "grade": { "type": "string" },
+        "term": { "type": "string" },
+        "description": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["YOUTUBE", "DIRECT_URL", "UPLOADED"] },
+        "videoUrl": { "type": "string" },
+        "videoBlobId": { "type": "string" },
+        "youtubeId": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "fileSizeLabel": { "type": "string" },
+        "durationLabel": { "type": "string" },
+        "published": { "type": "boolean" },
+        "viewsCount": { "type": "integer" },
+        "likedBy": { "type": "array", "items": { "type": "string" } },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "subject", "grade", "term", "description", "sourceType", "videoUrl", "durationLabel", "published", "viewsCount", "likedBy", "createdBy", "createdByName", "createdAt", "updatedAt"]
     },
     "FileBlobChunk": {
       "title": "FileBlobChunk",
@@ -446,6 +487,14 @@
     "/file_blobs/{blobId}/chunks/{chunkIndex}": {
       "schema": { "$ref": "#/entities/FileBlobChunk" },
       "description": "Ordered base64 chunks belonging to a FileBlob"
+    },
+    "/users/{userId}/daily_plans/{dayId}": {
+      "schema": { "$ref": "#/entities/DailyPlan" },
+      "description": "Owner-only daily study plans generated per day"
+    },
+    "/study_videos/{videoId}": {
+      "schema": { "$ref": "#/entities/StudyVideo" },
+      "description": "Educational videos shared via YouTube, direct URL, or uploaded FileBlob"
     }
   }
 }

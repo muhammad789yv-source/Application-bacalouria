@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -40,7 +43,7 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WorkspacePremium
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -48,14 +51,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,7 +73,6 @@ import com.example.data.BaccalaureateDefaults
 import com.example.data.BacklogLesson
 import com.example.data.LessonPriority
 import com.example.data.LessonStatus
-import com.example.data.StudySession
 import com.example.data.LiveAppConfig
 import com.example.data.ScheduleItem
 import com.example.data.ScheduleStatus
@@ -103,7 +101,6 @@ fun HomeDashboardScreen(
     profileState: UiState<UserProfile?>,
     lessonsState: UiState<List<BacklogLesson>>,
     schedulesState: UiState<List<ScheduleItem>>,
-    sessionsState: UiState<List<StudySession>> = UiState.Loading,
     liveConfigState: UiState<LiveAppConfig>,
     hasUsedAi: Boolean = false,
     dailyAdviceState: UiState<String>? = null,
@@ -114,16 +111,18 @@ fun HomeDashboardScreen(
     onGoToForum: () -> Unit = {},
     onGoToCompetitions: () -> Unit = {},
     onGoToLibrary: () -> Unit = {},
+    onGoToVideos: () -> Unit = {},
     onGoToAiTutor: () -> Unit,
     onGoToFocus: () -> Unit,
     onGoToControlPanel: () -> Unit,
     onGoToSettings: () -> Unit = {},
     onGoToUser: () -> Unit = {},
+    onStartFocusForLesson: (BacklogLesson) -> Unit = {},
+    onAskAiAboutLesson: (BacklogLesson) -> Unit = {},
 ) {
     val profile = (profileState as? UiState.Success)?.data
     val lessons = (lessonsState as? UiState.Success)?.data.orEmpty()
     val schedules = (schedulesState as? UiState.Success)?.data.orEmpty()
-    val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
     val liveConfig = (liveConfigState as? UiState.Success)?.data ?: LiveAppConfig()
 
     val totalLessons = lessons.size
@@ -134,18 +133,16 @@ fun HomeDashboardScreen(
     val completionFraction = if (totalLessons == 0) 0f else completedLessons.toFloat() / totalLessons.toFloat()
 
     val todayEpoch = currentEpochDay()
-    // رقم الامتحان بيتعرض بس لو الطالب حدّده فعلاً. قبل كده كان بيقول 150 يوم وهي مش حقيقية.
-    val examEpochDay = profile?.examDateEpochDays ?: 0L
-    val examDaysLeft: Long? = if (examEpochDay > 0L) max(0L, examEpochDay - todayEpoch) else null
-    // للتقديرات الداخلية بس لو مفيش تاريخ، بنفترض شهر.
-    val pressureHorizonDays = examDaysLeft ?: 30L
+    val examDaysLeft = if ((profile?.examDateEpochDays ?: 0L) > 0L) {
+        max(0L, (profile?.examDateEpochDays ?: todayEpoch) - todayEpoch)
+    } else {
+        150L
+    }
 
     val dailyGoalMinutes = max(30L, profile?.dailyGoalMinutes ?: 180L)
     val totalFocusMinutes = profile?.totalStudyMinutes ?: 0L
-    // هدف اليوم بيتقاس بدقايق النهاردة بس، مش برصيد العمر كله.
-    val todayFocusMinutes = StudyStats.minutesOnDay(sessions, todayEpoch)
-    val goalProgress = (todayFocusMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
-    val requiredPerDayMinutes = pendingMinutes.toDouble() / max(1L, pressureHorizonDays).toDouble()
+    val goalProgress = (totalFocusMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
+    val requiredPerDayMinutes = pendingMinutes.toDouble() / max(1L, examDaysLeft).toDouble()
     val pressureRatio = (requiredPerDayMinutes / dailyGoalMinutes.toDouble()).toFloat()
 
     val (pressureLabel, pressureTint, pressureBg, pressureAdvice) = when {
@@ -173,6 +170,21 @@ fun HomeDashboardScreen(
         }
         .sortedByDescending { it.third - it.second }
         .take(5)
+
+    val nextPriorityLesson = lessons
+        .filter { it.statusEnum != LessonStatus.COMPLETED }
+        .minWithOrNull(
+            compareBy<BacklogLesson>(
+                {
+                    when (it.priorityEnum) {
+                        LessonPriority.HIGH -> 0
+                        LessonPriority.MEDIUM -> 1
+                        LessonPriority.LOW -> 2
+                    }
+                },
+                { it.estimatedMinutes },
+            ),
+        )
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -302,11 +314,7 @@ fun HomeDashboardScreen(
                                         color = Color.White.copy(alpha = 0.16f),
                                     ) {
                                         Text(
-                                            text = if (examDaysLeft != null) {
-                                                "⏳ متبقي $examDaysLeft يوم على الامتحانات"
-                                            } else {
-                                                "⏳ حدّد تاريخ الامتحان من ملفك"
-                                            },
+                                            text = "⏳ متبقي $examDaysLeft يوم على الامتحانات",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold,
@@ -412,6 +420,93 @@ fun HomeDashboardScreen(
                                     onClick = onGoToFocus,
                                     modifier = Modifier.weight(1f).testTag("quick_focus_timer"),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Smart Next Priority Lesson Card
+            if (nextPriorityLesson != null) {
+                item {
+                    val accentColor = BaccalaureateDefaults.subjectColor(nextPriorityLesson.subject)
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .testTag("home_next_priority_card"),
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Surface(shape = RoundedCornerShape(50), color = accentColor.copy(alpha = 0.14f)) {
+                                        Text(
+                                            text = "أولويتك التالية • ${nextPriorityLesson.subject}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = accentColor,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = "${nextPriorityLesson.estimatedMinutes} د",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Text(
+                                text = nextPriorityLesson.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { onStartFocusForLesson(nextPriorityLesson) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("home_start_priority_focus"),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("ابدأ التركيز", maxLines = 1)
+                                }
+                                if (liveConfig.aiTutorEnabled) {
+                                    OutlinedButton(
+                                        onClick = { onAskAiAboutLesson(nextPriorityLesson) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("home_ask_ai_priority"),
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("اشرح بالذكي", maxLines = 1)
+                                    }
+                                }
                             }
                         }
                     }
@@ -634,6 +729,59 @@ fun HomeDashboardScreen(
 
             item {
                 Surface(
+                    onClick = onGoToVideos,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_videos_banner"),
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFFE11D48),
+                            modifier = Modifier.size(44.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayCircle,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "فيديوهات الشرح والدروس",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "يوتيوب، روابط مباشرة، ورفع فيديوهات مع مشغل متطور",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            item {
+                Surface(
                     onClick = onGoToForum,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -781,7 +929,7 @@ fun HomeDashboardScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Text(
-                                text = "$todayFocusMinutes / $dailyGoalMinutes د (${(goalProgress * 100).toInt()}%)",
+                                text = "$totalFocusMinutes / $dailyGoalMinutes د (${(goalProgress * 100).toInt()}%)",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
@@ -789,15 +937,6 @@ fun HomeDashboardScreen(
                         }
                     }
                 }
-            }
-
-            // تقدم آخر أسبوع: أعمدة يومية وتقرير بالمادة.
-            item {
-                WeeklyProgressCard(
-                    sessions = sessions,
-                    dailyGoalMinutes = dailyGoalMinutes,
-                    todayEpoch = todayEpoch,
-                )
             }
 
             // Sleek AI Daily Coach Card (soft indigo gradient tint)
@@ -1193,239 +1332,6 @@ private fun BentoStatTile(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-        }
-    }
-}
-
-/**
- * تقدم آخر 7 أيام: أعمدة الدقايق اليومية، إجمالي الأسبوع، وسلسلة الأيام المتتابعة،
- * ومعاه تقرير مفصّل بالمادة. الحساب كله جاي من StudyStats عشان يتشارك مع باقي الشاشات.
- */
-@Composable
-private fun WeeklyProgressCard(
-    sessions: List<StudySession>,
-    dailyGoalMinutes: Long,
-    todayEpoch: Long,
-) {
-    var showReport by remember { mutableStateOf(false) }
-    val week = remember(sessions, todayEpoch) { StudyStats.lastDaysMinutes(sessions, 7, todayEpoch) }
-    val byDay = remember(sessions) { StudyStats.minutesByDay(sessions) }
-    val total = week.sumOf { it.second }
-    val activeDays = week.count { it.second > 0L }
-    val streak = remember(byDay, todayEpoch) {
-        var day = if ((byDay[todayEpoch] ?: 0L) > 0L) todayEpoch else todayEpoch - 1
-        var count = 0
-        while ((byDay[day] ?: 0L) > 0L && count < 365) {
-            count += 1
-            day -= 1
-        }
-        count
-    }
-    val maxMinutes = (week.maxOfOrNull { it.second } ?: 0L).coerceAtLeast(1L)
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "تقدم آخر 7 أيام",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                TextButton(onClick = { showReport = true }) { Text("التقرير") }
-            }
-            val barColor = MaterialTheme.colorScheme.primary
-            val emptyBarColor = MaterialTheme.colorScheme.surfaceVariant
-            val axisLabelColor = MaterialTheme.colorScheme.onSurfaceVariant
-            val axisLabelStyle = MaterialTheme.typography.labelSmall
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(88.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                week.forEach { dayMinutes ->
-                    val day = dayMinutes.first
-                    val minutes = dayMinutes.second
-                    val ratio = (minutes.toFloat() / maxMinutes.toFloat()).coerceIn(0f, 1f)
-                    val barHeight = if (minutes <= 0L) 3.dp else (6f + ratio * 48f).dp
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Bottom,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(barHeight)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (minutes > 0L) barColor else emptyBarColor),
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = weekdayShort(day),
-                            style = axisLabelStyle,
-                            color = axisLabelColor,
-                        )
-                    }
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "$total دقيقة",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "$activeDays من 7 أيام",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = if (streak > 0L) "سلسلة $streak يوم" else "ابدأ سلسلة النهاردة",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-
-    if (showReport) {
-        WeeklyReportDialog(
-            sessions = sessions,
-            week = week,
-            total = total,
-            dailyGoalMinutes = dailyGoalMinutes,
-            onClose = { showReport = false },
-        )
-    }
-}
-
-/** حرف مختصر لاسم اليوم من رقم اليوم (1970-01-01 كان خميس). */
-private fun weekdayShort(epochDay: Long): String {
-    val names = listOf("اثن", "ثلا", "أرب", "خمي", "جمع", "سبت", "أحد")
-    val raw = (epochDay + 3L) % 7L
-    val index = (if (raw < 0L) raw + 7L else raw).toInt()
-    return names[index]
-}
-
-@Composable
-private fun WeeklyReportDialog(
-    sessions: List<StudySession>,
-    week: List<Pair<Long, Long>>,
-    total: Long,
-    dailyGoalMinutes: Long,
-    onClose: () -> Unit,
-) {
-    val weekDays = remember(week) { week.map { it.first }.toSet() }
-    val perSubject = remember(sessions, weekDays) {
-        sessions
-            .filter { session -> StudyStats.epochDayOf(session)?.let { it in weekDays } == true }
-            .groupBy { it.subject.ifBlank { "تركيز عام" } }
-            .mapValues { (_, list) -> list.sumOf { it.durationMinutes } }
-            .toList()
-            .sortedByDescending { it.second }
-    }
-    val average = total / 7L
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("تقرير الأسبوع") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "إجمالي المذاكرة: $total دقيقة",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = "المتوسط اليومي: $average دقيقة • هدفك اليومي: $dailyGoalMinutes دقيقة",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (perSubject.isEmpty()) {
-                    Text(
-                        text = "مفيش جلسات مسجّلة الأسبوع ده. سجّل جلسة من شاشة التركيز وهتظهر هنا.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                } else {
-                    val subjectStyle = MaterialTheme.typography.bodySmall
-                    val minutesStyle = MaterialTheme.typography.labelSmall
-                    perSubject.forEach { entry ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(entry.first, style = subjectStyle)
-                            Text(
-                                text = "${entry.second} د",
-                                style = minutesStyle,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onClose) { Text("تمام") }
-        },
-    )
-}
-
-/**
- * حسابات أيام المذاكرة اللي التقرير الأسبوعي بيعتمد عليها.
- * نسخة محلية هنا عشان الشاشة تشتغل على النسخة الحالية من Models.kt من غير ما تطلب ملف تاني.
- */
-private object StudyStats {
-
-    /** رقم اليوم المحلي (منذ 1970) للوقت ده. */
-    fun epochDayOf(millis: Long): Long {
-        val cal = java.util.Calendar.getInstance()
-        cal.timeInMillis = millis
-        val localMillis = cal.timeInMillis + cal.timeZone.getOffset(cal.timeInMillis)
-        return java.util.concurrent.TimeUnit.MILLISECONDS.toDays(localMillis)
-    }
-
-    fun epochDayOf(session: StudySession): Long? =
-        session.createdAt?.toDate()?.time?.let { epochDayOf(it) }
-
-    fun minutesByDay(sessions: List<StudySession>): Map<Long, Long> =
-        sessions
-            .mapNotNull { session ->
-                val day = epochDayOf(session) ?: return@mapNotNull null
-                day to session.durationMinutes.coerceAtLeast(0L)
-            }
-            .groupBy({ it.first }, { it.second })
-            .mapValues { (_, minutes) -> minutes.sum() }
-
-    fun minutesOnDay(sessions: List<StudySession>, epochDay: Long): Long =
-        sessions.sumOf { session ->
-            if (epochDayOf(session) == epochDay) session.durationMinutes.coerceAtLeast(0L) else 0L
-        }
-
-    fun lastDaysMinutes(sessions: List<StudySession>, days: Int, todayEpoch: Long): List<Pair<Long, Long>> {
-        val wanted = days.coerceIn(1, 90)
-        val byDay = minutesByDay(sessions)
-        return (wanted - 1 downTo 0).map { offset ->
-            val day = todayEpoch - offset
-            day to (byDay[day] ?: 0L)
         }
     }
 }

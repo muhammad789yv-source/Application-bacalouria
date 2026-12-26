@@ -33,13 +33,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
@@ -48,11 +48,11 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.WbSunny
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -64,6 +64,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -91,7 +92,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.data.FileBlobRepository
-import com.example.data.LibraryDefaults
 import com.example.data.UserProfile
 import com.example.data.UserRole
 import com.example.ui.components.AuthorAvatarCircle
@@ -121,7 +121,6 @@ fun SettingsScreen(
     onSignOut: () -> Unit,
     onNotify: (String) -> Unit,
     onSyncDarkModeToProfile: ((Boolean) -> Unit)? = null,
-    onSaveGrade: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -144,6 +143,7 @@ fun SettingsScreen(
         )
     }
     var cacheBytes by remember { mutableLongStateOf(0L) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     val refreshState = {
         hasMicPermission = checkPermission(Manifest.permission.RECORD_AUDIO)
@@ -357,6 +357,44 @@ fun SettingsScreen(
                     }
                 }
 
+                // 1.5 Security & Privacy Safeguards
+                item {
+                    SettingsSectionCard(
+                        icon = Icons.Filled.VerifiedUser,
+                        title = "الحماية والأمان المتقدم",
+                        subtitle = "خيارات إضافية لحماية خصوصيتك وبياناتك الدراسية",
+                    ) {
+                        SettingsSwitchRow(
+                            icon = Icons.Filled.Lock,
+                            title = "منع لقطات الشاشة (وضع الخصوصية)",
+                            subtitle = "يحمي شاشات التطبيق من التصوير أو الظهور في التطبيقات الأخيرة",
+                            checked = settings.screenPrivacyEnabled,
+                            onCheckedChange = { enabled ->
+                                performHapticIfEnabled()
+                                preferences.setScreenPrivacyEnabled(enabled)
+                                onNotify(
+                                    if (enabled) "تم تفعيل وضع الخصوصية ومنع لقطات الشاشة"
+                                    else "تم إيقاف وضع منع لقطات الشاشة",
+                                )
+                            },
+                            testTag = "screen_privacy_switch",
+                        )
+                        HorizontalDivider()
+                        SecurityStatusRow(
+                            title = "تسجيل الدخول الموثّق عبر Google",
+                            subtitle = "لا يتم تخزين أي كلمات مرور محلية على الجهاز",
+                        )
+                        SecurityStatusRow(
+                            title = "حماية سحابية وفصل بيانات كل طالب",
+                            subtitle = "لا يمكن لأي مستخدم آخر قراءة أو تعديل دروسك أو محادثاتك",
+                        )
+                        SecurityStatusRow(
+                            title = "فحص الروابط الخارجية الآمن",
+                            subtitle = "حظر الروابط غير الآمنة تلقائياً قبل فتح الكتب أو التحديثات",
+                        )
+                    }
+                }
+
                 // 2. Appearance & Reading Comfort
                 item {
                     SettingsSectionCard(
@@ -492,34 +530,6 @@ fun SettingsScreen(
                     }
                 }
 
-                // الصف الدراسي: بيحدد الكتب والتحديات اللي تخصه.
-                item {
-                    SettingsSectionCard(
-                        icon = Icons.Filled.School,
-                        title = "الصف الدراسي",
-                        subtitle = "اختار صفك عشان الكتب والتحديات تظهر مناسبة ليك.",
-                    ) {
-                        val currentGrade = profile?.studentTrack
-                            ?.takeIf { it in LibraryDefaults.grades }
-                            ?: LibraryDefaults.grades.first()
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(LibraryDefaults.grades) { g ->
-                                FilterChip(
-                                    selected = currentGrade == g,
-                                    onClick = { onSaveGrade(g) },
-                                    label = { Text(g) },
-                                    shape = RoundedCornerShape(50),
-                                )
-                            }
-                        }
-                        Text(
-                            text = "الصف الحالي: $currentGrade",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
                 // 4. Account & Updates
                 item {
                     SettingsSectionCard(
@@ -574,59 +584,103 @@ fun SettingsScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Button(
-                                onClick = onOpenControlPanel,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("settings_control_panel_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                elevation = ButtonDefaults.buttonElevation(
-                                    defaultElevation = 0.dp,
-                                    pressedElevation = 0.dp,
-                                    focusedElevation = 0.dp,
-                                    hoveredElevation = 0.dp,
-                                    disabledElevation = 0.dp,
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("لوحة التحكم", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            if (isAdmin) {
+                                Button(
+                                    onClick = onOpenControlPanel,
+                                    modifier = Modifier.weight(1f).height(48.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                ) {
+                                    Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("لوحة التحكم", maxLines = 1)
+                                }
                             }
                             OutlinedButton(
                                 onClick = onCheckForUpdate,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp),
+                                modifier = Modifier.weight(1f).height(48.dp),
                                 shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("التحديثات", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                Text("التحديثات", maxLines = 1)
                             }
                         }
 
                         OutlinedButton(
-                            onClick = onSignOut,
+                            onClick = { showSignOutConfirm = true },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
                                 .testTag("settings_sign_out_button"),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تسجيل الخروج من الحساب")
+                            Text("تسجيل الخروج من الحساب", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
 
                 item { Spacer(modifier = Modifier.height(16.dp)) }
             }
+        }
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { Text("تأكيد تسجيل الخروج") },
+            text = { Text("هل تريد تسجيل الخروج من حسابك؟ ستبقى جميع دروسك ومحادثاتك محفوظة بأمان عند تسجيل الدخول مجدداً.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    },
+                    modifier = Modifier.testTag("settings_confirm_sign_out_button"),
+                ) {
+                    Text("خروج")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("إلغاء")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SecurityStatusRow(
+    title: String,
+    subtitle: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Filled.CheckCircle,
+            contentDescription = null,
+            tint = PriorityLow,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Surface(shape = RoundedCornerShape(50), color = PriorityLowBg) {
+            Text(
+                text = "مفعّل",
+                style = MaterialTheme.typography.labelSmall,
+                color = PriorityLow,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            )
         }
     }
 }

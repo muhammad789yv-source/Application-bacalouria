@@ -172,7 +172,7 @@ service cloud.firestore {
 
     function isValidFileBlob(data) {
       return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
-        data.kind in ['IMAGE', 'FILE', 'AUDIO', 'BOOK_COVER', 'BOOK_PDF'] &&
+        data.kind in ['IMAGE', 'FILE', 'AUDIO', 'BOOK_COVER', 'BOOK_PDF', 'VIDEO'] &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         data.mime is string && data.mime.size() >= 1 && data.mime.size() <= 100 &&
         data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 200 &&
@@ -326,6 +326,40 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.bookId is string && data.bookId.size() >= 1 && data.bookId.size() <= 128 &&
         data.lastPage is int && data.lastPage >= 0 && data.lastPage <= 5000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDailyPlan(data) {
+      return data.epochDay is int && data.epochDay >= 0 && data.epochDay <= 100000 &&
+        data.headline is string && data.headline.size() <= 200 &&
+        data.tip is string && data.tip.size() <= 400 &&
+        data.tasks is list && data.tasks.size() <= 12 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStudyVideo(data) {
+      let hasVideoUrl = data.videoUrl is string && data.videoUrl.size() >= 8 && data.videoUrl.size() <= 800 && data.videoUrl.matches('^https?://.+');
+      let hasVideoBlob = ('videoBlobId' in data) && data.videoBlobId is string && data.videoBlobId.size() >= 1 && data.videoBlobId.size() <= 128;
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 60 &&
+        data.term is string && data.term.size() >= 1 && data.term.size() <= 40 &&
+        data.description is string && data.description.size() <= 800 &&
+        data.sourceType in ['YOUTUBE', 'DIRECT_URL', 'UPLOADED'] &&
+        data.videoUrl is string && data.videoUrl.size() <= 800 &&
+        (hasVideoUrl || (data.videoUrl.size() == 0 && hasVideoBlob)) &&
+        (!('videoBlobId' in data) || (data.videoBlobId is string && data.videoBlobId.size() <= 128)) &&
+        (!('youtubeId' in data) || (data.youtubeId is string && data.youtubeId.size() <= 32)) &&
+        (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 800 && (data.thumbnailUrl.size() == 0 || data.thumbnailUrl.matches('^https?://.+')))) &&
+        (!('fileSizeLabel' in data) || (data.fileSizeLabel is string && data.fileSizeLabel.size() <= 30)) &&
+        data.durationLabel is string && data.durationLabel.size() <= 20 &&
+        data.published is bool &&
+        data.viewsCount is int && data.viewsCount >= 0 && data.viewsCount <= 10000000 &&
+        data.likedBy is list && data.likedBy.size() <= 2000 &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -493,6 +527,20 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['lastPage', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(bookId);
+      }
+
+      // Daily Study Plans (AI-generated per day, owner-only)
+      match /daily_plans/{dayId} {
+        allow list: if isOwner(userId) || isPrimaryOwner();
+        allow get: if (isOwner(userId) || isPrimaryOwner()) && isValidId(dayId);
+
+        allow create, update: if isOwner(userId) &&
+          isValidId(dayId) &&
+          incoming().keys().hasAll(['epochDay', 'headline', 'tip', 'tasks', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['epochDay', 'headline', 'tip', 'tasks', 'createdAt', 'updatedAt']) &&
+          isValidDailyPlan(incoming());
+
+        allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(dayId);
       }
     }
 
@@ -735,7 +783,7 @@ service cloud.firestore {
         incoming().opponentId == '' &&
         incoming().winnerId == '' &&
         incoming().questionCount >= 1 &&
-        incoming().questionCount <= 10 &&
+        incoming().questionCount <= 40 &&
         incoming().timeLimitMinutes >= 1 &&
         incoming().timeLimitMinutes <= 60 &&
         incoming().pointsPerQuestion >= 1 &&
@@ -743,7 +791,7 @@ service cloud.firestore {
         incoming().challengerScore >= 0 &&
         incoming().challengerPoints >= 0 &&
         incoming().questions.size() >= 1 &&
-        incoming().questions.size() <= 10 &&
+        incoming().questions.size() <= 40 &&
         incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']);
 
@@ -753,13 +801,13 @@ service cloud.firestore {
         incoming().createdBy == existing().createdBy &&
         incoming().questions == existing().questions &&
         incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) && (
-          // صاحب التحدي بيكمّل نتيجته: من مسودة لمفتوح
+          // صاحب التحدي بيكمّل نتيجته: من مسودة لمفتوح (ويقدر يغيّر الظهور لعام أو لصاحبه)
           (request.auth.uid == existing().createdBy &&
             existing().status == 'DRAFT' &&
             incoming().status == 'OPEN' &&
-            incoming().visibility == existing().visibility &&
+            incoming().visibility in ['PUBLIC', 'FRIEND'] &&
             incoming().opponentId == '' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['challengerScore', 'challengerPoints', 'challengerSeconds', 'status', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['challengerScore', 'challengerPoints', 'challengerSeconds', 'status', 'visibility', 'updatedAt'])) ||
           // الخصم بيقبل التحدي ويسجل نتيجته
           (request.auth.uid != existing().createdBy &&
             existing().status == 'OPEN' &&
@@ -816,7 +864,43 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(bookId);
     }
 
-    // --- Chunked File Blobs (large images, PDFs, voice notes, book covers & books) ---
+    // --- Educational Study Videos (YouTube, direct URL, or uploaded blobs) ---
+    match /study_videos/{videoId} {
+      allow get: if isSignedIn() && isValidId(videoId) &&
+        (existing().published == true || existing().createdBy == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.published == true || resource.data.createdBy == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+        isUserActiveForCommunity() &&
+        isValidId(videoId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().viewsCount == 0 &&
+        incoming().likedBy.size() == 0 &&
+        incoming().keys().hasAll(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'durationLabel', 'published', 'viewsCount', 'likedBy', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'published', 'viewsCount', 'likedBy', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+        isValidStudyVideo(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(videoId) &&
+        isValidStudyVideo(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt && (
+          // Admin or author can edit video metadata or publish status
+          ((isAdmin() || existing().createdBy == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'published', 'updatedAt'])) ||
+          // Active students can like/unlike or bump viewsCount by 1
+          (isUserActiveForCommunity() &&
+            existing().published == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likedBy', 'viewsCount', 'updatedAt']) &&
+            (incoming().viewsCount == existing().viewsCount || incoming().viewsCount == existing().viewsCount + 1))
+        );
+
+      allow delete: if isSignedIn() && isValidId(videoId) &&
+        (isAdmin() || existing().createdBy == request.auth.uid);
+    }
+
+    // --- Chunked File Blobs (large images, PDFs, voice notes, videos, book covers & books) ---
     match /file_blobs/{blobId} {
       allow get: if isSignedIn() && isValidId(blobId);
       allow list: if false;

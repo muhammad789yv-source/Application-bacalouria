@@ -5,9 +5,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -28,9 +33,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material3.Button
@@ -50,16 +58,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -239,6 +253,11 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var isCheckingSession by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var contentVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        contentVisible = true
+    }
 
     LaunchedEffect(Unit) {
         // Wait for first frame commit before triggering Play Services CredentialManager IPC
@@ -300,12 +319,12 @@ fun AuthScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 520.dp)
-                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = Color.White.copy(alpha = 0.15f),
+                    color = Color.White.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                 ) {
                     Row(
@@ -317,37 +336,68 @@ fun AuthScreen(
                             imageVector = Icons.Filled.Verified,
                             contentDescription = null,
                             tint = Color(0xFF5EEAD4),
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                         Text(
                             text = "برعاية وتطوير: ${BaccalaureateDefaults.DEVELOPER_CREDIT}",
                             style = MaterialTheme.typography.labelMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(34.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // Glowing Emblem Circle
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = Color.White.copy(alpha = 0.18f),
-                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.35f)),
-                    modifier = Modifier.size(86.dp),
+                AnimatedVisibility(
+                    visible = contentVisible,
+                    enter = fadeIn(spring(stiffness = Spring.StiffnessLow)) +
+                        slideInVertically(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessLow)) { it / 5 },
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.School,
-                            contentDescription = "شعار متراكم البكالوريا",
-                            tint = Color.White,
-                            modifier = Modifier.size(44.dp),
-                        )
+                    val previewPainter = if (LocalInspectionMode.current) {
+                        painterResource(R.drawable.img_auth_hero_art_1798198328415)
+                    } else {
+                        null
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = Color.White.copy(alpha = 0.08f),
+                        border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.24f)),
+                        shadowElevation = 10.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f),
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AsyncImage(
+                                model = R.drawable.img_auth_hero_art_1798198328415,
+                                contentDescription = "منصة متراكم البكالوريا التعليمية",
+                                placeholder = previewPainter,
+                                error = previewPainter,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(26.dp)),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                HeroGradientStart.copy(alpha = 0.42f),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
                     text = "متراكم البكالوريا",
@@ -355,24 +405,51 @@ fun AuthScreen(
                     color = Color.White,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "رفيقك الذكي لتصفية الدروس المتراكمة وبناء جدولك وتفوقك في الامتحانات.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = Color.White.copy(alpha = 0.88f),
+                    text = "كل ما تحتاجه للتفوق في مكان واحد — نظّم متراكمك، تدرّب مع المعلم الذكي، وتواصل مع زملائك بأمان.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.9f),
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
-                // 3 sleek translucent feature pills
-                Row(
+                // 2x2 sleek translucent feature showcase
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HeroFeaturePill(icon = Icons.Filled.Schedule, text = "جدول ذكي")
-                    HeroFeaturePill(icon = Icons.Filled.AutoAwesome, text = "معلم AI")
-                    HeroFeaturePill(icon = Icons.Filled.CloudDone, text = "تحديث فوري")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HeroFeatureTile(
+                            icon = Icons.Filled.Schedule,
+                            title = "تصفية وجدول ذكي",
+                            modifier = Modifier.weight(1f),
+                        )
+                        HeroFeatureTile(
+                            icon = Icons.Filled.MenuBook,
+                            title = "مكتبة PDF بالأغلفة",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        HeroFeatureTile(
+                            icon = Icons.Filled.Groups,
+                            title = "منتدى وغرف الطلاب",
+                            modifier = Modifier.weight(1f),
+                        )
+                        HeroFeatureTile(
+                            icon = Icons.Filled.EmojiEvents,
+                            title = "معلم AI ومسابقات",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
@@ -383,39 +460,69 @@ fun AuthScreen(
                     .widthIn(max = 560.dp),
                 shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 12.dp,
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
+                        .padding(horizontal = 24.dp, vertical = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(40.dp)
+                            .width(42.dp)
                             .height(4.dp)
                             .background(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 shape = RoundedCornerShape(50),
                             ),
                     )
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
 
                     Text(
-                        text = "ابدأ رحلتك الآن",
-                        style = MaterialTheme.typography.headlineLarge,
+                        text = "تسجيل الدخول الآمن",
+                        style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "سجّل دخولك بحساب Google لحفظ دروسك وجداولك ومزامنتها تلقائياً على السحابة.",
+                        text = "ادخل بحساب Google لحفظ دروسك وجداولك ومحادثاتك ومزامنتها تلقائياً على جميع أجهزتك.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Security Assurance Pill
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "حماية موثّقة: بدون كلمات مرور محلية • خصوصية كاملة لملفاتك",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     AnimatedVisibility(visible = errorMessage != null) {
                         Surface(
@@ -467,6 +574,7 @@ fun AuthScreen(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 3.dp),
                     ) {
                         if (isLoading || isCheckingSession) {
                             CircularProgressIndicator(
@@ -494,13 +602,24 @@ fun AuthScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "تُحفظ بياناتك بأمان في حسابك السحابي وتصلك التحديثات مباشرة على نفس النسخة.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "اتصال مشفّر بالكامل عبر خوادم Google وFirebase",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
                 }
             }
         }
@@ -508,31 +627,43 @@ fun AuthScreen(
 }
 
 @Composable
-private fun HeroFeaturePill(
+private fun HeroFeatureTile(
     icon: ImageVector,
-    text: String,
+    title: String,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = Color.White.copy(alpha = 0.13f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = Color(0xFF5EEAD4),
-                modifier = Modifier.size(16.dp),
-            )
+            Surface(
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.18f),
+                modifier = Modifier.size(30.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = Color(0xFF5EEAD4),
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
             Text(
-                text = text,
+                text = title,
                 style = MaterialTheme.typography.labelMedium,
                 color = Color.White,
                 fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

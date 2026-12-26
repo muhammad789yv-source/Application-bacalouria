@@ -70,14 +70,12 @@ private fun extractDriveFileId(url: String): String? {
     return null
 }
 
-fun isValidHttpUrl(url: String): Boolean {
-    val trimmed = url.trim().lowercase()
-    return trimmed.startsWith("https://") || trimmed.startsWith("http://")
-}
+fun isValidHttpUrl(url: String): Boolean = SafeUrl.isSafeHttpUrl(url)
 
 fun downloadPdfWithManager(context: Context, title: String, rawUrl: String): Result<Long> = runCatching {
     val directUrl = normalizePdfDownloadUrl(rawUrl)
-    require(isValidHttpUrl(directUrl)) { "الرابط غير صالح — يجب أن يبدأ بـ https://" }
+    val safeUri = SafeUrl.parseSafeHttpUri(directUrl)
+        ?: throw IllegalArgumentException("الرابط غير صالح — يجب أن يبدأ بـ https://")
 
     val safeFileName = title
         .replace(Regex("""[\\/:*?"<>|]"""), "_")
@@ -86,7 +84,7 @@ fun downloadPdfWithManager(context: Context, title: String, rawUrl: String): Res
         .ifBlank { "baccalaureate_book" }
         .let { if (it.endsWith(".pdf", ignoreCase = true)) it else "$it.pdf" }
 
-    val request = DownloadManager.Request(Uri.parse(directUrl)).apply {
+    val request = DownloadManager.Request(safeUri).apply {
         setTitle(title.ifBlank { "ملف PDF دراسي" })
         setDescription("جاري تحميل الملزمة من مكتبة متراكم البكالوريا")
         setMimeType("application/pdf")
@@ -98,37 +96,85 @@ fun downloadPdfWithManager(context: Context, title: String, rawUrl: String): Res
     dm.enqueue(request)
 }
 
-fun openPdfUrlExternal(context: Context, rawUrl: String): Result<Unit> = runCatching {
-    val url = rawUrl.trim()
-    require(isValidHttpUrl(url)) { "رابط الملف غير صالح" }
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(intent)
-}
+fun openPdfUrlExternal(context: Context, rawUrl: String): Result<Unit> =
+    SafeUrl.openExternalUrl(context, rawUrl)
 
-fun sharePdfBook(context: Context, book: LibraryBook) {
+fun sharePdfBook(context: Context, book: LibraryBook): Result<Unit> = runCatching {
     val shareText = buildString {
         appendLine("📚 ${book.title}")
         appendLine("المادة: ${book.subject} | ${book.grade}")
         appendLine("السنة: ${book.academicYear} • ${book.term}")
+        if (book.pagesCount > 0L) {
+            appendLine("عدد الصفحات: ${book.pagesCount}")
+        }
         if (book.description.isNotBlank()) {
             appendLine()
             appendLine(book.description)
         }
-        appendLine()
-        appendLine("رابط التحميل:")
-        append(book.pdfUrl)
+        val validUrl = book.pdfUrl.trim().takeIf { SafeUrl.isSafeHttpUrl(it) }
+        if (validUrl != null) {
+            appendLine()
+            appendLine("رابط التحميل:")
+            appendLine(validUrl)
+        } else if (book.hasDirectPdf) {
+            appendLine()
+            appendLine("متاح للقراءة والتحميل المباشر داخل التطبيق.")
+        }
         appendLine()
         append("— من مكتبة تطبيق متراكم البكالوريا")
     }
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, book.title)
         putExtra(Intent.EXTRA_TEXT, shareText)
     }
-    runCatching {
-        context.startActivity(Intent.createChooser(intent, "مشاركة ملف PDF"))
+    context.startActivity(Intent.createChooser(intent, "مشاركة الكتاب"))
+}
+
+fun shareLocalPdfFile(
+    context: Context,
+    file: File,
+    title: String,
+    extraText: String? = null,
+): Result<Unit> = runCatching {
+    require(file.exists() && file.length() > 0L) { "ملف PDF غير متاح حالياً للمشاركة." }
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        file,
+    )
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        if (!extraText.isNullOrBlank()) {
+            putExtra(Intent.EXTRA_TEXT, extraText)
+        }
+        clipData = android.content.ClipData.newRawUri(title, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+    context.startActivity(Intent.createChooser(intent, "مشاركة ملف PDF"))
+}
+
+fun shareContentPdfUri(
+    context: Context,
+    uri: Uri,
+    title: String,
+): Result<Unit> = runCatching {
+    val safeUri = if (uri.scheme == "file") {
+        val file = File(uri.path ?: error("مسار الملف غير صالح"))
+        return shareLocalPdfFile(context, file, title)
+    } else {
+        uri
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, safeUri)
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        clipData = android.content.ClipData.newRawUri(title, safeUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, "مشاركة ملف PDF"))
 }
 
 fun resolveDocumentDisplayName(context: Context, uri: Uri): String {

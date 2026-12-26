@@ -282,10 +282,7 @@ suspend fun openForumAttachmentAsync(
     onProgress: (Float) -> Unit = {},
 ): Result<Unit> = runCatching {
     if (!attachment.url.isNullOrBlank() && attachment.blobId.isNullOrBlank() && attachment.base64.isNullOrBlank()) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(attachment.url)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
+        SafeUrl.openExternalUrl(context, attachment.url).getOrThrow()
         return@runCatching
     }
 

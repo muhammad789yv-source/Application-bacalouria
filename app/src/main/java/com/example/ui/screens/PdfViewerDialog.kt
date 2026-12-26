@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
@@ -51,10 +52,14 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -134,6 +139,7 @@ import com.example.utils.PdfTool
 import com.example.utils.FittedPageBounds
 
 import com.example.utils.computeFittedPageBounds
+import com.example.utils.shareContentPdfUri
 import com.example.utils.strokeContainsNormalizedPoint
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -193,6 +199,24 @@ private val HIGHLIGHTER_COLORS = listOf(
     Color(0xFFFDE68A), // ذهبي فاتح
     Color(0xFF86EFAC), // أخضر فاتح
     Color(0xFFC4B5FD), // بنفسجي فاتح
+)
+
+/** أوضاع القراءة: عادي، ورقي دافئ (Sepia)، وليلي مريح للعين. */
+private enum class PdfReadTheme(val labelAr: String) {
+    LIGHT("عادي"),
+    SEPIA("ورقي دافئ"),
+    NIGHT("ليلي"),
+}
+
+private val SEPIA_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            0.95f, 0.05f, 0.02f, 0f, -6f,
+            0.03f, 0.89f, 0.02f, 0f, -10f,
+            0.01f, 0.04f, 0.72f, 0f, -14f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
 )
 
 /** مصفوفة عكس الألوان: صفحة PDF بيضاء بنص أسود تتحول لخلفية غامقة بنص فاتح للقراءة الليلية. */
@@ -275,10 +299,23 @@ private object PdfReaderPrefs {
 
     fun nightMode(context: Context): Boolean = read(context).optBoolean("night", false)
 
-    fun setNightMode(context: Context, enabled: Boolean) {
+    fun readTheme(context: Context): PdfReadTheme {
+        val raw = read(context).optString("theme", "")
+        return PdfReadTheme.entries.firstOrNull { it.name == raw }
+            ?: if (nightMode(context)) PdfReadTheme.NIGHT else PdfReadTheme.LIGHT
+    }
+
+    fun setReadTheme(context: Context, theme: PdfReadTheme) {
         val json = read(context)
-        runCatching { json.put("night", enabled) }
+        runCatching {
+            json.put("theme", theme.name)
+            json.put("night", theme == PdfReadTheme.NIGHT)
+        }
         write(context, json)
+    }
+
+    fun setNightMode(context: Context, enabled: Boolean) {
+        setReadTheme(context, if (enabled) PdfReadTheme.NIGHT else PdfReadTheme.LIGHT)
     }
 
     fun bookmarks(context: Context, docKey: String): Set<Int> {
@@ -344,7 +381,9 @@ fun PdfViewerDialog(
             PdfReaderPrefs.lastPage(context, docKey).takeIf { it > 0 } ?: initialPage.coerceAtLeast(0),
         )
     }
-    var nightMode by remember { mutableStateOf(PdfReaderPrefs.nightMode(context)) }
+    var readTheme by remember { mutableStateOf(PdfReaderPrefs.readTheme(context)) }
+    val nightMode = readTheme == PdfReadTheme.NIGHT
+    var showThumbnailStrip by remember { mutableStateOf(false) }
     var renderedBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember(uri) { mutableStateOf(true) }
     var errorMessage by remember(uri) { mutableStateOf<String?>(null) }
@@ -363,6 +402,7 @@ fun PdfViewerDialog(
     var showClearConfirm by remember { mutableStateOf(false) }
 
     val pageStrokes = remember { mutableStateListOf<PdfStroke>() }
+    val redoStrokes = remember { mutableStateListOf<PdfStroke>() }
     var inProgressStroke by remember { mutableStateOf<PdfStroke?>(null) }
     // الليزر: مسار بيتلاشى لوحده، عمره ما بيتحفظ في الصفحة ولا بيختلط بأقلام القلم والتلوين.
     var laserMode by remember { mutableStateOf(false) }
@@ -546,6 +586,7 @@ fun PdfViewerDialog(
         val loadedStrokes = PdfAnnotationStore.loadPageStrokes(context, docKey, targetIndex)
         pageStrokes.clear()
         pageStrokes.addAll(loadedStrokes)
+        redoStrokes.clear()
         if (pageBitmap != null) {
             renderedBitmap = pageBitmap
             errorMessage = null
@@ -682,6 +723,18 @@ fun PdfViewerDialog(
                             }
                         }
 
+                        // Share current PDF file
+                        IconButton(
+                            onClick = { shareContentPdfUri(context, uri, title) },
+                            modifier = Modifier.testTag("pdf_viewer_share_button"),
+                        ) {
+                            Icon(
+                                Icons.Filled.Share,
+                                contentDescription = "مشاركة ملف PDF",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier.testTag("pdf_viewer_close_button"),
@@ -768,7 +821,8 @@ fun PdfViewerDialog(
                                     enabled = pageStrokes.isNotEmpty(),
                                     onClick = {
                                         if (pageStrokes.isNotEmpty()) {
-                                            pageStrokes.removeAt(pageStrokes.lastIndex)
+                                            val undone = pageStrokes.removeAt(pageStrokes.lastIndex)
+                                            redoStrokes.add(undone)
                                             persistCurrentPage()
                                         }
                                     },
@@ -777,6 +831,21 @@ fun PdfViewerDialog(
                                     Icon(
                                         Icons.AutoMirrored.Filled.Undo,
                                         contentDescription = "تراجع عن آخر خط",
+                                    )
+                                }
+                                IconButton(
+                                    enabled = redoStrokes.isNotEmpty(),
+                                    onClick = {
+                                        if (redoStrokes.isNotEmpty()) {
+                                            pageStrokes.add(redoStrokes.removeAt(redoStrokes.lastIndex))
+                                            persistCurrentPage()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("pdf_redo_stroke_button"),
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.Redo,
+                                        contentDescription = "إعادة آخر خط",
                                     )
                                 }
                                 IconButton(
@@ -981,24 +1050,32 @@ fun PdfViewerDialog(
                                     // وإلا الصفحة تتحرك مع الصباع في الوقت اللي بنقيس فيه الحركة.
                                     .then(
                                         if (activeTool == PdfTool.PAN && !laserMode) {
-                                            Modifier.pointerInput(currentPage, uri) {
-                                                detectTransformGestures { _, pan, zoom, _ ->
-                                                    val nextZoom = (zoomScale * zoom).coerceIn(1f, MAX_PDF_ZOOM)
-                                                    zoomScale = nextZoom
-                                                    // مش بنصفّر الإزاحة عند 100%: في وضع العرض الكامل الصفحة
-                                                    // بتكون أطول من الإطار (وكذلك في الوضع الأفقي)، ولازم تتحرك رأسياً.
-                                                    val cw = containerSize.width.toFloat()
-                                                    val ch = containerSize.height.toFloat()
-                                                    val a = if (pageAspect > 0f) pageAspect else 1f
-                                                    val bw = if (cw > 0f && ch > 0f) cw else 1f
-                                                    val maxPanX = ((bw * nextZoom) - cw).coerceAtLeast(0f) / 2f
-                                                    val maxPanY = (((bw * a) * nextZoom) - ch).coerceAtLeast(0f) / 2f
-                                                    panOffset = Offset(
-                                                        x = (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
-                                                        y = (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY),
+                                            Modifier
+                                                .pointerInput(currentPage, uri) {
+                                                    detectTapGestures(
+                                                        onDoubleTap = {
+                                                            val nextZoom = if (zoomScale < 1.8f) 2.5f else 1f
+                                                            zoomScale = nextZoom
+                                                            if (nextZoom <= 1.01f) panOffset = Offset.Zero else clampPanToZoom(nextZoom)
+                                                        },
                                                     )
                                                 }
-                                            }
+                                                .pointerInput(currentPage, uri) {
+                                                    detectTransformGestures { _, pan, zoom, _ ->
+                                                        val nextZoom = (zoomScale * zoom).coerceIn(1f, MAX_PDF_ZOOM)
+                                                        zoomScale = nextZoom
+                                                        val cw = containerSize.width.toFloat()
+                                                        val ch = containerSize.height.toFloat()
+                                                        val a = if (pageAspect > 0f) pageAspect else 1f
+                                                        val bw = if (cw > 0f && ch > 0f) cw else 1f
+                                                        val maxPanX = ((bw * nextZoom) - cw).coerceAtLeast(0f) / 2f
+                                                        val maxPanY = (((bw * a) * nextZoom) - ch).coerceAtLeast(0f) / 2f
+                                                        panOffset = Offset(
+                                                            x = (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
+                                                            y = (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY),
+                                                        )
+                                                    }
+                                                }
                                         } else {
                                             Modifier
                                         },
@@ -1026,11 +1103,16 @@ fun PdfViewerDialog(
                                     .onSizeChanged { canvasBoxSize = it },
                                 contentAlignment = Alignment.Center,
                             ) {
+                                val pageColorFilter = when (readTheme) {
+                                    PdfReadTheme.LIGHT -> null
+                                    PdfReadTheme.SEPIA -> SEPIA_PAGE_FILTER
+                                    PdfReadTheme.NIGHT -> NIGHT_PAGE_FILTER
+                                }
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
                                     contentDescription = "صفحة ${currentPage + 1} من $title",
                                     contentScale = ContentScale.Fit,
-                                    colorFilter = if (nightMode) NIGHT_PAGE_FILTER else null,
+                                    colorFilter = pageColorFilter,
                                     modifier = Modifier.fillMaxSize(),
                                 )
 
@@ -1072,6 +1154,7 @@ fun PdfViewerDialog(
                                                         onDragEnd = {
                                                             inProgressStroke?.let { finished ->
                                                                 pageStrokes.add(finished)
+                                                                redoStrokes.clear()
                                                                 persistCurrentPage()
                                                             }
                                                             inProgressStroke = null
@@ -1121,6 +1204,7 @@ fun PdfViewerDialog(
                                                                     // ضغطة صغيرة بالغلط ما تسيبش شكل بايظ على الصفحة.
                                                                     if ((dx * dx) + (dy * dy) > 0.0004f) {
                                                                         pageStrokes.add(finished)
+                                                                        redoStrokes.clear()
                                                                         persistCurrentPage()
                                                                     }
                                                                 }
@@ -1434,21 +1518,48 @@ fun PdfViewerDialog(
 
                                     IconButton(
                                         onClick = {
-                                            nightMode = !nightMode
-                                            PdfReaderPrefs.setNightMode(context, nightMode)
+                                            val next = when (readTheme) {
+                                                PdfReadTheme.LIGHT -> PdfReadTheme.SEPIA
+                                                PdfReadTheme.SEPIA -> PdfReadTheme.NIGHT
+                                                PdfReadTheme.NIGHT -> PdfReadTheme.LIGHT
+                                            }
+                                            readTheme = next
+                                            PdfReaderPrefs.setReadTheme(context, next)
                                         },
                                         modifier = Modifier.testTag("pdf_night_mode_button"),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.DarkMode,
-                                            contentDescription = "الوضع الليلي",
-                                            tint = if (nightMode) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            imageVector = when (readTheme) {
+                                                PdfReadTheme.LIGHT -> Icons.Filled.LightMode
+                                                PdfReadTheme.SEPIA -> Icons.Filled.MenuBook
+                                                PdfReadTheme.NIGHT -> Icons.Filled.DarkMode
+                                            },
+                                            contentDescription = "وضع القراءة: ${readTheme.labelAr}",
+                                            tint = when (readTheme) {
+                                                PdfReadTheme.LIGHT -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                PdfReadTheme.SEPIA -> Color(0xFFB45309)
+                                                PdfReadTheme.NIGHT -> MaterialTheme.colorScheme.primary
                                             },
                                             modifier = Modifier.size(18.dp),
                                         )
+                                    }
+
+                                    if (pageCount > 1) {
+                                        IconButton(
+                                            onClick = { showThumbnailStrip = !showThumbnailStrip },
+                                            modifier = Modifier.testTag("pdf_thumbnails_toggle_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ViewCarousel,
+                                                contentDescription = "معاينة مصغرات الصفحات",
+                                                tint = if (showThumbnailStrip) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                     }
 
                                     IconButton(
@@ -1557,63 +1668,79 @@ fun PdfViewerDialog(
                     }
                 }
 
-                // Footer page navigation
-                // مع القلم مفتوح بنعرض شريط القلم بس؛ تغيير الصفحة ساعتها من شريط الحرف
-                // (المراجع والانتقال) أو بزر «تحريك» أو بقفل القلم من الهيدر.
+                // Footer page navigation + Adobe-style thumbnail filmstrip
                 if (pageCount > 1) {
                     AnimatedVisibility(visible = barsExpanded && !showAnnotationBar) {
                         Column {
-                    HorizontalDivider()
-                    Surface(color = MaterialTheme.colorScheme.surface) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            // السلايدر بيمشي محلياً، والصفحة بتتغير مرة واحدة لما الصباع يتشال،
-                            // عشان ما نعملش رندر جديد لكل حركة صغيرة.
-                            var sliderPage by remember(currentPage, pageCount) {
-                                mutableFloatStateOf(currentPage.toFloat())
-                            }
-                            Slider(
-                                value = sliderPage,
-                                onValueChange = { sliderPage = it },
-                                onValueChangeFinished = {
-                                    currentPage = sliderPage.toInt().coerceIn(0, pageCount - 1)
-                                },
-                                valueRange = 0f..(pageCount - 1).toFloat(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                FilledTonalIconButton(
-                                    onClick = { if (currentPage > 0) currentPage -= 1 },
-                                    enabled = currentPage > 0,
-                                    modifier = Modifier.testTag("pdf_prev_page_button"),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "الصفحة السابقة")
-                                }
-                                Text(
-                                    text = "$LRM${currentPage + 1} / $pageCount$LRM",
-                                    style = MaterialTheme.typography.titleSmall.copy(
-                                        textDirection = TextDirection.Ltr,
-                                    ),
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                FilledTonalIconButton(
-                                    onClick = { if (currentPage < pageCount - 1) currentPage += 1 },
-                                    enabled = currentPage < pageCount - 1,
-                                    modifier = Modifier.testTag("pdf_next_page_button"),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الصفحة التالية")
+                            AnimatedVisibility(visible = showThumbnailStrip) {
+                                val thumbRenderer = rendererHolder.second
+                                if (thumbRenderer != null) {
+                                    PdfThumbnailStrip(
+                                        renderer = thumbRenderer,
+                                        pageCount = pageCount,
+                                        currentPage = currentPage,
+                                        bookmarkedPages = bookmarkedPages,
+                                        colorFilter = when (readTheme) {
+                                            PdfReadTheme.LIGHT -> null
+                                            PdfReadTheme.SEPIA -> SEPIA_PAGE_FILTER
+                                            PdfReadTheme.NIGHT -> NIGHT_PAGE_FILTER
+                                        },
+                                        onSelectPage = { idx -> currentPage = idx },
+                                    )
                                 }
                             }
-                        }
-                    }
+                            HorizontalDivider()
+                            Surface(color = MaterialTheme.colorScheme.surface) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    var sliderPage by remember(currentPage, pageCount) {
+                                        mutableFloatStateOf(currentPage.toFloat())
+                                    }
+                                    Slider(
+                                        value = sliderPage,
+                                        onValueChange = { sliderPage = it },
+                                        onValueChangeFinished = {
+                                            currentPage = sliderPage.toInt().coerceIn(0, pageCount - 1)
+                                        },
+                                        valueRange = 0f..(pageCount - 1).toFloat(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        FilledTonalIconButton(
+                                            onClick = { if (currentPage > 0) currentPage -= 1 },
+                                            enabled = currentPage > 0,
+                                            modifier = Modifier.testTag("pdf_prev_page_button"),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "الصفحة السابقة")
+                                        }
+                                        Text(
+                                            text = "$LRM${currentPage + 1} / $pageCount$LRM",
+                                            style = MaterialTheme.typography.titleSmall.copy(
+                                                textDirection = TextDirection.Ltr,
+                                            ),
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clickable { showBookmarks = true }
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        )
+                                        FilledTonalIconButton(
+                                            onClick = { if (currentPage < pageCount - 1) currentPage += 1 },
+                                            enabled = currentPage < pageCount - 1,
+                                            modifier = Modifier.testTag("pdf_next_page_button"),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الصفحة التالية")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1785,6 +1912,106 @@ private fun strokeHitTest(stroke: PdfStroke, nx: Float, ny: Float): Boolean {
         }
 
         else -> strokeContainsNormalizedPoint(stroke, nx, ny)
+    }
+}
+
+@Composable
+private fun PdfThumbnailStrip(
+    renderer: PdfRenderer,
+    pageCount: Int,
+    currentPage: Int,
+    bookmarkedPages: Set<Int>,
+    colorFilter: ColorFilter?,
+    onSelectPage: (Int) -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items((0 until pageCount).toList(), key = { it }) { pageIdx ->
+                val isSelected = pageIdx == currentPage
+                val isBookmarked = pageIdx in bookmarkedPages
+                var thumb by remember(renderer, pageIdx) { mutableStateOf<Bitmap?>(null) }
+
+                LaunchedEffect(renderer, pageIdx) {
+                    thumb = withContext(Dispatchers.IO) {
+                        runCatching {
+                            synchronized(renderer) {
+                                renderer.openPage(pageIdx).use { p ->
+                                    val w = 132
+                                    val h = (w * (p.height.toFloat() / p.width.coerceAtLeast(1).toFloat()))
+                                        .toInt()
+                                        .coerceIn(100, 220)
+                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+                                    bmp.eraseColor(android.graphics.Color.WHITE)
+                                    p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    bmp
+                                }
+                            }
+                        }.getOrNull()
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .background(MaterialTheme.colorScheme.surface)
+                        .clickable { onSelectPage(pageIdx) }
+                        .padding(3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(54.dp)
+                            .height(72.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) {
+                            Image(
+                                bitmap = thumb!!.asImageBitmap(),
+                                contentDescription = "مصغرة صفحة ${pageIdx + 1}",
+                                contentScale = ContentScale.Crop,
+                                colorFilter = colorFilter,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp)
+                        }
+                        if (isBookmarked) {
+                            Icon(
+                                imageVector = Icons.Filled.Bookmark,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(2.dp)
+                                    .size(12.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "${pageIdx + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 }
 

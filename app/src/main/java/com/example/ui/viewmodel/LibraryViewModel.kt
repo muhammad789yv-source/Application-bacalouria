@@ -51,6 +51,7 @@ class LibraryViewModel(
 
     private fun observeBooks(includeUnpublished: Boolean) {
         booksJob?.cancel()
+        _booksState.value = UiState.Loading
         booksJob = viewModelScope.launch {
             repository.observeBooks(includeUnpublished)
                 .catch { error ->
@@ -60,6 +61,10 @@ class LibraryViewModel(
                     _booksState.value = UiState.Success(list)
                 }
         }
+    }
+
+    fun retryBooks() {
+        observeBooks(includeUnpublished = currentAdminAccess)
     }
 
     private fun observeSavedBooks() {

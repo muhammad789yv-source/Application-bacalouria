@@ -41,10 +41,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -100,6 +103,7 @@ import com.example.ui.theme.HeroGradientStart
 import com.example.utils.downloadPdfWithManager
 import com.example.utils.openPdfUrlExternal
 import com.example.utils.resolveDocumentDisplayName
+import com.example.utils.shareLocalPdfFile
 import com.example.utils.sharePdfBook
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -125,6 +129,8 @@ fun LibraryScreen(
     blobRepository: FileBlobRepository? = null,
     aiRepository: AiRepository? = null,
     onOpenAiPrompt: ((subject: String?, topic: String?, prompt: String) -> Unit)? = null,
+    onOpenVideos: (() -> Unit)? = null,
+    onRetryBooks: (() -> Unit)? = null,
     /** امتحان من كتاب بوتي: بتبعت بيانات الكتاب ومسار النسخة المنزّلة لفوق عشان يتولّد الأسئلة. */
     onQuizBotBook: ((
         title: String,
@@ -146,6 +152,7 @@ fun LibraryScreen(
     var selectedSubject by remember { mutableStateOf("الكل") }
     var selectedCategory by remember { mutableStateOf("الكل") }
     var sortMode by remember { mutableStateOf("الأحدث") }
+    var showAllFilters by remember { mutableStateOf(false) }
     var selectedBook by remember { mutableStateOf<LibraryBook?>(null) }
     var viewingLocalPdf by remember { mutableStateOf<LocalPdfItem?>(null) }
     var isDownloadingDirect by remember { mutableStateOf(false) }
@@ -315,7 +322,25 @@ fun LibraryScreen(
                         ) {
                             Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("فتح PDF من جهازي", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Text("فتح PDF", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        if (onOpenVideos != null) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.2f),
+                                modifier = Modifier
+                                    .clickable(onClick = onOpenVideos)
+                                    .testTag("library_open_videos_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.PlayCircleOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Text("فيديوهات", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                         if (savedIds.isNotEmpty()) {
                             Surface(
@@ -324,12 +349,12 @@ fun LibraryScreen(
                                 modifier = Modifier.clickable { activeTab = 1 },
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Icon(Icons.Filled.Bookmark, contentDescription = null, tint = Color(0xFFFDE68A), modifier = Modifier.size(16.dp))
-                                    Text("${savedIds.size} محفوظ", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                                    Text("${savedIds.size}", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -383,37 +408,158 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    // Search bar
+                    // Search bar + sleek filter toggle
                     item {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("ابحث باسم الكتاب، المادة، السنة أو الترم...") },
-                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                            trailingIcon = if (searchQuery.isNotEmpty()) {
-                                {
-                                    IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                        val activeFiltersCount = listOf(
+                            selectedYear != "الكل",
+                            selectedGrade != "الكل",
+                            selectedTerm != "الكل",
+                            selectedSubject != "الكل",
+                            selectedCategory != "الكل",
+                            sortMode != "الأحدث",
+                        ).count { it }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("ابحث باسم الكتاب أو المادة أو السنة...") },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                trailingIcon = if (searchQuery.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { searchQuery = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                                        }
+                                    }
+                                } else null,
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("library_search_input"),
+                            )
+                            Surface(
+                                onClick = { showAllFilters = !showAllFilters },
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (showAllFilters || activeFiltersCount > 0) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                },
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("library_toggle_filters_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Tune,
+                                        contentDescription = "تصفية الكتب",
+                                        tint = if (showAllFilters || activeFiltersCount > 0) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    if (activeFiltersCount > 0) {
+                                        Text(
+                                            text = "$activeFiltersCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
                                     }
                                 }
-                            } else null,
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("library_search_input"),
-                        )
+                            }
+                        }
                     }
 
-                    // Filters: Sort, Year, Grade, Term, Category, Subject
+                    // Always-accessible quick subject strip + expandable full filter panel
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            FilterRow("ترتيب", listOf("الأحدث", "الأكثر تحميلاً", "الاسم"), sortMode) { sortMode = it }
-                            FilterRow("السنة", yearsFilter, selectedYear) { selectedYear = it }
-                            FilterRow("الصف", listOf("الكل") + LibraryDefaults.grades, selectedGrade) { selectedGrade = it }
-                            FilterRow("الترم", listOf("الكل") + LibraryDefaults.terms, selectedTerm) { selectedTerm = it }
-                            FilterRow("النوع", listOf("الكل") + LibraryDefaults.categories, selectedCategory) { selectedCategory = it }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterRow("المادة", listOf("الكل") + BaccalaureateDefaults.subjects, selectedSubject) { selectedSubject = it }
+                            if (showAllFilters) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        FilterRow("ترتيب", listOf("الأحدث", "الأكثر تحميلاً", "الاسم"), sortMode) { sortMode = it }
+                                        FilterRow("السنة", yearsFilter, selectedYear) { selectedYear = it }
+                                        FilterRow("الصف", listOf("الكل") + LibraryDefaults.grades, selectedGrade) { selectedGrade = it }
+                                        FilterRow("الترم", listOf("الكل") + LibraryDefaults.terms, selectedTerm) { selectedTerm = it }
+                                        FilterRow("النوع", listOf("الكل") + LibraryDefaults.categories, selectedCategory) { selectedCategory = it }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    selectedYear = "الكل"
+                                                    selectedGrade = "الكل"
+                                                    selectedTerm = "الكل"
+                                                    selectedSubject = "الكل"
+                                                    selectedCategory = "الكل"
+                                                    sortMode = "الأحدث"
+                                                    searchQuery = ""
+                                                },
+                                            ) {
+                                                Text("مسح الفلاتر")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Continue Reading / Saved Books Horizontal Shelf on Main Library Tab
+                    if (activeTab == 0 && searchQuery.isBlank() && savedIds.isNotEmpty()) {
+                        val savedShelf = allBooks.filter { it.id in savedIds }.take(6)
+                        if (savedShelf.isNotEmpty()) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "متابعة القراءة والمحفوظات",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        TextButton(onClick = { activeTab = 1 }) {
+                                            Text("عرض الكل (${savedIds.size})", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        items(savedShelf, key = { "shelf_${it.id}" }) { book ->
+                                            LibraryBookCard(
+                                                book = book,
+                                                isBookSaved = true,
+                                                blobRepository = blobRepository,
+                                                onOpenDetail = { selectedBook = book },
+                                                onToggleSave = { onToggleBookmark(book.id, true) },
+                                                modifier = Modifier.width(152.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -435,11 +581,25 @@ fun LibraryScreen(
                                 color = MaterialTheme.colorScheme.errorContainer,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = booksState.message,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                Row(
                                     modifier = Modifier.padding(14.dp),
-                                )
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = booksState.message,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (onRetryBooks != null) {
+                                        OutlinedButton(onClick = onRetryBooks) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("إعادة")
+                                        }
+                                    }
+                                }
                             }
                         }
 
@@ -577,18 +737,13 @@ fun LibraryScreen(
                             blobId = book.pdfBlobId,
                             fileNameHint = "${book.title}.pdf",
                         ).onSuccess { file ->
-                            runCatching {
-                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                                val send = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/pdf"
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    putExtra(Intent.EXTRA_SUBJECT, book.title)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            val caption = "📚 ${book.title} (${book.subject} • ${book.grade})\n— من مكتبة متراكم البكالوريا"
+                            shareLocalPdfFile(context, file, book.title, extraText = caption)
+                                .onFailure {
+                                    // Fallback to text share if the receiving app refuses binary PDF
+                                    sharePdfBook(context, book)
+                                        .onFailure { onNotify("تعذر مشاركة ملف PDF") }
                                 }
-                                context.startActivity(Intent.createChooser(send, "مشاركة ملف الكتاب"))
-                            }.onFailure {
-                                onNotify("تعذر مشاركة ملف PDF")
-                            }
                         }.onFailure { err ->
                             onNotify(err.localizedMessage ?: "تعذر تجهيز الكتاب للمشاركة")
                         }
@@ -596,6 +751,7 @@ fun LibraryScreen(
                     }
                 } else {
                     sharePdfBook(context, book)
+                        .onFailure { onNotify("تعذر مشاركة الكتاب") }
                 }
             },
             onAskAi = {

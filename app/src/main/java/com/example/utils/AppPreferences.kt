@@ -39,6 +39,7 @@ data class AppSettingsState(
     val voiceQuality: VoiceQualityPreference = VoiceQualityPreference.HIGH,
     val autoDownloadForumMedia: Boolean = true,
     val keepScreenOnWhileReading: Boolean = true,
+    val screenPrivacyEnabled: Boolean = false,
 )
 
 class AppPreferences private constructor(context: Context) {
@@ -56,6 +57,7 @@ class AppPreferences private constructor(context: Context) {
         voiceQuality = VoiceQualityPreference.fromKey(prefs.getString(KEY_VOICE_QUALITY, VoiceQualityPreference.HIGH.key)),
         autoDownloadForumMedia = prefs.getBoolean(KEY_AUTO_DOWNLOAD_MEDIA, true),
         keepScreenOnWhileReading = prefs.getBoolean(KEY_KEEP_SCREEN_ON, true),
+        screenPrivacyEnabled = prefs.getBoolean(KEY_SCREEN_PRIVACY, false),
     )
 
     fun setThemeMode(mode: ThemeModePreference) {
@@ -88,6 +90,11 @@ class AppPreferences private constructor(context: Context) {
         _state.value = _state.value.copy(keepScreenOnWhileReading = enabled)
     }
 
+    fun setScreenPrivacyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SCREEN_PRIVACY, enabled).apply()
+        _state.value = _state.value.copy(screenPrivacyEnabled = enabled)
+    }
+
     companion object {
         private const val PREFS_NAME = "baccalaureate_app_settings"
         private const val KEY_THEME_MODE = "theme_mode"
@@ -96,6 +103,7 @@ class AppPreferences private constructor(context: Context) {
         private const val KEY_VOICE_QUALITY = "voice_quality"
         private const val KEY_AUTO_DOWNLOAD_MEDIA = "auto_download_forum_media"
         private const val KEY_KEEP_SCREEN_ON = "keep_screen_on_reading"
+        private const val KEY_SCREEN_PRIVACY = "screen_privacy_enabled"
 
         @Volatile
         private var instance: AppPreferences? = null

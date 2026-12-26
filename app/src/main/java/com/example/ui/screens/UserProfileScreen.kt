@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Settings
@@ -39,7 +40,9 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -53,6 +56,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -115,6 +119,7 @@ fun UserProfileScreen(
     onOpenControlPanel: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit,
+    onOpenVideos: () -> Unit = {},
     onOpenCompetitions: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenFocus: () -> Unit,
@@ -156,6 +161,7 @@ fun UserProfileScreen(
         }
     }
     var daysUntilExamText by remember(initialDaysLeft) { mutableStateOf(initialDaysLeft.toString()) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
 
     val roleEnum = when {
         isPrimaryOwner -> UserRole.OWNER
@@ -412,6 +418,51 @@ fun UserProfileScreen(
                 }
             }
 
+            // Account Security Status Banner
+            item {
+                Surface(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("user_security_banner"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = PriorityLowBg.copy(alpha = 0.72f),
+                    border = BorderStroke(0.8.dp, PriorityLow.copy(alpha = 0.35f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = null,
+                            tint = PriorityLow,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "حسابك محمي وموثّق عبر Google",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = PriorityLow,
+                            )
+                            Text(
+                                text = "اضغط لإدارة الأذونات أو تفعيل منع لقطات الشاشة",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = null,
+                            tint = PriorityLow,
+                        )
+                    }
+                }
+            }
+
             // Progress & Exam Countdown Card
             item {
                 Card(
@@ -519,6 +570,15 @@ fun UserProfileScreen(
                             subtitle = "كتب وملازم بالأغلفة وقارئ مدمج",
                             accent = MaterialTheme.colorScheme.primary,
                             onClick = onOpenLibrary,
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        UserShortcutRow(
+                            icon = Icons.Filled.PlayCircle,
+                            title = "فيديوهات الشرح والدروس",
+                            subtitle = "يوتيوب، رفع فيديو، ومشغل بسرعة متغيرة وملء الشاشة",
+                            accent = Color(0xFFE11D48),
+                            onClick = onOpenVideos,
+                            testTag = "user_open_videos_row",
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         UserShortcutRow(
@@ -684,7 +744,7 @@ fun UserProfileScreen(
                 ) {
                     DeveloperSponsorCard()
                     OutlinedButton(
-                        onClick = onSignOut,
+                        onClick = { showSignOutConfirm = true },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -703,6 +763,30 @@ fun UserProfileScreen(
                 }
             }
         }
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { Text("تأكيد تسجيل الخروج") },
+            text = { Text("هل أنت متأكد من تسجيل الخروج؟ بياناتك ودروسك محفوظة بأمان على حسابك في Google.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onSignOut()
+                    },
+                    modifier = Modifier.testTag("user_confirm_sign_out_button"),
+                ) {
+                    Text("خروج")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text("إلغاء")
+                }
+            },
+        )
     }
 }
 

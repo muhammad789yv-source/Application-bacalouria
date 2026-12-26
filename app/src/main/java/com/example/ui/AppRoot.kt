@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
@@ -86,6 +88,7 @@ import com.example.data.LibraryRepository
 import com.example.data.LiveAppConfig
 import com.example.data.UiState
 import com.example.data.UserRole
+import com.example.data.VideoRepository
 import com.example.ui.auth.signOutFromGoogle
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.BacklogScreen
@@ -100,12 +103,14 @@ import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UserProfileScreen
+import com.example.ui.screens.VideosScreen
 import com.example.ui.viewmodel.AiViewModel
 import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.ChallengeViewModel
 import com.example.ui.viewmodel.CompetitionViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.VideoViewModel
 import com.example.utils.AppPreferences
 import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
@@ -124,6 +129,7 @@ enum class AppTab(
     HOME("home", "الرئيسية", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
     BACKLOG("backlog", "المتراكم", Icons.Filled.Book, Icons.Outlined.Book, "nav_backlog"),
     LIBRARY("library", "المكتبة", Icons.Filled.MenuBook, Icons.Outlined.MenuBook, "nav_library"),
+    VIDEOS("videos", "الفيديوهات", Icons.Filled.PlayCircle, Icons.Outlined.PlayCircleOutline, "nav_videos"),
     SCHEDULE("schedule", "الجدول", Icons.Filled.Schedule, Icons.Outlined.Schedule, "nav_schedule"),
     FORUM("forum", "المنتدى", Icons.Filled.Groups, Icons.Outlined.Groups, "nav_forum"),
     COMPETITIONS("competitions", "المسابقات", Icons.Filled.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_competitions"),
@@ -236,6 +242,29 @@ fun AppRoot(
             }
         },
     )
+
+    val videoViewModel: VideoViewModel = viewModel(
+        key = "vid_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                VideoViewModel(
+                    repository = VideoRepository(db),
+                    blobRepository = FileBlobRepository(db),
+                    currentUserId = currentUserId,
+                    onNotify = { msg -> mainViewModel.showMessage(msg) },
+                )
+            }
+        },
+    )
+    val videosState by videoViewModel.videosState.collectAsStateWithLifecycle()
+    val videoUploading by videoViewModel.isUploading.collectAsStateWithLifecycle()
+    val videoUploadProgress by videoViewModel.uploadProgress.collectAsStateWithLifecycle()
+    val videoUploadStatus by videoViewModel.uploadStatusLabel.collectAsStateWithLifecycle()
 
     val aiViewModel: AiViewModel = viewModel(
         key = "ai_$currentUserId",
@@ -449,6 +478,7 @@ fun AppRoot(
             AppTab.HOME,
             AppTab.BACKLOG,
             AppTab.LIBRARY,
+            AppTab.VIDEOS,
             AppTab.SCHEDULE,
             AppTab.FORUM,
             AppTab.COMPETITIONS,
@@ -466,7 +496,6 @@ fun AppRoot(
                 profileState = profileState,
                 lessonsState = lessonsState,
                 schedulesState = schedulesState,
-                sessionsState = sessionsState,
                 liveConfigState = liveConfigState,
                 hasUsedAi = hasUsedAi,
                 dailyAdviceState = dailyAdviceState,
@@ -492,11 +521,23 @@ fun AppRoot(
                 onGoToForum = { currentTab = AppTab.FORUM },
                 onGoToCompetitions = { currentTab = AppTab.COMPETITIONS },
                 onGoToLibrary = { currentTab = AppTab.LIBRARY },
+                onGoToVideos = { currentTab = AppTab.VIDEOS },
                 onGoToAiTutor = { currentTab = AppTab.AI },
                 onGoToFocus = { currentTab = AppTab.FOCUS },
                 onGoToControlPanel = { currentTab = AppTab.CONTROL },
                 onGoToSettings = { currentTab = AppTab.SETTINGS },
                 onGoToUser = { currentTab = AppTab.USER },
+                onStartFocusForLesson = { lesson ->
+                    prefilledSubject = lesson.subject
+                    prefilledTopic = lesson.title
+                    currentTab = AppTab.FOCUS
+                },
+                onAskAiAboutLesson = { lesson ->
+                    prefilledSubject = lesson.subject
+                    prefilledTopic = lesson.title
+                    prefilledChatPrompt = "اشرح لي درس «${lesson.title}» في مادة ${lesson.subject} بأسلوب مبسط مع أهم القوانين والنقاط المتوقعة في الامتحان."
+                    currentTab = AppTab.AI
+                },
             )
 
             AppTab.LIBRARY -> LibraryScreen(
@@ -543,7 +584,61 @@ fun AppRoot(
                     prefilledChatPrompt = prompt
                     currentTab = AppTab.AI
                 },
+                onOpenVideos = { currentTab = AppTab.VIDEOS },
+                onRetryBooks = { libraryViewModel.retryBooks() },
             )
+
+            AppTab.VIDEOS -> {
+                LaunchedEffect(isAdmin) {
+                    videoViewModel.updateAdminStatus(isAdmin)
+                }
+                VideosScreen(
+                    videosState = videosState,
+                    currentUserId = currentUserId,
+                    currentUserName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+                    isAdmin = isAdmin,
+                    isUploading = videoUploading,
+                    uploadProgress = videoUploadProgress,
+                    uploadStatusLabel = videoUploadStatus,
+                    blobRepository = fileBlobRepository,
+                    onRetryVideos = { videoViewModel.retryVideos() },
+                    onAddYouTubeOrDirect = { title, subject, grade, term, desc, sourceType, url, duration, authorName, onDone ->
+                        videoViewModel.addYouTubeOrDirectVideo(
+                            title = title,
+                            subject = subject,
+                            grade = grade,
+                            term = term,
+                            description = desc,
+                            sourceType = sourceType,
+                            rawUrl = url,
+                            durationLabel = duration,
+                            createdByName = authorName,
+                            onComplete = onDone,
+                        )
+                    },
+                    onUploadLocalVideo = { ctx, uri, fileName, mime, title, subject, grade, term, desc, duration, authorName, onDone ->
+                        videoViewModel.uploadLocalVideo(
+                            context = ctx,
+                            uri = uri,
+                            displayName = fileName,
+                            mimeType = mime,
+                            title = title,
+                            subject = subject,
+                            grade = grade,
+                            term = term,
+                            description = desc,
+                            durationLabel = duration,
+                            createdByName = authorName,
+                            onComplete = onDone,
+                        )
+                    },
+                    onToggleLike = { videoViewModel.toggleLike(it) },
+                    onRecordView = { videoViewModel.recordView(it) },
+                    onTogglePublished = { videoViewModel.togglePublished(it) },
+                    onDeleteVideo = { videoViewModel.deleteVideo(it) },
+                    onNotify = { mainViewModel.showMessage(it) },
+                )
+            }
 
             AppTab.BACKLOG -> BacklogScreen(
                 lessonsState = lessonsState,
@@ -910,6 +1005,7 @@ fun AppRoot(
                 onOpenControlPanel = { currentTab = AppTab.CONTROL },
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
                 onOpenLibrary = { currentTab = AppTab.LIBRARY },
+                onOpenVideos = { currentTab = AppTab.VIDEOS },
                 onOpenCompetitions = { currentTab = AppTab.COMPETITIONS },
                 onOpenSchedule = { currentTab = AppTab.SCHEDULE },
                 onOpenFocus = { currentTab = AppTab.FOCUS },
@@ -950,16 +1046,6 @@ fun AppRoot(
                 onNotify = { mainViewModel.showMessage(it) },
                 onSyncDarkModeToProfile = { dark ->
                     mainViewModel.toggleDarkMode(dark)
-                },
-                onSaveGrade = { grade ->
-                    mainViewModel.updateProfile(
-                        displayName = profile?.displayName ?: defaultDisplayName,
-                        studentTrack = grade,
-                        dailyGoalMinutes = profile?.dailyGoalMinutes ?: 180L,
-                        examDateEpochDays = profile?.examDateEpochDays ?: 0L,
-                        schoolName = profile?.schoolName,
-                        preferredDarkMode = profile?.preferredDarkMode ?: false,
-                    )
                 },
             )
         }
@@ -1037,7 +1123,7 @@ fun AppRoot(
                                 val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.FORUM, AppTab.AI, AppTab.USER)
                                 compactTabs.forEach { tab ->
                                     val selected = currentTab == tab ||
-                                        ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY) && tab == AppTab.HOME) ||
+                                        ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY || currentTab == AppTab.VIDEOS) && tab == AppTab.HOME) ||
                                         (currentTab == AppTab.COMPETITIONS && tab == AppTab.FORUM) ||
                                         ((currentTab == AppTab.CONTROL || currentTab == AppTab.SETTINGS) && tab == AppTab.USER)
                                     NavigationBarItem(

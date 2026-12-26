@@ -1,0 +1,1095 @@
+package com.example.ui.screens
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.BaccalaureateDefaults
+import com.example.data.FileBlobRepository
+import com.example.data.LibraryDefaults
+import com.example.data.StudyVideo
+import com.example.data.UiState
+import com.example.data.YouTubeUrlHelper
+import com.example.ui.theme.HeroGradientEnd
+import com.example.ui.theme.HeroGradientMid
+import com.example.ui.theme.HeroGradientStart
+
+@Composable
+fun VideosScreen(
+    videosState: UiState<List<StudyVideo>>,
+    currentUserId: String,
+    currentUserName: String,
+    isAdmin: Boolean,
+    isUploading: Boolean,
+    uploadProgress: Float?,
+    uploadStatusLabel: String,
+    blobRepository: FileBlobRepository,
+    onRetryVideos: () -> Unit,
+    onAddYouTubeOrDirect: (
+        title: String,
+        subject: String,
+        grade: String,
+        term: String,
+        description: String,
+        sourceType: String,
+        rawUrl: String,
+        durationLabel: String,
+        createdByName: String,
+        onComplete: (Boolean) -> Unit,
+    ) -> Unit,
+    onUploadLocalVideo: (
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        mimeType: String,
+        title: String,
+        subject: String,
+        grade: String,
+        term: String,
+        description: String,
+        durationLabel: String,
+        createdByName: String,
+        onComplete: (Boolean) -> Unit,
+    ) -> Unit,
+    onToggleLike: (StudyVideo) -> Unit,
+    onRecordView: (String) -> Unit,
+    onTogglePublished: (StudyVideo) -> Unit,
+    onDeleteVideo: (StudyVideo) -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedSubject by remember { mutableStateOf("الكل") }
+    var selectedGrade by remember { mutableStateOf("الكل") }
+    var selectedTerm by remember { mutableStateOf("الكل") }
+    var showFilters by remember { mutableStateOf(false) }
+
+    var activeVideo by remember { mutableStateOf<StudyVideo?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+    var pendingDeleteVideo by remember { mutableStateOf<StudyVideo?>(null) }
+
+    val subjectOptions = remember { listOf("الكل") + BaccalaureateDefaults.subjects }
+    val gradeOptions = remember { listOf("الكل") + LibraryDefaults.grades }
+    val termOptions = remember { listOf("الكل") + LibraryDefaults.terms }
+
+    val activeFilterCount = listOf(selectedGrade != "الكل", selectedTerm != "الكل").count { it }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp),
+            contentPadding = PaddingValues(bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Hero Banner
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(HeroGradientStart, HeroGradientMid, HeroGradientEnd),
+                            ),
+                        )
+                        .padding(18.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color.White.copy(alpha = 0.2f),
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayCircle,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "فيديوهات الشرح والدروس",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = "شغّل يوتيوب أو روابط مباشرة أو ارفع فيديو من جهازك",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                )
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Button(
+                                onClick = { showAddDialog = true },
+                                modifier = Modifier.testTag("add_video_button"),
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("إضافة فيديو")
+                            }
+                            val totalCount = (videosState as? UiState.Success)?.data?.size ?: 0
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White.copy(alpha = 0.18f),
+                            ) {
+                                Text(
+                                    text = "$totalCount فيديو متاح",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Search Bar + Filter Toggle
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("ابحث عن درس أو مادة أو شارح...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Filled.Clear, contentDescription = "مسح البحث")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("videos_search_input"),
+                    )
+                    Surface(
+                        onClick = { showFilters = !showFilters },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (showFilters || activeFilterCount > 0) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .size(52.dp)
+                            .testTag("videos_filter_toggle"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.FilterList,
+                                contentDescription = "تصفية الفيديوهات",
+                                tint = if (showFilters || activeFilterCount > 0) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Subject Chips (always visible)
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(subjectOptions) { subj ->
+                        FilterChip(
+                            selected = selectedSubject == subj,
+                            onClick = { selectedSubject = subj },
+                            label = { Text(subj) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                        )
+                    }
+                }
+            }
+
+            // Collapsible Grade & Term Filters
+            item {
+                AnimatedVisibility(visible = showFilters) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("الصف الدراسي والترم", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                if (activeFilterCount > 0 || selectedSubject != "الكل") {
+                                    TextButton(
+                                        onClick = {
+                                            selectedSubject = "الكل"
+                                            selectedGrade = "الكل"
+                                            selectedTerm = "الكل"
+                                        },
+                                    ) {
+                                        Text("مسح الفلاتر")
+                                    }
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(gradeOptions) { grade ->
+                                    FilterChip(
+                                        selected = selectedGrade == grade,
+                                        onClick = { selectedGrade = grade },
+                                        label = { Text(grade, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    )
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(termOptions) { term ->
+                                    FilterChip(
+                                        selected = selectedTerm == term,
+                                        onClick = { selectedTerm = term },
+                                        label = { Text(term) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Video Feed Content
+            when (videosState) {
+                is UiState.Loading -> {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator()
+                                Text(
+                                    text = "جاري تحميل الفيديوهات...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                is UiState.Error -> {
+                    item {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = videosState.message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Button(onClick = onRetryVideos) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("إعادة المحاولة")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                is UiState.Success -> {
+                    val filtered = videosState.data.filter { v ->
+                        val q = searchQuery.trim()
+                        val matchesQuery = q.isEmpty() ||
+                            v.title.contains(q, ignoreCase = true) ||
+                            v.subject.contains(q, ignoreCase = true) ||
+                            v.description.contains(q, ignoreCase = true) ||
+                            v.createdByName.contains(q, ignoreCase = true)
+                        val matchesSubject = selectedSubject == "الكل" || v.subject == selectedSubject
+                        val matchesGrade = selectedGrade == "الكل" || v.grade == selectedGrade
+                        val matchesTerm = selectedTerm == "الكل" || v.term == selectedTerm
+                        matchesQuery && matchesSubject && matchesGrade && matchesTerm
+                    }
+
+                    if (filtered.isEmpty()) {
+                        item {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                                shape = RoundedCornerShape(22.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(28.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(52.dp),
+                                    )
+                                    Text(
+                                        text = if (videosState.data.isEmpty()) {
+                                            "لا توجد فيديوهات بعد"
+                                        } else {
+                                            "لا توجد نتائج مطابقة للبحث"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "أضف أول فيديو شرح من يوتيوب أو رابط مباشر أو ارفعه من جهازك.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Button(onClick = { showAddDialog = true }) {
+                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("إضافة فيديو")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(filtered, key = { it.id }) { video ->
+                            StudyVideoCard(
+                                video = video,
+                                isLiked = currentUserId in video.likedBy,
+                                canManage = isAdmin || video.createdBy == currentUserId,
+                                onPlay = { activeVideo = video },
+                                onToggleLike = { onToggleLike(video) },
+                                onShare = {
+                                    shareStudyVideo(context, video).onFailure {
+                                        onNotify("تعذر فتح نافذة المشاركة.")
+                                    }
+                                },
+                                onTogglePublished = { onTogglePublished(video) },
+                                onRequestDelete = { pendingDeleteVideo = video },
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Active Video Player Dialog
+    activeVideo?.let { playing ->
+        val fresh = (videosState as? UiState.Success)?.data?.firstOrNull { it.id == playing.id } ?: playing
+        VideoPlayerDialog(
+            video = fresh,
+            isLiked = currentUserId in fresh.likedBy,
+            blobRepository = blobRepository,
+            onToggleLike = { onToggleLike(fresh) },
+            onRecordView = { onRecordView(fresh.id) },
+            onNotify = onNotify,
+            onDismiss = { activeVideo = null },
+        )
+    }
+
+    // Add Video Dialog
+    if (showAddDialog) {
+        AddStudyVideoDialog(
+            defaultAuthorName = currentUserName,
+            isUploading = isUploading,
+            uploadProgress = uploadProgress,
+            uploadStatusLabel = uploadStatusLabel,
+            onDismiss = { if (!isUploading) showAddDialog = false },
+            onAddUrlVideo = { title, subject, grade, term, desc, sourceType, url, duration ->
+                onAddYouTubeOrDirect(
+                    title, subject, grade, term, desc, sourceType, url, duration, currentUserName,
+                ) { ok ->
+                    if (ok) showAddDialog = false
+                }
+            },
+            onUploadLocal = { uri, fileName, mime, title, subject, grade, term, desc, duration ->
+                onUploadLocalVideo(
+                    context, uri, fileName, mime, title, subject, grade, term, desc, duration, currentUserName,
+                ) { ok ->
+                    if (ok) showAddDialog = false
+                }
+            },
+        )
+    }
+
+    // Delete Confirmation Dialog
+    pendingDeleteVideo?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteVideo = null },
+            title = { Text("حذف الفيديو") },
+            text = { Text("هل أنت متأكد من حذف «${target.title}» نهائياً؟") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteVideo(target)
+                        pendingDeleteVideo = null
+                    },
+                ) {
+                    Text("حذف")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteVideo = null }) {
+                    Text("إلغاء")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StudyVideoCard(
+    video: StudyVideo,
+    isLiked: Boolean,
+    canManage: Boolean,
+    onPlay: () -> Unit,
+    onToggleLike: () -> Unit,
+    onShare: () -> Unit,
+    onTogglePublished: () -> Unit,
+    onRequestDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val thumbUrl = remember(video.thumbnailUrl, video.youtubeId, video.videoUrl) {
+        video.thumbnailUrl?.takeIf { it.startsWith("http") }
+            ?: video.youtubeId?.takeIf { it.isNotBlank() }?.let { YouTubeUrlHelper.thumbnailUrl(it) }
+            ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)?.let { YouTubeUrlHelper.thumbnailUrl(it) }
+    }
+    val subjectColor = BaccalaureateDefaults.subjectColor(video.subject)
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onPlay)
+            .testTag("video_card_${video.id}"),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column {
+            // Thumbnail Banner
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(subjectColor.copy(alpha = 0.85f), subjectColor.copy(alpha = 0.45f)),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (!thumbUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = thumbUrl,
+                        contentDescription = video.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.24f)),
+                    )
+                }
+
+                // Play Button Circle
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.65f),
+                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.8f)),
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = "تشغيل الفيديو",
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp),
+                        )
+                    }
+                }
+
+                // Source badge
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp),
+                ) {
+                    Text(
+                        text = when (video.sourceType) {
+                            "YOUTUBE" -> "يوتيوب"
+                            "UPLOADED" -> "مرفوع"
+                            else -> "رابط"
+                        },
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+
+                if (!video.published) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFFB45309),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            text = "مخفي",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                if (video.durationLabel.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color.Black.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            text = video.durationLabel,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+            }
+
+            // Text Info & Actions
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = video.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${video.subject} • ${video.term} • ${video.createdByName.ifBlank { "طالب" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (video.description.isNotBlank()) {
+                    Text(
+                        text = video.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "${video.viewsCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = onToggleLike) {
+                            Icon(
+                                imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                contentDescription = if (isLiked) "إلغاء الإعجاب" else "إعجاب",
+                                tint = if (isLiked) Color(0xFFE11D48) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Text(
+                            text = "${video.likedBy.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onShare) {
+                            Icon(
+                                Icons.Filled.Share,
+                                contentDescription = "مشاركة الفيديو",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        if (canManage) {
+                            IconButton(onClick = onTogglePublished) {
+                                Icon(
+                                    imageVector = if (video.published) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (video.published) "إخفاء الفيديو" else "إظهار الفيديو",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(onClick = onRequestDelete) {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = "حذف الفيديو",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddStudyVideoDialog(
+    defaultAuthorName: String,
+    isUploading: Boolean,
+    uploadProgress: Float?,
+    uploadStatusLabel: String,
+    onDismiss: () -> Unit,
+    onAddUrlVideo: (
+        title: String,
+        subject: String,
+        grade: String,
+        term: String,
+        desc: String,
+        sourceType: String,
+        url: String,
+        duration: String,
+    ) -> Unit,
+    onUploadLocal: (
+        uri: Uri,
+        fileName: String,
+        mime: String,
+        title: String,
+        subject: String,
+        grade: String,
+        term: String,
+        desc: String,
+        duration: String,
+    ) -> Unit,
+) {
+    val context = LocalContext.current
+    var modeTab by remember { mutableIntStateOf(0) } // 0=YouTube, 1=DirectURL, 2=Upload
+    var title by remember { mutableStateOf("") }
+    var subject by remember { mutableStateOf(BaccalaureateDefaults.subjects.first()) }
+    var grade by remember { mutableStateOf(LibraryDefaults.grades.first()) }
+    var term by remember { mutableStateOf(LibraryDefaults.terms.first()) }
+    var description by remember { mutableStateOf("") }
+    var videoUrl by remember { mutableStateOf("") }
+    var durationLabel by remember { mutableStateOf("") }
+
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedName by remember { mutableStateOf("") }
+    var pickedMime by remember { mutableStateOf("video/mp4") }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pickedUri = uri
+            pickedMime = context.contentResolver.getType(uri) ?: "video/mp4"
+            pickedName = resolveVideoDisplayName(context, uri)
+            if (title.isBlank()) {
+                title = pickedName.substringBeforeLast('.').take(100)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "إضافة فيديو تعليمي",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TabRow(selectedTabIndex = modeTab) {
+                    Tab(
+                        selected = modeTab == 0,
+                        onClick = { if (!isUploading) modeTab = 0 },
+                        text = { Text("يوتيوب", maxLines = 1) },
+                    )
+                    Tab(
+                        selected = modeTab == 1,
+                        onClick = { if (!isUploading) modeTab = 1 },
+                        text = { Text("رابط مباشر", maxLines = 1) },
+                    )
+                    Tab(
+                        selected = modeTab == 2,
+                        onClick = { if (!isUploading) modeTab = 2 },
+                        text = { Text("رفع ملف", maxLines = 1) },
+                    )
+                }
+
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("عنوان الفيديو") },
+                    singleLine = true,
+                    enabled = !isUploading,
+                    modifier = Modifier.fillMaxWidth().testTag("add_video_title_input"),
+                )
+
+                when (modeTab) {
+                    0 -> OutlinedTextField(
+                        value = videoUrl,
+                        onValueChange = { videoUrl = it },
+                        label = { Text("رابط يوتيوب") },
+                        placeholder = { Text("https://youtu.be/...") },
+                        leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                        singleLine = true,
+                        enabled = !isUploading,
+                        modifier = Modifier.fillMaxWidth().testTag("add_video_url_input"),
+                    )
+                    1 -> OutlinedTextField(
+                        value = videoUrl,
+                        onValueChange = { videoUrl = it },
+                        label = { Text("رابط فيديو مباشر (MP4 / Stream)") },
+                        placeholder = { Text("https://...") },
+                        leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                        singleLine = true,
+                        enabled = !isUploading,
+                        modifier = Modifier.fillMaxWidth().testTag("add_video_direct_url_input"),
+                    )
+                    2 -> OutlinedButton(
+                        onClick = { videoPicker.launch(arrayOf("video/*")) },
+                        enabled = !isUploading,
+                        modifier = Modifier.fillMaxWidth().testTag("pick_video_file_button"),
+                    ) {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (pickedName.isNotBlank()) pickedName else "اختر فيديو من الجهاز (حتى 50 ميجا)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Text("المادة:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(BaccalaureateDefaults.subjects) { item ->
+                        FilterChip(
+                            selected = subject == item,
+                            onClick = { subject = item },
+                            label = { Text(item) },
+                            enabled = !isUploading,
+                        )
+                    }
+                }
+
+                Text("الصف:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(LibraryDefaults.grades) { item ->
+                        FilterChip(
+                            selected = grade == item,
+                            onClick = { grade = item },
+                            label = { Text(item, maxLines = 1) },
+                            enabled = !isUploading,
+                        )
+                    }
+                }
+
+                Text("الترم:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(LibraryDefaults.terms) { item ->
+                        FilterChip(
+                            selected = term == item,
+                            onClick = { term = item },
+                            label = { Text(item) },
+                            enabled = !isUploading,
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = durationLabel,
+                    onValueChange = { durationLabel = it },
+                    label = { Text("مدة الفيديو (اختياري، مثل 15:30)") },
+                    singleLine = true,
+                    enabled = !isUploading,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("وصف مختصر (اختياري)") },
+                    minLines = 2,
+                    maxLines = 3,
+                    enabled = !isUploading,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (isUploading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = uploadStatusLabel.ifBlank { "جاري الحفظ..." },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        if (uploadProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { uploadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+
+                Text(
+                    text = "سيُنشر الفيديو باسم: $defaultAuthorName",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isUploading && title.trim().length >= 2 && (
+                    (modeTab in 0..1 && videoUrl.isNotBlank()) ||
+                        (modeTab == 2 && pickedUri != null)
+                    ),
+                onClick = {
+                    if (modeTab == 2) {
+                        val uri = pickedUri ?: return@Button
+                        onUploadLocal(
+                            uri,
+                            pickedName.ifBlank { "video.mp4" },
+                            pickedMime,
+                            title.trim(),
+                            subject,
+                            grade,
+                            term,
+                            description.trim(),
+                            durationLabel.trim(),
+                        )
+                    } else {
+                        val type = if (modeTab == 0) "YOUTUBE" else "DIRECT_URL"
+                        onAddUrlVideo(
+                            title.trim(),
+                            subject,
+                            grade,
+                            term,
+                            description.trim(),
+                            type,
+                            videoUrl.trim(),
+                            durationLabel.trim(),
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("submit_add_video_button"),
+            ) {
+                Text(if (isUploading) "جاري الرفع..." else "نشر الفيديو")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !isUploading, onClick = onDismiss) {
+                Text("إلغاء")
+            }
+        },
+    )
+}
+
+private fun resolveVideoDisplayName(context: Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "video.mp4"
+}

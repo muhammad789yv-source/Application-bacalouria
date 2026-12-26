@@ -190,6 +190,10 @@ class ChallengeRepository(
                         "correctIndex" to q.correctIndex.coerceIn(0L, 3L),
                         "explanation" to q.explanation.trim().take(800),
                         "points" to q.points.coerceIn(1L, 100L),
+                        "format" to q.format.ifBlank { "mcq" }.take(16),
+                        "keyPoints" to q.keyPoints.take(8).map { it.trim().take(160) },
+                        "modelAnswer" to q.modelAnswer.trim().take(800),
+                        "page" to q.page.coerceIn(0, 5000),
                     )
                 },
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -197,28 +201,8 @@ class ChallengeRepository(
             )
             // المسودة بتبقى خاصة دايماً، عشان متظهرش لحد قبل ما صاحبها يخلّصها.
             val wanted = if (status == "DRAFT") "FRIEND" else if (visibility == "FRIEND") "FRIEND" else "PUBLIC"
-            // المحاولة الأولى: التحدي بنوع الظهور، وده اللي بتقبله القواعد الجديدة.
-            try {
-                ref.set(payload + ("visibility" to wanted)).await()
-                return Result.success(ref.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (!isPermissionDenied(e)) {
-                    handleFirestoreError(e, OperationType.CREATE, path)
-                    return Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
-                }
-            }
-            // المحاولة التانية: من غير نوع الظهور، وده اللي بتقبله القواعد القديمة.
-            try {
-                ref.set(payload).await()
-                Result.success(ref.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.CREATE, path)
-                Result.failure(IllegalStateException("تعذر حفظ التحدي: ${e.localizedMessage ?: e.javaClass.simpleName}", e))
-            }
+            ref.set(payload + ("visibility" to wanted)).await()
+            Result.success(ref.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.data.LiveAppConfig
+import com.example.utils.SafeUrl
 import com.example.ui.components.DeveloperSponsorCard
 import com.example.ui.theme.HeroAccentGlow
 import com.example.ui.theme.HeroGradientEnd
@@ -244,14 +245,9 @@ fun ForceUpdateScreen(
                     Button(
                         onClick = {
                             val cleanUrl = liveConfig.updateUrl.trim()
-                            if (cleanUrl.startsWith("https://") || cleanUrl.startsWith("http://")) {
+                            if (SafeUrl.isSafeHttpUrl(cleanUrl)) {
                                 linkError = null
-                                val opened = runCatching {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    context.startActivity(intent)
-                                }.isSuccess
+                                val opened = SafeUrl.openExternalUrl(context, cleanUrl).isSuccess
                                 if (!opened) {
                                     linkError = "تعذر فتح رابط التحديث. يرجى فتحه من المتصفح."
                                 }

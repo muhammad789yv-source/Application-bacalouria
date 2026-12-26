@@ -339,16 +339,10 @@ fun ControlPanelScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (hasNewerVersion && liveConfig.updateUrl.trim().startsWith("http")) {
+                            if (hasNewerVersion && com.example.utils.SafeUrl.isSafeHttpUrl(liveConfig.updateUrl)) {
                                 Button(
                                     onClick = {
-                                        runCatching {
-                                            context.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse(liveConfig.updateUrl.trim())).apply {
-                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                },
-                                            )
-                                        }
+                                        com.example.utils.SafeUrl.openExternalUrl(context, liveConfig.updateUrl)
                                     },
                                     modifier = Modifier.heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),

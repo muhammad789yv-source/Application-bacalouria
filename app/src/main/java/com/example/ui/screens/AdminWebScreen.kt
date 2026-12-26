@@ -289,8 +289,9 @@ private fun startPanelDownload(
     mimeType: String?,
 ) {
     if (url.isNullOrBlank()) return
+    val safeUri = com.example.utils.SafeUrl.parseSafeHttpUri(url, requireHttps = true) ?: return
     try {
-        val request = DownloadManager.Request(Uri.parse(url))
+        val request = DownloadManager.Request(safeUri)
         CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
         userAgent?.let { request.addRequestHeader("User-Agent", it) }
         request.setMimeType(mimeType)

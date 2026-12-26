@@ -810,3 +810,71 @@ sealed interface UiState<out T> {
     data class Success<T>(val data: T) : UiState<T>
     data class Error(val message: String) : UiState<Nothing>
 }
+
+data class StudyVideo(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val subject: String = "",
+    val grade: String = "تانية بكالوريا",
+    val term: String = "الترم الأول",
+    val description: String = "",
+    /** "YOUTUBE", "DIRECT_URL", or "UPLOADED" */
+    val sourceType: String = "YOUTUBE",
+    val videoUrl: String = "",
+    val videoBlobId: String? = null,
+    val youtubeId: String? = null,
+    val thumbnailUrl: String? = null,
+    val fileSizeLabel: String? = null,
+    val durationLabel: String = "",
+    val published: Boolean = true,
+    val viewsCount: Long = 0L,
+    val likedBy: List<String> = emptyList(),
+    val createdBy: String = "",
+    val createdByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+object YouTubeUrlHelper {
+    private val patterns = listOf(
+        Regex("""(?:youtube\.com/watch\?.*?v=|youtube\.com/embed/|youtube\.com/shorts/|youtube\.com/live/|youtu\.be/)([A-Za-z0-9_-]{11})"""),
+        Regex("""^([A-Za-z0-9_-]{11})$"""),
+    )
+
+    fun extractVideoId(raw: String?): String? {
+        val cleaned = raw?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        for (pattern in patterns) {
+            val match = pattern.find(cleaned)
+            val id = match?.groupValues?.getOrNull(1)
+            if (!id.isNullOrBlank()) return id
+        }
+        return null
+    }
+
+    fun thumbnailUrl(videoId: String): String =
+        "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
+
+    fun embedUrl(videoId: String): String =
+        "https://www.youtube-nocookie.com/embed/$videoId?playsinline=1&rel=0&modestbranding=1&fs=1"
+
+    fun watchUrl(videoId: String): String =
+        "https://www.youtube.com/watch?v=$videoId"
+
+    fun isAllowedEmbedHost(host: String?): Boolean {
+        val h = host?.lowercase().orEmpty()
+        return h == "youtube.com" ||
+            h == "www.youtube.com" ||
+            h == "m.youtube.com" ||
+            h == "youtube-nocookie.com" ||
+            h == "www.youtube-nocookie.com" ||
+            h == "youtu.be" ||
+            h.endsWith(".youtube.com") ||
+            h.endsWith(".youtube-nocookie.com") ||
+            h.endsWith(".googlevideo.com") ||
+            h.endsWith(".ytimg.com") ||
+            h.endsWith(".gstatic.com") ||
+            h.endsWith(".googleapis.com")
+    }
+}
+
