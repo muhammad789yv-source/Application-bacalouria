@@ -140,6 +140,7 @@ jobs:
           AppUpdater.kt|app/src/main/java/com/example/update/AppUpdater.kt
           LibraryRepository.kt|app/src/main/java/com/example/data/LibraryRepository.kt
           LibraryScreen.kt|app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+          BotCatalogueCache.kt|app/src/main/java/com/example/ui/screens/BotCatalogueCache.kt
           LibraryBookComponents.kt|app/src/main/java/com/example/ui/screens/LibraryBookComponents.kt
           OwnerLibraryTab.kt|app/src/main/java/com/example/ui/screens/OwnerLibraryTab.kt
           PdfViewerDialog.kt|app/src/main/java/com/example/ui/screens/PdfViewerDialog.kt
