@@ -180,6 +180,21 @@ class VideoRepository(
         Result.failure(e)
     }
 
+    /** يحدّث غلاف الفيديو بس (فاضي = مسح الغلاف) — بيستخدمه رفع الغلاف بعد ما السيرفر يرجّع الرابط. */
+    suspend fun setThumbnailUrl(videoId: String, url: String): Result<Unit> = try {
+        val payload = mapOf(
+            "thumbnailUrl" to url.trim().take(800),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        videosCollection.document(videoId).update(payload).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "study_videos")
+        Result.failure(e)
+    }
+
     suspend fun toggleLike(videoId: String, currentlyLiked: Boolean): Result<Unit> = try {
         val uid = requireUid()
         val updateOp = if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)

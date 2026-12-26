@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.utils.CoverImageEncoder
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -75,6 +76,86 @@ object VideoAdminApi {
             url = edit.videoUrl,
         )
         return Result.success(SaveResult(ok = true, note = note))
+    }
+
+    /**
+     * رفع غلاف جديد: POST /api/miniapp?action=video-cover
+     * body: { id, image: "data:image/jpeg;base64,..." } — الصورة بتتصغّر قبل الرفع
+     * في CoverImageEncoder (أقصى 1280px، JPEG 80، أقل من 400 كيلوبايت).
+     * السيرفر بيرجّع coverUrl وبيحطه على مستنده، وبنحفظه في Firestore كمان عشان
+     * التطبيق يعرضه فورًا من غير ما يستنى المزامنة.
+     */
+    suspend fun uploadCover(
+        repository: VideoRepository,
+        videoId: String,
+        cover: CoverImageEncoder.EncodedCover,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val payload = JSONObject().apply {
+                put("id", videoId)
+                put("image", "data:image/jpeg;base64,${cover.base64}")
+            }.toString()
+            val raw = postJson("$ENDPOINT?action=video-cover", payload, token)
+            val coverUrl = runCatching { JSONObject(raw).optString("coverUrl") }.getOrDefault("")
+            require(coverUrl.isNotBlank()) { "السيرفر مارجّعش رابط الغلاف." }
+            repository.setThumbnailUrl(videoId, coverUrl)
+            coverUrl
+        }
+    }
+
+    /** مسح الغلاف: video-save بـ coverUrl فاضي، وبعدها بنمسحه من Firestore كمان. */
+    suspend fun clearCover(
+        repository: VideoRepository,
+        videoId: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = requireToken()
+            val payload = JSONObject().apply {
+                put("id", videoId)
+                put("coverUrl", "")
+            }.toString()
+            postJson("$ENDPOINT?action=video-save", payload, token)
+            repository.setThumbnailUrl(videoId, "")
+            Unit
+        }
+    }
+
+    private suspend fun requireToken(): String {
+        val user = FirebaseAuth.getInstance().currentUser
+            ?: error("مفيش تسجيل دخول، مش هنقدر نرفع الغلاف للسيرفر.")
+        return user.getIdToken(false).await().token ?: error("التوكن مش جاهز، جرّب تاني.")
+    }
+
+    /** POST JSON مع التوكن، وبيرجّع جسم الرد. بيرمي رسالة عربية واضحة لو الكود مش 2xx. */
+    private fun postJson(url: String, body: String, token: String): String {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Authorization", "Bearer $token")
+        }
+        return try {
+            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { it.write(body) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            when (code) {
+                in 200..299 -> text
+                400 -> error(
+                    if (text.contains("mime")) "صيغة الصورة مش مدعومة، استخدم JPG أو PNG."
+                    else "الصورة مرفوضة من السيرفر، جرّب صورة تانية.",
+                )
+                404 -> error("الفيديو مش موجود على السيرفر بنفس الرقم.")
+                413 -> error("الصورة كبيرة على السيرفر، جرّب صورة أصغر.")
+                401, 403 -> error("السيرفر رفض الصلاحية، اتأكد إنك مسجل دخول بحساب المالك.")
+                else -> error("السيرفر رجّع كود $code.")
+            }
+        } finally {
+            runCatching { connection.disconnect() }
+        }
     }
 
     /**

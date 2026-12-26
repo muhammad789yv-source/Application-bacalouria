@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,14 +36,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.StudyVideo
 import com.example.data.VideoAdminApi
+import com.example.utils.CoverImageEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * شيت «تعديل الفيديو»: بيعدّل بيانات الفيديو نفسه — الاسم، الرابط، والغلاف —
@@ -56,7 +70,7 @@ fun EditVideoDialog(
     isSaving: Boolean,
     onAddSubject: (String) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (VideoAdminApi.VideoEdit) -> Unit,
+    onSave: (VideoAdminApi.VideoEdit, CoverImageEncoder.EncodedCover?, Boolean) -> Unit,
 ) {
     var title by remember(video.id) { mutableStateOf(video.title) }
     var subject by remember(video.id) { mutableStateOf(video.subject) }
@@ -65,6 +79,32 @@ fun EditVideoDialog(
     var newSubjectOpen by remember { mutableStateOf(false) }
     var newSubjectText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+
+    // الغلاف: الخيار الأساسي صورة من الموبايل بتتصغّر وبتترفع، والرابط بقى خيار ثانوي.
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pickedCover by remember { mutableStateOf<CoverImageEncoder.EncodedCover?>(null) }
+    var pickedPreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var coverBusy by remember { mutableStateOf(false) }
+    var removeCover by remember { mutableStateOf(false) }
+
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coverBusy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { CoverImageEncoder.encode(context, uri) }
+            coverBusy = false
+            result.onSuccess { encoded ->
+                pickedCover = encoded
+                pickedPreview = runCatching {
+                    val bytes = android.util.Base64.decode(encoded.base64, android.util.Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+                removeCover = false
+                errorText = null
+            }.onFailure { errorText = it.localizedMessage ?: "مش قادرين نجهّز الصورة دي." }
+        }
+    }
 
     val youtubeFrame = remember(video.youtubeId, videoUrl) {
         youtubeCoverUrl(video.youtubeId ?: videoUrl)
@@ -158,10 +198,76 @@ fun EditVideoDialog(
                     }
                 }
 
+                Text(
+                    text = "الغلاف",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                val previewBitmap = pickedPreview
+                when {
+                    previewBitmap != null -> Image(
+                        bitmap = previewBitmap,
+                        contentDescription = "الغلاف الجديد",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                    )
+                    !removeCover && !video.thumbnailUrl.isNullOrBlank() -> AsyncImage(
+                        model = video.thumbnailUrl,
+                        contentDescription = "الغلاف الحالي",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp),
+                    )
+                    else -> Unit
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { coverPicker.launch("image/*") },
+                        enabled = !coverBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .testTag("edit_video_pick_cover"),
+                    ) {
+                        if (coverBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        } else {
+                            Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("صورة من الجهاز")
+                        }
+                    }
+                    if (previewBitmap != null || !video.thumbnailUrl.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                pickedCover = null
+                                pickedPreview = null
+                                removeCover = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.height(46.dp),
+                        ) {
+                            Text("امسح")
+                        }
+                    }
+                }
+                Text(
+                    text = "بنصغّر الصورة على الجهاز (أقصى 1280 بكسل، أقل من 400 كيلوبايت) قبل رفعها.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = thumbnailUrl,
                     onValueChange = { thumbnailUrl = it },
-                    label = { Text("رابط الغلاف (اختياري)") },
+                    label = { Text("أو رابط غلاف (اختياري)") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -170,20 +276,16 @@ fun EditVideoDialog(
                 )
                 if (youtubeFrame != null) {
                     OutlinedButton(
-                        onClick = { thumbnailUrl = youtubeFrame },
+                        onClick = {
+                            thumbnailUrl = youtubeFrame
+                            removeCover = false
+                        },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
                         Text("استخدم صورة من الفيديو كغلاف")
                     }
                 }
-                Text(
-                    text = "لو سبت الغلاف فاضي، التطبيق بيعرض غلاف الفيديو الافتراضي.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
 
                 errorText?.let {
                     Text(
@@ -212,6 +314,8 @@ fun EditVideoDialog(
                                     videoUrl = cleanUrl,
                                     thumbnailUrl = thumbnailUrl.trim().ifBlank { null },
                                 ),
+                                pickedCover,
+                                removeCover && pickedCover == null,
                             )
                         }
                     }

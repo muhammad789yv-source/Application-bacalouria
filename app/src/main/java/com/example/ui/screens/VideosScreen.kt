@@ -100,6 +100,7 @@ import com.example.data.YouTubeUrlHelper
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientMid
 import com.example.ui.theme.HeroGradientStart
+import com.example.utils.CoverImageEncoder
 import com.example.utils.VideoProgressStore
 import com.example.utils.VideoSubjectsStore
 import com.example.data.VideoAdminApi
@@ -147,8 +148,13 @@ fun VideosScreen(
     onRecordView: (String) -> Unit,
     onTogglePublished: (StudyVideo) -> Unit,
     onDeleteVideo: (StudyVideo) -> Unit,
-    onUpdateVideo: (StudyVideo, VideoAdminApi.VideoEdit, (Boolean, String?) -> Unit) -> Unit =
-        { _, _, _ -> },
+    onUpdateVideo: (
+        StudyVideo,
+        VideoAdminApi.VideoEdit,
+        CoverImageEncoder.EncodedCover?,
+        Boolean,
+        (Boolean, String?) -> Unit,
+    ) -> Unit = { _, _, _, _, _ -> },
     onNotify: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -653,9 +659,9 @@ fun VideosScreen(
                 onNotify("اتضافت مادة «$name».")
             },
             onDismiss = { if (!savingEdit) editingVideo = null },
-            onSave = { edit ->
+            onSave = { edit, cover, removeCover ->
                 savingEdit = true
-                onUpdateVideo(target, edit) { ok, message ->
+                onUpdateVideo(target, edit, cover, removeCover) { ok, message ->
                     savingEdit = false
                     if (ok) {
                         editingVideo = null

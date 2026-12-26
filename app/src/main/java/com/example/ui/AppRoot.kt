@@ -763,8 +763,8 @@ fun AppRoot(
                     onRecordView = { videoViewModel.recordView(it) },
                     onTogglePublished = { videoViewModel.togglePublished(it) },
                     onDeleteVideo = { videoViewModel.deleteVideo(it) },
-                    onUpdateVideo = { video, edit, onComplete ->
-                        videoViewModel.updateVideoDetails(video, edit, onComplete)
+                    onUpdateVideo = { video, edit, cover, removeCover, onComplete ->
+                        videoViewModel.updateVideoDetails(video, edit, cover, removeCover, onComplete)
                     },
                     onNotify = { mainViewModel.showMessage(it) },
                 )

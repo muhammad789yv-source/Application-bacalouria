@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
 import com.example.data.VideoAdminApi
+import com.example.utils.CoverImageEncoder
 import com.example.data.UiState
 import com.example.data.VideoRepository
 import com.example.data.YouTubeUrlHelper
@@ -239,9 +240,21 @@ class VideoViewModel(
     fun updateVideoDetails(
         video: StudyVideo,
         edit: VideoAdminApi.VideoEdit,
+        cover: CoverImageEncoder.EncodedCover? = null,
+        removeCover: Boolean = false,
         onComplete: (Boolean, String?) -> Unit = { _, _ -> },
     ) {
         viewModelScope.launch {
+            // الغلاف الأول: لو رفعه فشل، بنقول للمستخدم ومش بنحفظ باقي التعديلات نص-نص.
+            if (cover != null) {
+                VideoAdminApi.uploadCover(repository, video.id, cover)
+                    .onFailure { error ->
+                        onComplete(false, error.localizedMessage ?: "تعذر رفع الغلاف، جرّب تاني.")
+                        return@launch
+                    }
+            } else if (removeCover) {
+                VideoAdminApi.clearCover(repository, video.id)
+            }
             VideoAdminApi.updateVideo(repository, video, edit)
                 .onSuccess { result -> onComplete(true, result.note) }
                 .onFailure { error ->
