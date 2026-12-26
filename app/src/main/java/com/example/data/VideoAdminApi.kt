@@ -60,9 +60,7 @@ object VideoAdminApi {
             videoUrl = edit.videoUrl,
             videoBlobId = video.videoBlobId,
             youtubeId = video.youtubeId,
-            // من غير fallback للقديم: الغلاف الجاي من الـedit هو الحقيقة،
-            // وnull معناه «سيب الحقل زي ما هو» (بعد مسح الغلاف مثلًا).
-            thumbnailUrl = edit.thumbnailUrl,
+            thumbnailUrl = edit.thumbnailUrl ?: video.thumbnailUrl,
             fileSizeLabel = video.fileSizeLabel,
             durationLabel = video.durationLabel,
             published = video.published,
@@ -114,16 +112,13 @@ object VideoAdminApi {
         videoId: String,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            // الغلاف بيتمسح من التطبيق الأول؛ مزامنة الموقع بعد كده مش شرط للنجاح.
-            repository.setThumbnailUrl(videoId, "").getOrThrow()
-            val token = runCatching { requireToken() }.getOrNull()
-            if (token != null) {
-                val payload = JSONObject().apply {
-                    put("id", videoId)
-                    put("coverUrl", "")
-                }.toString()
-                runCatching { postJson("$ENDPOINT?action=video-save", payload, token) }
-            }
+            val token = requireToken()
+            val payload = JSONObject().apply {
+                put("id", videoId)
+                put("coverUrl", "")
+            }.toString()
+            postJson("$ENDPOINT?action=video-save", payload, token)
+            repository.setThumbnailUrl(videoId, "")
             Unit
         }
     }
