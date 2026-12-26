@@ -111,9 +111,12 @@ import com.example.ui.viewmodel.CompetitionViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.VideoViewModel
+import com.example.update.AppUpdater
 import com.example.utils.AppPreferences
+import com.example.utils.SafeUrl
 import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
+import kotlinx.coroutines.launch
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -488,6 +491,19 @@ fun AppRoot(
             AppTab.CONTROL,
             AppTab.SETTINGS,
         )
+    }
+
+    // فحص التحديث من غير ما نستنى إشعار: بيسأل GitHub على طول ويفتح رابط التنزيل.
+    val checkForUpdatesNow: () -> Unit = {
+        scope.launch {
+            val update = AppUpdater.checkForUpdate(context, force = true)
+            if (update != null) {
+                mainViewModel.showMessage("يتوفر تحديث جديد (إصدار #${update.versionCode}). فتحنا لك رابط التنزيل.")
+                SafeUrl.openExternalUrl(context, update.downloadUrl, requireHttps = true)
+            } else {
+                mainViewModel.showMessage("أنت تستخدم أحدث إصدار من التطبيق.")
+            }
+        }
     }
 
     val screenContent: @Composable () -> Unit = {
@@ -887,9 +903,7 @@ fun AppRoot(
                         forceUpd, minCode, latestName, updUrl, updMsg, ver,
                     )
                 },
-                onCheckForUpdate = {
-                    mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
-                },
+                onCheckForUpdate = checkForUpdatesNow,
                 onPublishResource = { subj, title, summary, url, pub ->
                     mainViewModel.publishResource(subj, title, summary, url, pub)
                 },
@@ -1018,9 +1032,7 @@ fun AppRoot(
                         schedules = schedules,
                     )
                 },
-                onCheckForUpdate = {
-                    mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
-                },
+                onCheckForUpdate = checkForUpdatesNow,
                 onSignOut = {
                     signOutFromGoogle(credentialManager, scope) {
                         onSignedOut()
@@ -1035,9 +1047,7 @@ fun AppRoot(
                 isPrimaryOwner = isPrimaryOwner,
                 onBack = { currentTab = AppTab.HOME },
                 onOpenControlPanel = { currentTab = AppTab.CONTROL },
-                onCheckForUpdate = {
-                    mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
-                },
+                onCheckForUpdate = checkForUpdatesNow,
                 onSignOut = {
                     signOutFromGoogle(credentialManager, scope) {
                         onSignedOut()

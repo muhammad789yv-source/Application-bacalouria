@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
@@ -28,6 +29,8 @@ import com.example.ui.AppRoot
 import com.example.ui.auth.AuthScreen
 import com.example.ui.theme.BaccalaureateTheme
 import com.example.utils.AppPreferences
+import com.example.update.AppUpdater
+import com.example.update.UpdateInfo
 import com.example.utils.SafeUrl
 import com.example.utils.ThemeModePreference
 import com.example.utils.configureAppCheck
@@ -92,86 +95,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class UpdateInfo(val versionCode: Int, val downloadUrl: String)
-
-private object AppUpdater {
-
-    private const val RELEASE_API =
-        "https://api.github.com/repos/muhammad789yv-source/Application-bacalouria/releases/latest"
-    private const val USER_AGENT = "BaccalaureateTracker"
-    private val VERSION_CODE_REGEX = Regex("versionCode\\s*:\\s*(\\d+)")
-
-    suspend fun check(): UpdateInfo? = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        var found: UpdateInfo? = null
-        try {
-            connection = (URL(RELEASE_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", USER_AGENT)
-            }
-            if (connection.responseCode in 200..299) {
-                val body = connection.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(body)
-                val remoteCode = VERSION_CODE_REGEX
-                    .find(json.optString("body"))
-                    ?.groupValues
-                    ?.getOrNull(1)
-                    ?.toIntOrNull()
-                if (remoteCode != null && remoteCode > BuildConfig.VERSION_CODE) {
-                    val assets = json.optJSONArray("assets")
-                    if (assets != null) {
-                        var index = 0
-                        while (index < assets.length() && found == null) {
-                            val asset = assets.optJSONObject(index)
-                            if (asset != null) {
-                                val name = asset.optString("name")
-                                val url = asset.optString("browser_download_url")
-                                if (name.endsWith(".apk", true) && url.startsWith("https://")) {
-                                    found = UpdateInfo(remoteCode, url)
-                                }
-                            }
-                            index++
-                        }
-                    }
-                    if (found == null) {
-                        val htmlUrl = json.optString("html_url")
-                        if (htmlUrl.startsWith("https://")) {
-                            found = UpdateInfo(remoteCode, htmlUrl)
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            found = null
-        } finally {
-            connection?.disconnect()
-        }
-        found
-    }
-
-    fun openDownload(activity: Activity, url: String) {
-        SafeUrl.openExternalUrl(activity, url, requireHttps = true)
-    }
-}
-
+/**
+ * بيسأل GitHub عن آخر إصدار أول ما التطبيق يفتح، ولو فيه أحدث بيعرض مربع فيه
+ * زرار تنزيل. بيسأل في كل فتحة جديدة من غير أي كتم: طالما فيه إصدار أحدث
+ * على الجهاز مش هيعرف عنه غير من هنا.
+ */
 @Composable
 private fun UpdateCheckHost(activity: Activity) {
+    val context = LocalContext.current
     var available by remember { mutableStateOf<UpdateInfo?>(null) }
-    var dismissed by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        available = AppUpdater.check()
+        available = AppUpdater.checkForUpdate(context, force = true)
     }
 
-    val update = available
-    if (update == null || dismissed) return
+    val update = available ?: return
 
     AlertDialog(
-        onDismissRequest = { dismissed = true },
+        onDismissRequest = { available = null },
         title = { Text("تحديث جديد متاح") },
         text = {
             Text("توجد نسخة أحدث من التطبيق (إصدار #${update.versionCode}). يمكنك تنزيلها الآن دون فقدان بياناتك.")
@@ -179,15 +120,15 @@ private fun UpdateCheckHost(activity: Activity) {
         confirmButton = {
             TextButton(
                 onClick = {
-                    dismissed = true
-                    AppUpdater.openDownload(activity, update.downloadUrl)
+                    available = null
+                    SafeUrl.openExternalUrl(activity, update.downloadUrl, requireHttps = true)
                 },
             ) {
                 Text("تنزيل التحديث")
             }
         },
         dismissButton = {
-            TextButton(onClick = { dismissed = true }) {
+            TextButton(onClick = { available = null }) {
                 Text("لاحقاً")
             }
         },

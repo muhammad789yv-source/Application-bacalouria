@@ -73,15 +73,28 @@ object AppUpdater {
                 if (prefs.getInt(KEY_LAST_CHECK_VERSION, 0) <= BuildConfig.VERSION_CODE) return null
             }
         }
-        val found = checkOnce()
-        prefs.edit()
-            .putLong(KEY_LAST_CHECK_AT, now)
-            .putInt(KEY_LAST_CHECK_VERSION, found?.versionCode ?: 0)
-            .apply()
+        // محاولتين قبل ما نستسلم: الشبكة بتقطع لحظة فتح التطبيق أكتر ما الناس فاكرة.
+        var reachable = false
+        var found: UpdateInfo? = null
+        for (attempt in 0 until 2) {
+            val result = checkOnce()
+            reachable = result.first
+            found = result.second
+            if (reachable) break
+            if (attempt == 0) delay(1500L)
+        }
+        // بنسجّل وقت الفحص بس لو السيرفر رد فعلاً. الفحص اللي فشل مايتخزّنش،
+        // وإلا هيعدّي ساعة كاملة من غير محاولة تانية.
+        if (reachable) {
+            prefs.edit()
+                .putLong(KEY_LAST_CHECK_AT, System.currentTimeMillis())
+                .putInt(KEY_LAST_CHECK_VERSION, found?.versionCode ?: 0)
+                .apply()
+        }
         return found
     }
 
-    private suspend fun checkOnce(): UpdateInfo? = withContext(Dispatchers.IO) {
+    private suspend fun checkOnce(): Pair<Boolean, UpdateInfo?> = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         try {
             connection = (URL(RELEASE_API).openConnection() as HttpURLConnection).apply {
@@ -92,7 +105,7 @@ object AppUpdater {
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", USER_AGENT)
             }
-            if (connection.responseCode !in 200..299) return@withContext null
+            if (connection.responseCode !in 200..299) return@withContext false to null
             val body = connection.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
 
@@ -101,26 +114,26 @@ object AppUpdater {
                 ?.groupValues
                 ?.getOrNull(1)
                 ?.toIntOrNull()
-                ?: return@withContext null
+                ?: return@withContext true to null
 
-            if (remoteVersionCode <= BuildConfig.VERSION_CODE) return@withContext null
+            if (remoteVersionCode <= BuildConfig.VERSION_CODE) return@withContext true to null
 
-            val assets = json.optJSONArray("assets") ?: return@withContext null
+            val assets = json.optJSONArray("assets") ?: return@withContext true to null
             for (index in 0 until assets.length()) {
                 val asset = assets.optJSONObject(index) ?: continue
                 val name = asset.optString("name")
                 if (!name.endsWith(".apk", ignoreCase = true)) continue
                 val url = asset.optString("browser_download_url")
                 if (url.isBlank()) continue
-                return@withContext UpdateInfo(
+                return@withContext true to UpdateInfo(
                     versionCode = remoteVersionCode,
                     downloadUrl = url,
                     sizeBytes = asset.optLong("size"),
                 )
             }
-            null
+            true to null
         } catch (_: Exception) {
-            null
+            false to null
         } finally {
             connection?.disconnect()
         }
