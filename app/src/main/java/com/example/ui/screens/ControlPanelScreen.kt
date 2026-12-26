@@ -23,11 +23,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -223,8 +223,8 @@ fun ControlPanelScreen(
                 .fillMaxSize()
                 .widthIn(max = 740.dp)
                 .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // مدخل إدارة كورسات الفيديوهات: وحدات ودروس وترتيب.
             item {
@@ -242,10 +242,7 @@ fun ControlPanelScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        ) {
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
                             Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.PlayCircle,
@@ -276,38 +273,22 @@ fun ControlPanelScreen(
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (isPrimaryOwner) "مركز تحكم المالك" else "لوحة التحكم والإعدادات",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "تحكم في حسابك والتحديثات السحابية المباشرة دون إعادة التثبيت",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    LiveCloudBadge(configVersion = liveConfig.configVersion)
-                }
+                PanelHeroHeader(
+                    title = if (isPrimaryOwner) "مركز تحكم المالك" else "لوحة التحكم والإعدادات",
+                    subtitle = "تحكم في حسابك والتحديثات السحابية المباشرة دون إعادة التثبيت",
+                    icon = Icons.Filled.AdminPanelSettings,
+                    trailing = { LiveCloudBadge(configVersion = liveConfig.configVersion) },
+                )
             }
 
             // Owner / Admin panel first so it is the first thing an admin sees
             if (isAdmin) {
                 item {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text(
-                            text = "لوحة تحكم المالك والمشرف",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                    PanelSectionHeader(
+                        title = "لوحة تحكم المالك والمشرف",
+                        subtitle = "النشر السحابي، المستخدمون، البلاغات، المسابقات والمكتبة",
+                        icon = Icons.Filled.AdminPanelSettings,
+                    )
                 }
             }
             // Show Primary Owner / Admin full panel right at the top when authorized
@@ -354,18 +335,13 @@ fun ControlPanelScreen(
             }
 
             item {
-                OutlinedButton(
+                PanelActionCard(
+                    title = "إعدادات التطبيق والأذونات",
+                    subtitle = "الميكروفون، الإشعارات، المظهر وحجم الخط",
+                    icon = Icons.Filled.Settings,
                     onClick = onOpenSettings,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .testTag("open_app_settings_button"),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(Icons.Filled.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("إعدادات التطبيق والأذونات (الميكروفون والإشعارات)")
-                }
+                    testTag = "open_app_settings_button",
+                )
             }
 
 
@@ -537,10 +513,11 @@ fun ControlPanelScreen(
 
             // Live Curated Resources Feed (visible to all signed-in students)
             item {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.LibraryBooks, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("مكتبة النصائح والتحديثات السحابية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
+                PanelSectionHeader(
+                    title = "مكتبة النصائح والتحديثات السحابية",
+                    subtitle = "ملخصات ونصائح منشورة من اللوحة، بتظهر لكل الطلبة",
+                    icon = Icons.Filled.LibraryBooks,
+                )
             }
 
             if (resources.isEmpty()) {
