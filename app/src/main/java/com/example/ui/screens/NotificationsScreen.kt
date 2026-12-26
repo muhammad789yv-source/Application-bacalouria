@@ -110,7 +110,11 @@ fun NotificationsScreen(
     val digest by StudyNotificationManager.digest.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Inbox, 1 = Settings
+    var selectedCategory by remember { mutableStateOf<StudyNotifCategory?>(null) }
     var hasPermission by remember { mutableStateOf(StudyNotificationManager.hasNotificationPermission(context)) }
+    val filteredInbox = remember(inbox, selectedCategory) {
+        if (selectedCategory == null) inbox else inbox.filter { it.category == selectedCategory }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -275,16 +279,30 @@ fun NotificationsScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                 )
-                                Button(
-                                    onClick = {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("notifications_enable_permission_button"),
-                                    shape = RoundedCornerShape(14.dp),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text("تفعيل إشعارات الهاتف الآن")
+                                    Button(
+                                        onClick = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            } else {
+                                                StudyNotificationManager.openAppNotificationSettings(context)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("notifications_enable_permission_button"),
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        Text("تفعيل الآن", maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { StudyNotificationManager.openAppNotificationSettings(context) },
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("notifications_system_settings_button"),
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        Text("إعدادات الهاتف", maxLines = 1)
+                                    }
                                 }
                             }
                         }
@@ -346,7 +364,62 @@ fun NotificationsScreen(
                         }
                     }
 
-                    if (inbox.isEmpty()) {
+                    // Schedule Summary Chip
+                    item {
+                        val evening12 = if (prefs.eveningHour > 12) "${prefs.eveningHour - 12}:00 م" else "${prefs.eveningHour}:00"
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Filled.Alarm, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = buildString {
+                                        append("الجدولة النشطة: ")
+                                        if (prefs.dailyEnabled) append("صباحاً ${prefs.morningHour}:00 ص")
+                                        if (prefs.dailyEnabled && prefs.eveningEnabled) append(" • ")
+                                        if (prefs.eveningEnabled) append("مساءً $evening12")
+                                        if (!prefs.dailyEnabled && !prefs.eveningEnabled) append("التذكير التلقائي متوقف")
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                        }
+                    }
+
+                    // Category Filter Chips
+                    if (inbox.isNotEmpty()) {
+                        item {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedCategory == null,
+                                        onClick = { selectedCategory = null },
+                                        label = { Text("الكل (${inbox.size})", style = MaterialTheme.typography.labelSmall) },
+                                    )
+                                }
+                                items(StudyNotifCategory.entries) { cat ->
+                                    val count = inbox.count { it.category == cat }
+                                    if (count > 0) {
+                                        FilterChip(
+                                            selected = selectedCategory == cat,
+                                            onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                                            label = { Text("${cat.labelAr} ($count)", style = MaterialTheme.typography.labelSmall) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredInbox.isEmpty()) {
                         item {
                             Surface(
                                 shape = RoundedCornerShape(22.dp),
@@ -365,7 +438,7 @@ fun NotificationsScreen(
                                         modifier = Modifier.size(44.dp),
                                     )
                                     Text(
-                                        text = "لا توجد إشعارات حالياً",
+                                        text = if (selectedCategory == null) "لا توجد إشعارات حالياً" else "لا توجد إشعارات في هذا التصنيف",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -379,7 +452,7 @@ fun NotificationsScreen(
                             }
                         }
                     } else {
-                        items(inbox, key = { it.id }) { item ->
+                        items(filteredInbox, key = { it.id }) { item ->
                             NotificationInboxCard(
                                 item = item,
                                 onClick = {

@@ -15,6 +15,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -282,32 +286,55 @@ fun renderWhiteboardFrame(
     }
 
     fun drawText(t: TextElement) {
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val textPx = (t.textSizeRatio * minDim).coerceAtLeast(24f)
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = t.color
-            textSize = (t.textSizeRatio * minDim).coerceAtLeast(22f)
+            textSize = textPx
             isFakeBoldText = true
         }
-        val lines = t.text.split("\n")
-        val lineHeight = textPaint.textSize * 1.32f
-        val x = (t.position.x * w).coerceIn(16f, w - 40f)
-        var y = (t.position.y * h).coerceIn(textPaint.textSize + 8f, h - 16f)
+        val padH = 18f
+        val padV = 12f
+        val x = (t.position.x * w).coerceIn(16f, (w - 80f).coerceAtLeast(16f))
+        val y = (t.position.y * h).coerceIn(16f, (h - 60f).coerceAtLeast(16f))
+        val maxLayoutWidth = (w - x - padH - 12f).toInt().coerceAtLeast(120)
 
-        val maxW = lines.maxOfOrNull { textPaint.measureText(it) } ?: 0f
-        val bgRect = RectF(
-            x - 12f,
-            y - textPaint.textSize - 6f,
-            (x + maxW + 12f).coerceAtMost(w - 8f),
-            y + lineHeight * (lines.size - 1) + 12f,
-        )
+        val rawText = t.text.ifBlank { return }
+        val layout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            StaticLayout.Builder.obtain(rawText, 0, rawText.length, textPaint, maxLayoutWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_RTL)
+                .setLineSpacing(4f, 1.15f)
+                .setIncludePad(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            StaticLayout(rawText, textPaint, maxLayoutWidth, Layout.Alignment.ALIGN_NORMAL, 1.15f, 4f, true)
+        }
+
+        var widestLine = 0f
+        for (i in 0 until layout.lineCount) {
+            widestLine = maxOf(widestLine, layout.getLineWidth(i))
+        }
+        val boxW = (widestLine + padH * 2f).coerceAtMost(w - x - 8f)
+        val boxH = layout.height.toFloat() + padV * 2f
+        val safeTop = y.coerceAtMost((h - boxH - 8f).coerceAtLeast(8f))
+
+        val bgRect = RectF(x, safeTop, (x + boxW).coerceAtMost(w - 8f), (safeTop + boxH).coerceAtMost(h - 8f))
         val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (bg.isDark) Color.argb(120, 0, 0, 0) else Color.argb(190, 255, 255, 255)
+            color = if (bg.isDark) Color.argb(150, 15, 23, 42) else Color.argb(225, 255, 255, 255)
         }
-        canvas.drawRoundRect(bgRect, 14f, 14f, badgePaint)
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+            color = if (bg.isDark) Color.argb(90, 255, 255, 255) else Color.argb(55, 15, 23, 42)
+        }
+        canvas.drawRoundRect(bgRect, 16f, 16f, badgePaint)
+        canvas.drawRoundRect(bgRect, 16f, 16f, borderPaint)
 
-        lines.forEach { line ->
-            canvas.drawText(line, x, y, textPaint)
-            y += lineHeight
-        }
+        canvas.save()
+        canvas.translate(x + padH, safeTop + padV)
+        layout.draw(canvas)
+        canvas.restore()
     }
 
     snapshot.slide.elements.forEach { elem ->

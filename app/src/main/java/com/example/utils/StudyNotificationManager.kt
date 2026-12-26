@@ -1,6 +1,7 @@
 package com.example.utils
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,15 +9,18 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,9 +94,13 @@ object StudyNotificationManager {
     const val CHANNEL_SCHEDULE = "study_schedule"
     const val CHANNEL_ALERTS = "study_alerts"
     const val EXTRA_OPEN_TAB = "extra_open_tab"
+    const val ACTION_MORNING_REMINDER = "com.example.action.STUDY_MORNING_REMINDER"
+    const val ACTION_EVENING_REMINDER = "com.example.action.STUDY_EVENING_REMINDER"
 
+    private const val ALARM_MORNING_REQ = 5501
+    private const val ALARM_EVENING_REQ = 5502
     private const val JOB_ID = 5412
-    private const val CHECK_INTERVAL_MS = 2L * 60L * 60L * 1000L // Every 2 hours
+    private const val CHECK_INTERVAL_MS = 2L * 60L * 60L * 1000L // Every 2 hours backup
     private val EXAM_MILESTONES = setOf(100L, 60L, 30L, 14L, 7L, 3L, 1L)
 
     private val _prefs = MutableStateFlow(StudyNotificationPrefs())
@@ -129,6 +137,21 @@ object StudyNotificationManager {
         } else {
             true
         }
+    }
+
+    fun openAppNotificationSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.fromParts("package", context.packageName, null)
+            }
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
     }
 
     fun createChannels(context: Context) {
@@ -265,11 +288,15 @@ object StudyNotificationManager {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            val smallIconRes = R.mipmap.ic_launcher
             val notification = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(android.R.drawable.ic_popup_reminder)
+                .setSmallIcon(smallIconRes)
+                .setColor(0xFF3730A3.toInt())
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)
                 .setContentIntent(pending)
@@ -352,12 +379,16 @@ object StudyNotificationManager {
         return "مراجعة المساء لمذاكرتك" to body
     }
 
-    /** Schedules periodic background checks (every ~2h, persisted across reboot). */
+    /** Schedules Doze-safe daily alarms (no exact-alarm permission) plus periodic JobScheduler backup. */
     fun schedulePeriodicReminders(context: Context) {
+        ensureInitialized(context)
+        val app = context.applicationContext
+        val p = _prefs.value
+        scheduleDailyAlarms(app, p)
         runCatching {
-            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
+            val scheduler = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             if (scheduler.getPendingJob(JOB_ID) != null) return
-            val component = ComponentName(context, StudyNotificationJobService::class.java)
+            val component = ComponentName(app, StudyNotificationJobService::class.java)
             val job = JobInfo.Builder(JOB_ID, component)
                 .setPeriodic(CHECK_INTERVAL_MS)
                 .setPersisted(true)
@@ -366,8 +397,64 @@ object StudyNotificationManager {
         }
     }
 
-    /** Called by [StudyNotificationJobService] to dispatch due reminders. */
-    fun evaluateAndDispatchDueReminders(context: Context) {
+    private fun scheduleDailyAlarms(context: Context, prefs: StudyNotificationPrefs) {
+        val alarmMgr = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        scheduleSingleWindowAlarm(
+            context = context,
+            alarmMgr = alarmMgr,
+            action = ACTION_MORNING_REMINDER,
+            reqCode = ALARM_MORNING_REQ,
+            hourOfDay = prefs.morningHour,
+            enabled = prefs.dailyEnabled,
+        )
+        scheduleSingleWindowAlarm(
+            context = context,
+            alarmMgr = alarmMgr,
+            action = ACTION_EVENING_REMINDER,
+            reqCode = ALARM_EVENING_REQ,
+            hourOfDay = prefs.eveningHour,
+            enabled = prefs.eveningEnabled || prefs.streakEnabled,
+        )
+    }
+
+    private fun scheduleSingleWindowAlarm(
+        context: Context,
+        alarmMgr: AlarmManager,
+        action: String,
+        reqCode: Int,
+        hourOfDay: Int,
+        enabled: Boolean,
+    ) {
+        val intent = Intent(context, StudyReminderReceiver::class.java).apply {
+            this.action = action
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (!enabled) {
+            alarmMgr.cancel(pi)
+            return
+        }
+        val now = Calendar.getInstance()
+        val target = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, hourOfDay.coerceIn(0, 23))
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= now.timeInMillis + 60_000L) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        runCatching {
+            alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, target.timeInMillis, pi)
+        }
+    }
+
+    /** Called by [StudyNotificationJobService] or [StudyReminderReceiver] to dispatch due reminders. */
+    fun evaluateAndDispatchDueReminders(context: Context, forcedAction: String? = null) {
         ensureInitialized(context)
         val p = _prefs.value
         val d = _digest.value
@@ -376,7 +463,8 @@ object StudyNotificationManager {
         val today = todayKey()
 
         // 1. Morning daily tasks + backlog reminder
-        if (p.dailyEnabled && hour in p.morningHour..(p.morningHour + 2)) {
+        val morningDue = forcedAction == ACTION_MORNING_REMINDER || hour in p.morningHour..(p.morningHour + 4)
+        if (p.dailyEnabled && morningDue) {
             if (sp.getString(KEY_LAST_MORNING_DAY, "") != today) {
                 val (title, body) = buildMorningMessage(d)
                 addInboxItem(context, title, body, StudyNotifCategory.TASK, "BACKLOG")
@@ -393,7 +481,8 @@ object StudyNotificationManager {
         }
 
         // 2. Evening progress + streak saver reminder
-        if ((p.eveningEnabled || p.streakEnabled) && hour in p.eveningHour..(p.eveningHour + 2)) {
+        val eveningDue = forcedAction == ACTION_EVENING_REMINDER || hour in p.eveningHour..(p.eveningHour + 3)
+        if ((p.eveningEnabled || p.streakEnabled) && eveningDue) {
             if (sp.getString(KEY_LAST_EVENING_DAY, "") != today) {
                 val (title, body) = buildEveningMessage(d)
                 addInboxItem(context, title, body, StudyNotifCategory.STREAK, "FOCUS")
@@ -425,6 +514,20 @@ object StudyNotificationManager {
                     highPriority = true,
                 )
                 sp.edit().putLong(KEY_LAST_EXAM_MILESTONE, d.examDaysLeft).apply()
+            }
+        }
+    }
+
+    class StudyReminderReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            val action = intent?.action ?: return
+            val app = context.applicationContext
+            when (action) {
+                Intent.ACTION_BOOT_COMPLETED -> schedulePeriodicReminders(app)
+                ACTION_MORNING_REMINDER, ACTION_EVENING_REMINDER -> {
+                    evaluateAndDispatchDueReminders(app, forcedAction = action)
+                    schedulePeriodicReminders(app) // Re-arm next day's window
+                }
             }
         }
     }

@@ -16,8 +16,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -94,6 +95,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -568,12 +570,85 @@ fun WhiteboardScreen(
             }
         }
 
+        // Quick Background & Slide Tools Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0B1220))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(BoardBackground.entries, key = { it.name }) { bg ->
+                    val selected = currentSlide.background == bg
+                    Surface(
+                        onClick = {
+                            updateSlide { it.copy(background = bg) }
+                            selectedColor = bg.defaultInk
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) Color(0xFF1E293B) else Color.White.copy(alpha = 0.05f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.14f),
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .height(34.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(bg.bgColor),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                                modifier = Modifier.size(12.dp),
+                            ) {}
+                            Text(
+                                text = bg.labelAr,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            if (isRecording) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isPaused) Color(0xFFD97706) else Color(0xFFDC2626),
+                ) {
+                    Text(
+                        text = if (isPaused) "مؤقت" else "● مباشر",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+
         // Main Interactive Drawing Stage
+        val latestTool by rememberUpdatedState(selectedTool)
+        val latestColor by rememberUpdatedState(selectedColor)
+        val latestWidthRatio by rememberUpdatedState(strokeWidthRatio)
+
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(8.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             val canvasWidth = maxWidth
@@ -589,56 +664,62 @@ fun WhiteboardScreen(
                         color = if (isRecording && !isPaused) Color(0xFFDC2626) else Color.White.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(18.dp),
                     )
-                    .pointerInput(selectedTool, selectedColor, strokeWidthRatio, safeIndex) {
-                        detectTapGestures { offset ->
-                            if (selectedTool == WhiteboardTool.TEXT) {
-                                val nx = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0.03f, 0.9f)
-                                val ny = (offset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0.06f, 0.95f)
-                                pendingTextPos = NormalizedPoint(nx, ny)
-                                textInput = ""
-                            }
-                        }
-                    }
-                    .pointerInput(selectedTool, selectedColor, strokeWidthRatio, safeIndex) {
-                        if (selectedTool == WhiteboardTool.TEXT) return@pointerInput
-                        detectDragGestures(
-                            onDragStart = { offset ->
-                                val np = NormalizedPoint(
-                                    (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
-                                    (offset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                    .pointerInput(safeIndex) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val wPx = size.width.toFloat().coerceAtLeast(1f)
+                            val hPx = size.height.toFloat().coerceAtLeast(1f)
+                            val startPt = NormalizedPoint(
+                                (down.position.x / wPx).coerceIn(0f, 1f),
+                                (down.position.y / hPx).coerceIn(0f, 1f),
+                            )
+                            val tool = latestTool
+                            val color = latestColor
+                            val widthRatio = latestWidthRatio
+
+                            if (tool == WhiteboardTool.TEXT) {
+                                down.consume()
+                                pendingTextPos = NormalizedPoint(
+                                    startPt.x.coerceIn(0.03f, 0.86f),
+                                    startPt.y.coerceIn(0.05f, 0.90f),
                                 )
-                                when (selectedTool) {
-                                    WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER, WhiteboardTool.ERASER -> {
-                                        activeStroke = StrokeElement(
-                                            points = listOf(np),
-                                            color = selectedColor,
-                                            widthRatio = if (selectedTool == WhiteboardTool.ERASER) strokeWidthRatio * 2.8f else strokeWidthRatio,
-                                            isHighlighter = selectedTool == WhiteboardTool.HIGHLIGHTER,
-                                            isEraser = selectedTool == WhiteboardTool.ERASER,
-                                        )
-                                    }
-                                    WhiteboardTool.LASER -> {
-                                        laserPoints = laserPoints + LaserPoint(np, System.currentTimeMillis())
-                                    }
-                                    WhiteboardTool.LINE, WhiteboardTool.RECTANGLE, WhiteboardTool.CIRCLE, WhiteboardTool.ARROW -> {
-                                        activeShape = ShapeElement(
-                                            tool = selectedTool,
-                                            start = np,
-                                            end = np,
-                                            color = selectedColor,
-                                            widthRatio = strokeWidthRatio,
-                                        )
-                                    }
-                                    WhiteboardTool.TEXT -> Unit
+                                textInput = ""
+                                return@awaitEachGesture
+                            }
+
+                            down.consume()
+                            when (tool) {
+                                WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER, WhiteboardTool.ERASER -> {
+                                    activeStroke = StrokeElement(
+                                        points = listOf(startPt),
+                                        color = color,
+                                        widthRatio = if (tool == WhiteboardTool.ERASER) widthRatio * 2.8f else widthRatio,
+                                        isHighlighter = tool == WhiteboardTool.HIGHLIGHTER,
+                                        isEraser = tool == WhiteboardTool.ERASER,
+                                    )
                                 }
-                            },
-                            onDrag = { change, _ ->
+                                WhiteboardTool.LASER -> {
+                                    laserPoints = (laserPoints + LaserPoint(startPt, System.currentTimeMillis())).takeLast(45)
+                                }
+                                WhiteboardTool.LINE, WhiteboardTool.RECTANGLE, WhiteboardTool.CIRCLE, WhiteboardTool.ARROW -> {
+                                    activeShape = ShapeElement(
+                                        tool = tool,
+                                        start = startPt,
+                                        end = startPt,
+                                        color = color,
+                                        widthRatio = widthRatio,
+                                    )
+                                }
+                                WhiteboardTool.TEXT -> Unit
+                            }
+
+                            val dragged = drag(down.id) { change ->
                                 change.consume()
                                 val np = NormalizedPoint(
-                                    (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
-                                    (change.position.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                                    (change.position.x / wPx).coerceIn(0f, 1f),
+                                    (change.position.y / hPx).coerceIn(0f, 1f),
                                 )
-                                when (selectedTool) {
+                                when (tool) {
                                     WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER, WhiteboardTool.ERASER -> {
                                         activeStroke = activeStroke?.let { it.copy(points = it.points + np) }
                                     }
@@ -650,8 +731,9 @@ fun WhiteboardScreen(
                                     }
                                     WhiteboardTool.TEXT -> Unit
                                 }
-                            },
-                            onDragEnd = {
+                            }
+
+                            if (dragged) {
                                 activeStroke?.let { st ->
                                     updateSlide { it.copy(elements = it.elements + st, redoStack = emptyList()) }
                                     activeStroke = null
@@ -660,12 +742,15 @@ fun WhiteboardScreen(
                                     updateSlide { it.copy(elements = it.elements + sh, redoStack = emptyList()) }
                                     activeShape = null
                                 }
-                            },
-                            onDragCancel = {
+                            } else {
+                                // Instant tap commits a clean dot (great for Arabic diacritics / punctuation)
+                                activeStroke?.let { st ->
+                                    updateSlide { it.copy(elements = it.elements + st, redoStack = emptyList()) }
+                                }
                                 activeStroke = null
                                 activeShape = null
-                            },
-                        )
+                            }
+                        }
                     },
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {

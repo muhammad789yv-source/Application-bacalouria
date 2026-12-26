@@ -349,18 +349,6 @@ fun ForumPostsTab(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (selectedSubject != "الكل" || searchQuery.isNotBlank() || sortOrder != PostSortOrder.NEWEST) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            TextButton(
-                                onClick = {
-                                    selectedSubject = "الكل"
-                                    searchQuery = ""
-                                    sortOrder = PostSortOrder.NEWEST
-                                },
-                            ) {
-                                Text("مسح الفلاتر والبحث")
-                            }
-                        }
                     }
                 } else {
                     LazyColumn(
@@ -584,11 +572,11 @@ private fun ForumPostCard(
             },
         ),
         border = if (post.pinned) {
-            BorderStroke(1.2.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.6f))
+            BorderStroke(1.4.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f))
         } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            BorderStroke(0.9.dp, MaterialTheme.colorScheme.outlineVariant)
         },
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (post.pinned) 3.dp else 1.5.dp),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

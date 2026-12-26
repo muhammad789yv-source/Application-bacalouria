@@ -217,20 +217,23 @@ fun ForumScreen(
                 return@Column
             }
 
-            // Modern Frosted Pill Segmented Tab Bar
+            // Modern Pill Segmented Tab Bar
             val totalPostsCount = (postsState as? UiState.Success)?.data?.size ?: 0
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shadowElevation = 2.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val tabItems = listOf(
                         Triple(0, "المحادثة", Icons.Filled.Forum),
@@ -243,10 +246,12 @@ fun ForumScreen(
                             onClick = { selectedTab = idx },
                             shape = RoundedCornerShape(14.dp),
                             color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
                             ) {
@@ -271,17 +276,15 @@ fun ForumScreen(
                     Surface(
                         onClick = onOpenCompetitions,
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Box(
-                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.EmojiEvents,
                                 contentDescription = "المسابقات",
                                 tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }

@@ -120,6 +120,8 @@ import com.example.ui.theme.PriorityLow
 import com.example.ui.theme.PriorityLowBg
 import com.example.ui.theme.PriorityMedium
 import com.example.ui.theme.PriorityMediumBg
+import androidx.compose.material.icons.filled.LockOpen
+import com.example.utils.AppSecurityManager
 import com.example.utils.currentEpochDay
 import kotlin.math.max
 
@@ -220,200 +222,155 @@ fun UserProfileScreen(
         }
     }
 
-    val glassSurfaceColor = if (isDarkMode) {
-        Color(0xFF0F2038).copy(alpha = 0.62f)
-    } else {
-        Color.White.copy(alpha = 0.68f)
-    }
-    val glassBorderBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = if (isDarkMode) 0.28f else 0.78f),
-            Color(0xFF38BDF8).copy(alpha = if (isDarkMode) 0.20f else 0.30f),
-            Color.White.copy(alpha = if (isDarkMode) 0.08f else 0.36f),
-        ),
-    )
+    val security = remember(context) { AppSecurityManager.get(context) }
+    val secState by security.state.collectAsStateWithLifecycle()
+    val twoStepActive = secState.enabled && (secState.hasPin || secState.deviceLockEnabled)
+
+    val cardBg = MaterialTheme.colorScheme.surface
+    val cardBorder = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = if (isDarkMode) {
-                        listOf(Color(0xFF061529), Color(0xFF0B2542), Color(0xFF071A2F))
-                    } else {
-                        listOf(Color(0xFFE0F2FE), Color(0xFFEDF6FF), Color(0xFFF0FDFA))
-                    },
-                ),
-            )
-            .drawBehind {
-                // Liquid glass floating aqua orbs behind translucent cards
-                drawCircle(
-                    color = Color(0xFF38BDF8).copy(alpha = if (isDarkMode) 0.16f else 0.26f),
-                    radius = size.width * 0.48f,
-                    center = Offset(size.width * 0.15f, size.height * 0.14f),
-                )
-                drawCircle(
-                    color = Color(0xFF14B8A6).copy(alpha = if (isDarkMode) 0.14f else 0.22f),
-                    radius = size.width * 0.44f,
-                    center = Offset(size.width * 0.90f, size.height * 0.42f),
-                )
-                drawCircle(
-                    color = Color(0xFF6366F1).copy(alpha = if (isDarkMode) 0.14f else 0.16f),
-                    radius = size.width * 0.42f,
-                    center = Offset(size.width * 0.20f, size.height * 0.78f),
-                )
-            },
+            .background(MaterialTheme.colorScheme.background),
     ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 740.dp)
                 .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(bottom = 28.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Liquid Glass Water Hero + Overlapping Frosted Stats Dock
+            // Crisp Royal Indigo Editorial Bento Hero Card
             item {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Box(
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = RoundedCornerShape(28.dp),
+                    shadowElevation = 6.dp,
+                    color = Color.Transparent,
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(bottomStart = 34.dp, bottomEnd = 34.dp))
                             .background(
                                 Brush.linearGradient(
-                                    colors = listOf(
-                                        Color(0xFF0C4A6E).copy(alpha = 0.88f),
-                                        Color(0xFF0369A1).copy(alpha = 0.82f),
-                                        Color(0xFF0F766E).copy(alpha = 0.80f),
-                                    ),
+                                    colors = if (isDarkMode) {
+                                        listOf(Color(0xFF1E1B4B), Color(0xFF312E81), Color(0xFF0F172A))
+                                    } else {
+                                        listOf(Color(0xFF1E1B4B), Color(0xFF3730A3), Color(0xFF0F766E))
+                                    },
                                 ),
                             )
-                            .drawBehind {
-                                drawCircle(
-                                    color = Color(0xFF7DD3FC).copy(alpha = 0.28f),
-                                    radius = size.width * 0.40f,
-                                    center = Offset(size.width * 0.14f, size.height * 0.20f),
-                                )
-                                drawCircle(
-                                    color = Color(0xFF99F6E4).copy(alpha = 0.18f),
-                                    radius = size.width * 0.30f,
-                                    center = Offset(size.width * 0.88f, size.height * 0.80f),
-                                )
-                            }
-                            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 48.dp),
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            // Interactive Avatar with crisp gold ring + camera badge
+                            Box(
+                                modifier = Modifier
+                                    .size(80.dp)
+                                    .clickable { showAvatarDialog = true }
+                                    .testTag("profile_avatar_picker"),
                             ) {
-                                // Interactive Glass Avatar with Camera Badge (48dp touch target)
-                                Box(
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    border = BorderStroke(2.5.dp, HeroGoldRing),
                                     modifier = Modifier
-                                        .size(82.dp)
-                                        .clickable { showAvatarDialog = true }
-                                        .testTag("profile_avatar_picker"),
+                                        .size(76.dp)
+                                        .align(Alignment.Center),
                                 ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.White.copy(alpha = 0.24f),
-                                        border = BorderStroke(
-                                            2.5.dp,
-                                            Brush.linearGradient(
-                                                listOf(Color.White.copy(alpha = 0.9f), HeroGoldRing, Color(0xFF7DD3FC)),
-                                            ),
-                                        ),
-                                        modifier = Modifier
-                                            .size(76.dp)
-                                            .align(Alignment.Center),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (avatarBitmap != null) {
-                                                Image(
-                                                    bitmap = avatarBitmap!!.asImageBitmap(),
-                                                    contentDescription = "صورة حسابك",
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .clip(CircleShape),
-                                                )
-                                            } else {
-                                                AuthorAvatarCircle(
-                                                    name = profile?.displayName ?: "طالب",
-                                                    size = 66.dp,
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color(0xFF0284C7),
-                                        border = BorderStroke(1.5.dp, Color.White),
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .align(Alignment.BottomEnd),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Filled.CameraAlt,
-                                                contentDescription = "تغيير صورة الحساب",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(15.dp),
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (avatarBitmap != null) {
+                                            Image(
+                                                bitmap = avatarBitmap!!.asImageBitmap(),
+                                                contentDescription = "صورة حسابك",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(CircleShape),
+                                            )
+                                        } else {
+                                            AuthorAvatarCircle(
+                                                name = profile?.displayName ?: "طالب",
+                                                size = 66.dp,
                                             )
                                         }
                                     }
                                 }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    border = BorderStroke(2.dp, Color(0xFF1E1B4B)),
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .align(Alignment.BottomEnd),
                                 ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CameraAlt,
+                                            contentDescription = "تغيير صورة الحساب",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = profile?.displayName ?: "طالب بكالوريا",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!userEmail.isNullOrBlank()) {
                                     Text(
-                                        text = profile?.displayName ?: "طالب بكالوريا",
-                                        style = MaterialTheme.typography.headlineMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
+                                        text = userEmail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.80f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    if (!userEmail.isNullOrBlank()) {
-                                        Text(
-                                            text = userEmail,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.86f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                }
+                                if (!profile?.schoolName.isNullOrBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.School,
+                                            contentDescription = null,
+                                            tint = HeroGoldRing,
+                                            modifier = Modifier.size(14.dp),
                                         )
-                                    }
-                                    if (!profile?.schoolName.isNullOrBlank()) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.School,
-                                                contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(14.dp),
-                                            )
-                                            Text(
-                                                text = profile?.schoolName.orEmpty(),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White.copy(alpha = 0.88f),
-                                            )
-                                        }
+                                        Text(
+                                            text = profile?.schoolName.orEmpty(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.90f),
+                                        )
                                     }
                                 }
                             }
+                        }
 
-                            // Status Pills Row
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                        // Crisp Role / Track / Status Pills
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            item {
                                 ProfileHeroPill(
                                     icon = when (roleEnum) {
                                         UserRole.OWNER -> Icons.Filled.WorkspacePremium
@@ -421,65 +378,65 @@ fun UserProfileScreen(
                                         UserRole.STUDENT -> Icons.Filled.School
                                     },
                                     text = roleEnum.labelAr,
-                                    bg = if (roleEnum == UserRole.OWNER) {
-                                        Color(0xFFF59E0B).copy(alpha = 0.35f)
-                                    } else {
-                                        Color.White.copy(alpha = 0.18f)
-                                    },
+                                    bg = if (roleEnum == UserRole.OWNER) Color(0xFFD97706) else Color.White.copy(alpha = 0.16f),
                                 )
+                            }
+                            item {
                                 ProfileHeroPill(
                                     icon = Icons.Filled.MenuBook,
                                     text = profile?.studentTrack ?: "علمي علوم",
                                     bg = Color.White.copy(alpha = 0.16f),
                                 )
+                            }
+                            item {
                                 ProfileHeroPill(
                                     icon = Icons.Filled.CheckCircle,
                                     text = statusEnum.labelAr,
                                     bg = when (statusEnum) {
-                                        AccountStatus.ACTIVE -> Color(0xFF10B981).copy(alpha = 0.28f)
-                                        AccountStatus.MUTED -> Color(0xFFF59E0B).copy(alpha = 0.35f)
-                                        AccountStatus.BANNED -> Color(0xFFEF4444).copy(alpha = 0.38f)
+                                        AccountStatus.ACTIVE -> Color(0xFF059669)
+                                        AccountStatus.MUTED -> Color(0xFFD97706)
+                                        AccountStatus.BANNED -> Color(0xFFDC2626)
                                     },
                                 )
                             }
                         }
-                    }
 
-                    // Overlapping Frosted Liquid-Glass 3-metric Floating Dock
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .offset(y = (-26).dp),
-                        shape = RoundedCornerShape(26.dp),
-                        color = glassSurfaceColor,
-                        shadowElevation = 4.dp,
-                        border = BorderStroke(1.dp, glassBorderBrush),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 14.dp, horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
+                        // Integrated High-Contrast 3-Metric Strip
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color.Black.copy(alpha = 0.24f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            UserMiniMetric(
-                                value = "$totalFocusMinutes د",
-                                label = "تركيزك",
-                                accent = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            UserMiniMetric(
-                                value = "$completedLessons/$totalLessons",
-                                label = "دروس منجزة",
-                                accent = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            UserMiniMetric(
-                                value = "${profile?.streakDays ?: 0} يوم",
-                                label = "سلسلة المذاكرة",
-                                accent = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp, horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                UserMiniMetric(
+                                    value = "$totalFocusMinutes د",
+                                    label = "إجمالي التركيز",
+                                    accent = Color(0xFF7DD3FC),
+                                    labelColor = Color.White.copy(alpha = 0.78f),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                UserMiniMetric(
+                                    value = "$completedLessons/$totalLessons",
+                                    label = "دروس منجزة",
+                                    accent = Color(0xFF6EE7B7),
+                                    labelColor = Color.White.copy(alpha = 0.78f),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                UserMiniMetric(
+                                    value = "${profile?.streakDays ?: 0} ي",
+                                    label = "سلسلة المذاكرة",
+                                    accent = Color(0xFFFCD34D),
+                                    labelColor = Color.White.copy(alpha = 0.78f),
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
@@ -558,38 +515,52 @@ fun UserProfileScreen(
                 }
             }
 
-            // Account Security Status Banner
+            // Truthful Live Two-Step Security Status Card
             item {
+                val secBg = if (twoStepActive) PriorityLowBg else PriorityMediumBg
+                val secTint = if (twoStepActive) PriorityLow else PriorityMedium
                 Surface(
                     onClick = onOpenSettings,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .testTag("user_security_banner"),
-                    shape = RoundedCornerShape(18.dp),
-                    color = PriorityLowBg.copy(alpha = 0.72f),
-                    border = BorderStroke(0.8.dp, PriorityLow.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(20.dp),
+                    color = secBg,
+                    border = BorderStroke(1.dp, secTint.copy(alpha = 0.45f)),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.VerifiedUser,
-                            contentDescription = null,
-                            tint = PriorityLow,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = secTint.copy(alpha = 0.16f),
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (twoStepActive) Icons.Filled.VerifiedUser else Icons.Filled.LockOpen,
+                                    contentDescription = null,
+                                    tint = secTint,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "حسابك محمي وموثّق عبر Google",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = if (twoStepActive) "التحقق بخطوتين مفعّل فعلياً" else "التحقق بخطوتين غير مفعّل بعد",
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = PriorityLow,
+                                color = secTint,
                             )
                             Text(
-                                text = "اضغط لإدارة الأذونات أو تفعيل منع لقطات الشاشة",
+                                text = if (twoStepActive) {
+                                    "التطبيق مقفول بـ PIN / البصمة • اضغط للإدارة أو القفل الفوري"
+                                } else {
+                                    "حسابك مرتبط بـ Google فقط — اضغط لتفعيل رمز PIN أو البصمة"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -597,7 +568,61 @@ fun UserProfileScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                             contentDescription = null,
-                            tint = PriorityLow,
+                            tint = secTint,
+                        )
+                    }
+                }
+            }
+
+            // 2x2 Bento Quick-Tools Grid
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProfileBentoTile(
+                            icon = Icons.Filled.MenuBook,
+                            title = "المكتبة",
+                            subtitle = "كتب وملازم PDF",
+                            accent = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenLibrary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ProfileBentoTile(
+                            icon = Icons.Filled.PlayCircle,
+                            title = "الفيديوهات",
+                            subtitle = "يوتيوب ومرفوعات",
+                            accent = Color(0xFFE11D48),
+                            onClick = onOpenVideos,
+                            modifier = Modifier.weight(1f).testTag("user_open_videos_row"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        ProfileBentoTile(
+                            icon = Icons.Filled.Draw,
+                            title = "السبورة",
+                            subtitle = "شرح وتسجيل MP4",
+                            accent = Color(0xFF0F766E),
+                            onClick = onOpenWhiteboard,
+                            modifier = Modifier.weight(1f).testTag("user_open_whiteboard_row"),
+                        )
+                        ProfileBentoTile(
+                            icon = Icons.Filled.Notifications,
+                            title = if (unreadNotificationsCount > 0) "الإشعارات ($unreadNotificationsCount)" else "الإشعارات",
+                            subtitle = "تذكيرات يومية",
+                            accent = Color(0xFFEA580C),
+                            badgeCount = unreadNotificationsCount,
+                            onClick = onOpenNotifications,
+                            modifier = Modifier.weight(1f).testTag("user_open_notifications_row"),
                         )
                     }
                 }
@@ -610,8 +635,9 @@ fun UserProfileScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = glassSurfaceColor),
-                    border = BorderStroke(1.dp, glassBorderBrush),
+                    colors = CardDefaults.cardColors(containerColor = cardBg),
+                    border = cardBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 ) {
                     Row(
                         modifier = Modifier
@@ -687,49 +713,24 @@ fun UserProfileScreen(
                 }
             }
 
-            // Quick Shortcuts Card
+            // More Tools & Actions Card
             item {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = glassSurfaceColor),
-                    border = BorderStroke(1.dp, glassBorderBrush),
+                    colors = CardDefaults.cardColors(containerColor = cardBg),
+                    border = cardBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 ) {
                     Column(modifier = Modifier.padding(vertical = 8.dp)) {
                         Text(
-                            text = "اختصاراتي والأدوات",
+                            text = "أدوات وإعدادات أخرى",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
-                        UserShortcutRow(
-                            icon = Icons.Filled.MenuBook,
-                            title = "مكتبة PDF والملخصات",
-                            subtitle = "كتب وملازم بالأغلفة وقارئ مدمج",
-                            accent = MaterialTheme.colorScheme.primary,
-                            onClick = onOpenLibrary,
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                        UserShortcutRow(
-                            icon = Icons.Filled.PlayCircle,
-                            title = "فيديوهات الشرح والدروس",
-                            subtitle = "يوتيوب، رفع فيديو، ومشغل بسرعة متغيرة وملء الشاشة",
-                            accent = Color(0xFFE11D48),
-                            onClick = onOpenVideos,
-                            testTag = "user_open_videos_row",
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                        UserShortcutRow(
-                            icon = Icons.Filled.Draw,
-                            title = "السبورة التفاعلية للمدرس",
-                            subtitle = "ارسم واشرح وسجّل فيديو MP4 بالصوت مباشرة على هاتفك",
-                            accent = Color(0xFF0F766E),
-                            onClick = onOpenWhiteboard,
-                            testTag = "user_open_whiteboard_row",
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         UserShortcutRow(
                             icon = Icons.Filled.EmojiEvents,
                             title = "المسابقات والتحديات",
@@ -755,18 +756,9 @@ fun UserProfileScreen(
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         UserShortcutRow(
-                            icon = Icons.Filled.Notifications,
-                            title = if (unreadNotificationsCount > 0) "إشعارات المهام ($unreadNotificationsCount جديد)" else "الإشعارات وتذكيرات المذاكرة",
-                            subtitle = "تذكير الصباح والمساء، الجدول، الامتحان ومؤقت التركيز",
-                            accent = Color(0xFFEA580C),
-                            onClick = onOpenNotifications,
-                            testTag = "user_open_notifications_row",
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                        UserShortcutRow(
                             icon = Icons.Filled.Settings,
-                            title = "إعدادات التطبيق والأذونات",
-                            subtitle = "الميكروفون، الإشعارات، المظهر، الخط، الذاكرة المؤقتة",
+                            title = "إعدادات التطبيق والأمان",
+                            subtitle = "التحقق بخطوتين، الميكروفون، المظهر، الخصوصية",
                             accent = MaterialTheme.colorScheme.primary,
                             onClick = onOpenSettings,
                             testTag = "user_open_settings_row",
@@ -798,8 +790,9 @@ fun UserProfileScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = glassSurfaceColor),
-                    border = BorderStroke(1.dp, glassBorderBrush),
+                    colors = CardDefaults.cardColors(containerColor = cardBg),
+                    border = cardBorder,
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -1058,6 +1051,7 @@ private fun UserMiniMetric(
     label: String,
     accent: Color,
     modifier: Modifier = Modifier,
+    labelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     Column(
         modifier = modifier,
@@ -1074,9 +1068,87 @@ private fun UserMiniMetric(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = labelColor,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+private fun ProfileBentoTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeCount: Int = 0,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 1.5.dp,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = accent.copy(alpha = 0.14f),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                if (badgeCount > 0) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error,
+                    ) {
+                        Text(
+                            text = if (badgeCount > 9) "9+" else badgeCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

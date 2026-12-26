@@ -3,6 +3,7 @@ package com.example.ui.auth
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -12,13 +13,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -94,6 +98,10 @@ fun TwoStepLockScreen(
         }
     }
 
+    BackHandler(enabled = true) {
+        // Locked vault — Back button cannot bypass Two-Step verification.
+    }
+
     val launchDeviceCredential: () -> Unit = {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         @Suppress("DEPRECATION")
@@ -102,6 +110,7 @@ fun TwoStepLockScreen(
             "أكّد هويتك بالبصمة أو قفل الجهاز لمتابعة استخدام متراكم البكالوريا",
         )
         if (intent != null) {
+            security.suppressNextBackgroundLock()
             confirmDeviceLauncher.launch(intent)
         } else {
             errorMessage = "قفل الجهاز غير مفعّل في إعدادات الهاتف."
@@ -156,9 +165,10 @@ fun TwoStepLockScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(HeroGradientStart, HeroGradientMid, HeroGradientEnd),
+                    listOf(Color(0xFF0B1120), HeroGradientStart, HeroGradientEnd),
                 ),
-            ),
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -251,6 +261,15 @@ fun TwoStepLockScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFFDE68A),
                         fontWeight = FontWeight.Bold,
+                    )
+                } else if (secState.failedAttempts > 0) {
+                    val left = (5 - secState.failedAttempts).coerceAtLeast(1)
+                    Text(
+                        text = "أدخل رمز PIN — متبقي $left محاولات قبل القفل المؤقت",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFDE68A),
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
                     )
                 } else {
                     Text(

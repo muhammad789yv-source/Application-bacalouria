@@ -44,8 +44,19 @@ class AppSecurityManager private constructor(context: Context) {
     @Volatile
     private var backgroundEnteredElapsedMs: Long = 0L
 
+    @Volatile
+    private var suppressNextBgNote: Boolean = false
+
     private val _state = MutableStateFlow(readState())
     val state: StateFlow<TwoStepSecurityState> = _state.asStateFlow()
+
+    private val _isLocked = MutableStateFlow(computeShouldLockInitially())
+    val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
+
+    private fun computeShouldLockInitially(): Boolean {
+        val st = readState()
+        return st.enabled && (st.hasPin || st.deviceLockEnabled)
+    }
 
     private fun readState(): TwoStepSecurityState {
         val codesSet = prefs.getStringSet(KEY_BACKUP_HASHES, emptySet()).orEmpty()
@@ -135,15 +146,38 @@ class AppSecurityManager private constructor(context: Context) {
             .putInt(KEY_LOCKOUT_TIER, 0)
             .putLong(KEY_LOCKED_UNTIL, 0L)
             .apply()
+        _isLocked.value = false
         publish()
     }
 
     fun setEnabled(enabled: Boolean): Boolean {
         val st = readState()
         if (enabled && !st.hasPin && !st.deviceLockEnabled) return false
-        prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
+        val editor = prefs.edit().putBoolean(KEY_ENABLED, enabled)
+        if (enabled && !prefs.contains(KEY_RELOCK_BG)) {
+            editor.putBoolean(KEY_RELOCK_BG, true)
+        }
+        editor.apply()
+        if (!enabled) {
+            _isLocked.value = false
+        }
         publish()
         return true
+    }
+
+    fun lockNow(): Boolean {
+        val st = readState()
+        if (!st.enabled || (!st.hasPin && !st.deviceLockEnabled)) return false
+        _isLocked.value = true
+        return true
+    }
+
+    fun syncLockOnAuthSessionStart() {
+        _isLocked.value = computeShouldLockInitially()
+    }
+
+    fun suppressNextBackgroundLock() {
+        suppressNextBgNote = true
     }
 
     fun setDeviceLockEnabled(enabled: Boolean) {
@@ -164,17 +198,31 @@ class AppSecurityManager private constructor(context: Context) {
 
     /** Records monotonic time when app enters background (tamper-resistant against clock edits). */
     fun noteEnteredBackground() {
+        if (suppressNextBgNote) {
+            suppressNextBgNote = false
+            return
+        }
         backgroundEnteredElapsedMs = SystemClock.elapsedRealtime()
     }
 
     /** Returns true if app should re-lock when returning from background. */
     fun shouldRelockOnForeground(): Boolean {
         val st = readState()
-        if (!st.enabled || !st.relockOnBackground) return false
+        if (!st.enabled || (!st.hasPin && !st.deviceLockEnabled)) return false
+        if (!st.relockOnBackground) return false
         val entered = backgroundEnteredElapsedMs
         if (entered <= 0L) return false
         val elapsedSec = ((SystemClock.elapsedRealtime() - entered) / 1000L).coerceAtLeast(0L)
         return elapsedSec >= st.autoLockTimeoutSeconds
+    }
+
+    fun checkRelockOnResume(): Boolean {
+        val relock = shouldRelockOnForeground()
+        if (relock) {
+            _isLocked.value = true
+            backgroundEnteredElapsedMs = 0L
+        }
+        return relock
     }
 
     fun clearBackgroundMarker() {
@@ -196,6 +244,8 @@ class AppSecurityManager private constructor(context: Context) {
             .putString(KEY_LAST_UNLOCK_METHOD, methodLabel)
             .apply()
         backgroundEnteredElapsedMs = 0L
+        suppressNextBgNote = false
+        _isLocked.value = false
         publish()
     }
 

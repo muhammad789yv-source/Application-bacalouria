@@ -291,31 +291,59 @@ fun AiTutorScreen(
             }
         }
 
-        PrimaryTabRow(selectedTabIndex = selectedTab) {
-            Tab(
-                selected = selectedTab == 0,
-                onClick = { selectedTab = 0 },
-                text = { Text("الدردشة", maxLines = 1) },
-                icon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            )
-            Tab(
-                selected = selectedTab == 1,
-                onClick = { selectedTab = 1 },
-                text = { Text("بطاقات", maxLines = 1) },
-                icon = { Icon(Icons.Filled.Style, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            )
-            Tab(
-                selected = selectedTab == 2,
-                onClick = { selectedTab = 2 },
-                text = { Text("اختبار", maxLines = 1) },
-                icon = { Icon(Icons.Filled.Quiz, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            )
-            Tab(
-                selected = selectedTab == 3,
-                onClick = { selectedTab = 3 },
-                text = { Text("ملخص", maxLines = 1) },
-                icon = { Icon(Icons.Filled.Summarize, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            )
+        // Modern Segmented Pill Tabs
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = 2.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val aiTabs = listOf(
+                    Triple(0, "الدردشة", Icons.Filled.AutoAwesome),
+                    Triple(1, "بطاقات", Icons.Filled.Style),
+                    Triple(2, "اختبار", Icons.Filled.Quiz),
+                    Triple(3, "ملخص", Icons.Filled.Summarize),
+                )
+                aiTabs.forEach { (idx, label, icon) ->
+                    val active = selectedTab == idx
+                    Surface(
+                        onClick = { selectedTab = idx },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         when (selectedTab) {
@@ -686,94 +714,108 @@ private fun AiChatTab(
             }
         }
 
-        // Input Composer with Zero-Permission Photo Picker
-        Row(
+        // Elevated Floating Composer Dock with Zero-Permission Photo Picker
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shadowElevation = 4.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
-            IconButton(
-                onClick = {
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                    )
-                },
-                modifier = Modifier.testTag("ai_attach_photo_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.AddPhotoAlternate,
-                    contentDescription = "إرفاق صورة سؤال أو مسألة",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-            IconButton(
-                onClick = {
-                    val uri = runCatching { createQuestionPhotoUri(context) }.getOrNull()
-                    if (uri != null) {
-                        cameraUri = uri
-                        cameraLauncher.launch(uri)
-                    }
-                },
-                modifier = Modifier.testTag("ai_camera_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PhotoCamera,
-                    contentDescription = "صوّر السؤال بالكاميرا",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("ai_chat_input"),
-                placeholder = { Text("اكتب سؤالك أو أرفق صورة مسألة...") },
-                maxLines = 3,
-                shape = RoundedCornerShape(22.dp),
-            )
-            if (isLoading) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable { onCancelStreaming() }
-                        .testTag("ai_stop_button"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Stop,
-                            contentDescription = "إيقاف الرد",
-                            tint = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.size(22.dp),
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                IconButton(
+                    onClick = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
                         )
-                    }
+                    },
+                    modifier = Modifier.testTag("ai_attach_photo_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AddPhotoAlternate,
+                        contentDescription = "إرفاق صورة سؤال أو مسألة",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
                 }
-            } else {
-                Surface(
-                    shape = CircleShape,
-                    color = if (input.isNotBlank() || attachedBitmap != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable(enabled = input.isNotBlank() || attachedBitmap != null) {
-                            val toSend = input
-                            val bmp = attachedBitmap
-                            input = ""
-                            attachedBitmap = null
-                            onSend(toSend, bmp)
+                IconButton(
+                    onClick = {
+                        val uri = runCatching { createQuestionPhotoUri(context) }.getOrNull()
+                        if (uri != null) {
+                            cameraUri = uri
+                            cameraLauncher.launch(uri)
                         }
-                        .testTag("ai_send_button"),
+                    },
+                    modifier = Modifier.testTag("ai_camera_button"),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "إرسال الرسالة",
-                            tint = if (input.isNotBlank() || attachedBitmap != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    Icon(
+                        imageVector = Icons.Filled.PhotoCamera,
+                        contentDescription = "صوّر السؤال بالكاميرا",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("ai_chat_input"),
+                    placeholder = { Text("اكتب سؤالك أو صوّر مسألة...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(22.dp),
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                    ),
+                )
+                if (isLoading) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable { onCancelStreaming() }
+                            .testTag("ai_stop_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Stop,
+                                contentDescription = "إيقاف الرد",
+                                tint = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (input.isNotBlank() || attachedBitmap != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(enabled = input.isNotBlank() || attachedBitmap != null) {
+                                val toSend = input
+                                val bmp = attachedBitmap
+                                input = ""
+                                attachedBitmap = null
+                                onSend(toSend, bmp)
+                            }
+                            .testTag("ai_send_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "إرسال الرسالة",
+                                tint = if (input.isNotBlank() || attachedBitmap != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }

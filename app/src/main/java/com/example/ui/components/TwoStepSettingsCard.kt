@@ -332,6 +332,26 @@ fun TwoStepSettingsCard(
                 }
             }
 
+            // Immediate Lock / Test Button when enabled
+            if (secState.enabled && (secState.hasPin || secState.deviceLockEnabled)) {
+                Button(
+                    onClick = {
+                        if (security.lockNow()) {
+                            onNotify("تم قفل التطبيق فعلياً — أدخل رمزك أو البصمة لفتحه.")
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("two_step_lock_now_button"),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("قفل التطبيق الآن واختبار الحماية", fontWeight = FontWeight.Bold)
+                }
+            }
+
             // Recovery Backup Codes Button
             OutlinedButton(
                 onClick = {

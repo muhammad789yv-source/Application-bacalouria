@@ -18,14 +18,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.AppRoot
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.TwoStepLockScreen
 import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.theme.BaccalaureateTheme
 import com.example.update.AppUpdater
 import com.example.update.UpdateInfo
 import com.example.utils.AppPreferences
+import com.example.utils.AppSecurityManager
 import com.example.utils.StudyNotificationManager
 import com.example.utils.ThemeModePreference
 import com.example.utils.configureAppCheck
@@ -150,34 +155,73 @@ private fun AppContent(
     onDarkModeChanged: (Boolean) -> Unit,
     onMandatoryUpdateFound: (UpdateInfo) -> Unit,
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val security = remember(context) { AppSecurityManager.get(context) }
+    val isLocked by security.isLocked.collectAsStateWithLifecycle()
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val next = auth.currentUser
+            if (currentUser == null && next != null) {
+                security.syncLockOnAuthSessionStart()
+            }
+            currentUser = next
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
+    // Real lifecycle lock & notification evaluation on background / foreground transitions
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> security.noteEnteredBackground()
+                Lifecycle.Event.ON_RESUME -> {
+                    security.checkRelockOnResume()
+                    StudyNotificationManager.schedulePeriodicReminders(context)
+                    StudyNotificationManager.evaluateAndDispatchDueReminders(context)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val user = currentUser
-    if (user == null) {
-        AuthScreen(
-            onAuthSuccess = {
-                currentUser = Firebase.auth.currentUser
-            },
-        )
-    } else {
-        key(user.uid) {
-            AppRoot(
-                currentUserId = user.uid,
-                defaultDisplayName = user.displayName ?: "طالب بكالوريا",
-                isDarkMode = isDarkMode,
-                onDarkModeChanged = onDarkModeChanged,
-                onMandatoryUpdateFound = onMandatoryUpdateFound,
-                initialTabName = initialTabName,
-                onSignedOut = { currentUser = null },
+    when {
+        user == null -> {
+            AuthScreen(
+                onAuthSuccess = {
+                    currentUser = Firebase.auth.currentUser
+                    security.syncLockOnAuthSessionStart()
+                },
             )
+        }
+        isLocked -> {
+            TwoStepLockScreen(
+                userEmail = user.email,
+                onUnlocked = { /* AppSecurityManager already cleared isLocked state */ },
+                onSignOut = {
+                    Firebase.auth.signOut()
+                    currentUser = null
+                },
+            )
+        }
+        else -> {
+            key(user.uid) {
+                AppRoot(
+                    currentUserId = user.uid,
+                    defaultDisplayName = user.displayName ?: "طالب بكالوريا",
+                    isDarkMode = isDarkMode,
+                    onDarkModeChanged = onDarkModeChanged,
+                    onMandatoryUpdateFound = onMandatoryUpdateFound,
+                    initialTabName = initialTabName,
+                    onSignedOut = { currentUser = null },
+                )
+            }
         }
     }
 }
