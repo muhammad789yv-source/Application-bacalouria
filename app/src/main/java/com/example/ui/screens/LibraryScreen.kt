@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
@@ -1051,7 +1052,10 @@ private object BotCatalogueApi {
 
     fun botLinkFor(bookId: String): String = BOT_LINK_PREFIX + Uri.encode(bookId)
 
-    suspend fun load(forceRefresh: Boolean): Result<List<BotBook>> = withContext(Dispatchers.IO) {
+    /** يقرأ كتالوج محفوظ على الجهاز من غير ما يلمس النت. */
+    fun parseCached(raw: String): List<BotBook> = runCatching { parse(raw) }.getOrDefault(emptyList())
+
+    suspend fun load(context: Context, forceRefresh: Boolean): Result<List<BotBook>> = withContext(Dispatchers.IO) {
         val snapshot = cached
         val fresh = snapshot != null && System.currentTimeMillis() - cachedAt < CACHE_TTL_MS
         if (!forceRefresh && fresh && snapshot != null) return@withContext Result.success(snapshot)
@@ -1069,6 +1073,8 @@ private object BotCatalogueApi {
                 val parsed = parse(body)
                 cached = parsed
                 cachedAt = System.currentTimeMillis()
+                // نسخة على الجهاز عشان القسم يفتح بيها لو النت قطع.
+                BotCatalogueCache.write(context, body)
                 parsed
             } finally {
                 runCatching { connection.disconnect() }
@@ -1325,12 +1331,19 @@ private fun ColumnScope.BotLibraryTab(
     val botPrefs = remember(context) {
         context.getSharedPreferences("bot_library_prefs", Context.MODE_PRIVATE)
     }
+    // آخر نسخة من الكتالوج محفوظة على الجهاز: التاب بيفتح بيها فوراً من غير نت،
+    // وبعدين بيحدّث نفسه في الخلفية.
+    val cachedSnapshot = remember(context) { BotCatalogueCache.read(context) }
     var started by remember { mutableStateOf(botPrefs.getBoolean("started", false)) }
     var catalogue by remember { mutableStateOf<List<BotBook>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(cachedSnapshot == null) }
+    var lastUpdatedAt by remember { mutableStateOf(cachedSnapshot?.savedAt ?: 0L) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var query by remember { mutableStateOf("") }
     var selectedSection by remember { mutableStateOf("الكل") }
+    var selectedCategory by remember { mutableStateOf("الكل") }
+    var sortMode by remember { mutableStateOf(BotSortMode.ALPHABETICAL) }
+    var showAllSaved by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableIntStateOf(0) }
     var downloadingId by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableStateOf(0f) }
@@ -1340,12 +1353,23 @@ private fun ColumnScope.BotLibraryTab(
 
     LaunchedEffect(Unit) { savedBooks = BotDownloadsStore.load(context) }
 
+    // النسخة المحفوظة بتتقرأ ونشتغل عليها برة الـ main thread، عشان التاب يفتح من غير تهنيج.
+    LaunchedEffect(Unit) {
+        val snapshot = cachedSnapshot ?: return@LaunchedEffect
+        val books = withContext(Dispatchers.IO) { BotCatalogueApi.parseCached(snapshot.raw) }
+        if (catalogue.isEmpty()) catalogue = books
+        // كاش فاضي أو تالف: نسيب السبينر لحد ما النت يرجّع القائمة.
+        if (books.isNotEmpty()) isLoading = false
+    }
+
     LaunchedEffect(refreshKey) {
-        isLoading = true
+        // لو عندنا نسخة محفوظة بنعرضها على طول ومش بنغطي الشاشة بسبينر.
+        if (catalogue.isEmpty()) isLoading = true
         errorText = null
-        BotCatalogueApi.load(forceRefresh = refreshKey > 0)
+        BotCatalogueApi.load(context, forceRefresh = refreshKey > 0)
             .onSuccess {
                 catalogue = it
+                lastUpdatedAt = System.currentTimeMillis()
                 errorText = null
             }
             .onFailure {
@@ -1456,19 +1480,89 @@ private fun ColumnScope.BotLibraryTab(
     }
 
     val sectionFilters = remember(catalogue) {
-        listOf("الكل") + catalogue.map { it.sectionName }.distinct()
+        listOf("الكل") + catalogue
+            .groupBy { it.sectionName }
+            .entries
+            .sortedByDescending { it.value.size }
+            .map { it.key }
     }
-    val visibleBooks = remember(catalogue, query, selectedSection) {
+    val sectionCounts = remember(catalogue) { catalogue.groupingBy { it.sectionName }.eachCount() }
+    // المواد بتتغيّر مع القسم المختار، فبنعرض مواد القسم اللي هو فاتحه بس.
+    val categoryFilters = remember(catalogue, selectedSection) {
+        val base = if (selectedSection == "الكل") {
+            catalogue
+        } else {
+            catalogue.filter { it.sectionName == selectedSection }
+        }
+        listOf("الكل") + base
+            .groupBy { it.categoryName }
+            .entries
+            .sortedByDescending { it.value.size }
+            .map { it.key }
+    }
+    val categoryCounts = remember(catalogue, selectedSection) {
+        val base = if (selectedSection == "الكل") {
+            catalogue
+        } else {
+            catalogue.filter { it.sectionName == selectedSection }
+        }
+        base.groupingBy { it.categoryName }.eachCount()
+    }
+    val visibleBooks = remember(catalogue, query, selectedSection, selectedCategory) {
         val q = query.trim()
         catalogue.filter { book ->
             val matchSection = selectedSection == "الكل" || book.sectionName == selectedSection
+            val matchCategory = selectedCategory == "الكل" || book.categoryName == selectedCategory
             val matchQuery = q.isEmpty() ||
                 book.title.contains(q, ignoreCase = true) ||
                 book.description.contains(q, ignoreCase = true) ||
                 book.categoryName.contains(q, ignoreCase = true) ||
                 book.sectionName.contains(q, ignoreCase = true)
-            matchSection && matchQuery
+            matchSection && matchCategory && matchQuery
         }
+            // لو الكتالوج فيه كتابين بنفس الـ id، القائمة كانت هتقع بسبب تكرار الـ key.
+            .distinctBy { it.id }
+            .sortedBy { it.title }
+    }
+    // لما الترتيب يكون «حسب القسم» أو «حسب المادة» بنقسم القائمة لمجموعات بعناوين.
+    val visibleGroups = remember(visibleBooks, sortMode) {
+        when (sortMode) {
+            BotSortMode.ALPHABETICAL -> emptyList()
+            BotSortMode.BY_SECTION -> visibleBooks
+                .groupBy { it.sectionName }
+                .entries
+                .sortedBy { it.key }
+                .map { it.key to it.value }
+            BotSortMode.BY_CATEGORY -> visibleBooks
+                .groupBy { it.categoryName }
+                .entries
+                .sortedBy { it.key }
+                .map { it.key to it.value }
+        }
+    }
+
+    val bookCard: @Composable (BotBook) -> Unit = { book ->
+        BotBookCard(
+            book = book,
+            isDownloaded = savedBooks.any { it.id == book.id },
+            isTooBig = book.id in tooBigIds,
+            isDownloading = downloadingId == book.id,
+            progress = if (downloadingId == book.id) downloadProgress else 0f,
+            onDownload = { requestDownload(book) },
+            onOpen = {
+                savedBooks.firstOrNull { it.id == book.id }?.let(openSaved)
+            },
+            onOpenInBot = { openInBot(book) },
+            onRetryDownload = {
+                tooBigIds = tooBigIds - book.id
+                requestDownload(book)
+            },
+            onQuiz = if (onQuizBook != null) {
+                { startQuiz(book) }
+            } else {
+                null
+            },
+        )
     }
 
     LazyColumn(
@@ -1476,8 +1570,9 @@ private fun ColumnScope.BotLibraryTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // المقدمة بقت بانر بيتقفل، مش بوابة: الكتب بتظهر تحته على طول.
         if (!started) {
-            item {
+            item(key = "bot_intro") {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -1507,128 +1602,189 @@ private fun ColumnScope.BotLibraryTab(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-                        Text(
-                            text = if (catalogue.isNotEmpty()) {
-                                "${catalogue.size} كتاب متاح دلوقتي"
-                            } else if (isLoading) {
-                                "بنحدّث قائمة الكتب…"
-                            } else {
-                                "ابدأ لتحميل قائمة الكتب"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Button(
+                        TextButton(
                             onClick = {
                                 started = true
                                 botPrefs.edit().putBoolean("started", true).apply()
                                 if (catalogue.isEmpty()) refreshKey += 1
                             },
-                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .height(44.dp)
                                 .testTag("bot_start_button"),
                         ) {
-                            Text("ابدأ", fontWeight = FontWeight.Bold)
+                            Text("تمام، فهمت", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                     }
                 }
             }
-        } else {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+        }
+
+        item(key = "bot_header") {
+            val subtitle = when {
+                catalogue.isNotEmpty() && lastUpdatedAt > 0L ->
+                    "${catalogue.size} كتاب • آخر تحديث ${BotCatalogueCache.ageLabel(lastUpdatedAt)}"
+                catalogue.isNotEmpty() -> "${catalogue.size} كتاب"
+                isLoading -> "بنحدّث القائمة…"
+                else -> "لسه مفيش قائمة محفوظة"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "مكتبة بوتي",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(
+                    onClick = { refreshKey += 1 },
+                    shape = RoundedCornerShape(14.dp),
+                    enabled = !isLoading,
+                    modifier = Modifier.height(48.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "مكتبة بوتي",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                    if (isLoading && catalogue.isNotEmpty()) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
                         )
-                        Text(
-                            text = if (catalogue.isNotEmpty()) {
-                                "${catalogue.size} كتاب • بيتحدّث لوحده"
-                            } else {
-                                "بنحدّث القائمة…"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { refreshKey += 1 },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.height(48.dp),
-                    ) {
+                    } else {
+                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text("تحديث")
                     }
                 }
             }
+        }
 
-            item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("ابحث باسم الكتاب أو المادة...") },
-                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                    trailingIcon = if (query.isNotEmpty()) {
-                        {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
-                            }
+        item(key = "bot_search") {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("ابحث باسم الكتاب أو المادة...") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
                         }
-                    } else null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("bot_search_input"),
-                )
-            }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("bot_search_input"),
+            )
+        }
 
-            if (sectionFilters.size > 1) {
-                item {
+        if (sectionFilters.size > 1) {
+            item(key = "bot_sections") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(sectionFilters) { section ->
+                        val count = if (section == "الكل") catalogue.size else sectionCounts[section] ?: 0
+                        FilterChip(
+                            selected = selectedSection == section,
+                            onClick = {
+                                selectedSection = section
+                                // المواد بتخص القسم، فبنرجّع اختيار المادة لأول ما القسم يتغيّر.
+                                selectedCategory = "الكل"
+                            },
+                            label = { Text("$section ($count)") },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (categoryFilters.size > 1) {
+            item(key = "bot_categories") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(categoryFilters) { category ->
+                        val count = if (category == "الكل") {
+                            categoryCounts.values.sum()
+                        } else {
+                            categoryCounts[category] ?: 0
+                        }
+                        FilterChip(
+                            selected = selectedCategory == category,
+                            onClick = { selectedCategory = category },
+                            label = { Text("$category ($count)") },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (catalogue.isNotEmpty()) {
+            item(key = "bot_sort") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "ترتيب:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(sectionFilters) { section ->
+                        items(BotSortMode.entries.toList()) { mode ->
                             FilterChip(
-                                selected = selectedSection == section,
-                                onClick = { selectedSection = section },
-                                label = { Text(section) },
+                                selected = sortMode == mode,
+                                onClick = { sortMode = mode },
+                                label = { Text(mode.label) },
                             )
                         }
                     }
                 }
             }
+        }
 
-            if (savedBooks.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "اللي نزّلته على جهازك (${savedBooks.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                items(savedBooks) { saved ->
-                    BotSavedCard(
-                        saved = saved,
-                        onOpen = { openSaved(saved) },
-                    )
-                }
-                item {
-                    Text(
-                        text = "كل الكتب",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
+        if (savedBooks.isNotEmpty()) {
+            item(key = "bot_saved_header") {
+                Text(
+                    text = "اللي نزّلته على جهازك (${savedBooks.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            val shownSaved = if (showAllSaved) savedBooks else savedBooks.take(3)
+            items(shownSaved, key = { "saved_${it.id}" }) { saved ->
+                BotSavedCard(saved = saved, onOpen = { openSaved(saved) })
+            }
+            if (savedBooks.size > 3) {
+                item(key = "bot_saved_toggle") {
+                    TextButton(
+                        onClick = { showAllSaved = !showAllSaved },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = if (showAllSaved) "أقل" else "عرض الكل (${savedBooks.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
+            item(key = "bot_all_books") {
+                Text(
+                    text = "كل الكتب",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
 
-            if (isLoading && catalogue.isEmpty()) {
-                item {
+        when {
+            isLoading && catalogue.isEmpty() -> {
+                item(key = "bot_loading") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1638,8 +1794,10 @@ private fun ColumnScope.BotLibraryTab(
                         CircularProgressIndicator(strokeWidth = 2.5.dp)
                     }
                 }
-            } else if (errorText != null && catalogue.isEmpty()) {
-                item {
+            }
+
+            errorText != null && catalogue.isEmpty() -> {
+                item(key = "bot_error") {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -1663,8 +1821,10 @@ private fun ColumnScope.BotLibraryTab(
                         }
                     }
                 }
-            } else if (visibleBooks.isEmpty()) {
-                item {
+            }
+
+            visibleBooks.isEmpty() -> {
+                item(key = "bot_empty") {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1690,29 +1850,44 @@ private fun ColumnScope.BotLibraryTab(
                         )
                     }
                 }
-            } else {
-                items(visibleBooks) { book ->
-                    BotBookCard(
-                        book = book,
-                        isDownloaded = savedBooks.any { it.id == book.id },
-                        isTooBig = book.id in tooBigIds,
-                        isDownloading = downloadingId == book.id,
-                        progress = if (downloadingId == book.id) downloadProgress else 0f,
-                        onDownload = { requestDownload(book) },
-                        onOpen = {
-                            savedBooks.firstOrNull { it.id == book.id }?.let(openSaved)
-                        },
-                        onOpenInBot = { openInBot(book) },
-                        onRetryDownload = {
-                            tooBigIds = tooBigIds - book.id
-                            requestDownload(book)
-                        },
-                        onQuiz = if (onQuizBook != null) {
-                            { startQuiz(book) }
-                        } else {
-                            null
-                        },
-                    )
+            }
+
+            else -> {
+                // لو التحديث فشل وعندنا نسخة محفوظة، بنكمل بيها وبنقول للمستخدم إنها قديمة.
+                if (errorText != null) {
+                    item(key = "bot_stale_notice") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "بنعرض نسخة محفوظة ${BotCatalogueCache.ageLabel(lastUpdatedAt)} — التحديث فشل.",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = { refreshKey += 1 }) {
+                                    Text("تحديث")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (sortMode == BotSortMode.ALPHABETICAL) {
+                    items(visibleBooks, key = { it.id }) { book -> bookCard(book) }
+                } else {
+                    visibleGroups.forEach { (label, books) ->
+                        item(key = "bot_group_$label") {
+                            BotGroupHeader(label = label, count = books.size)
+                        }
+                        items(books, key = { it.id }) { book -> bookCard(book) }
+                    }
                 }
             }
         }
@@ -1742,26 +1917,44 @@ private fun BotBookCard(
             modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = book.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (book.description.isNotBlank()) {
-                Text(
-                    text = book.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(verticalAlignment = Alignment.Top) {
+                BotBookInitial(title = book.title, isVideo = book.isVideo)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = book.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (book.description.isNotBlank()) {
+                        Text(
+                            text = book.description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 BotTag(book.categoryName)
                 BotTag(book.sectionName)
                 if (book.isVideo) BotTag("فيديو")
+                Spacer(modifier = Modifier.weight(1f))
+                BotStatusPill(
+                    isDownloaded = isDownloaded,
+                    isTooBig = isTooBig,
+                    isDownloading = isDownloading,
+                )
             }
 
             if (isDownloading) {
@@ -1894,4 +2087,105 @@ private fun BotTag(text: String) {
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
     }
+}
+
+
+/** أول حرف من اسم الكتاب في دايرة ملوّنة — بيدّي الكارت شكل كتاب مش بلوك نص. */
+@Composable
+private fun BotBookInitial(title: String, isVideo: Boolean) {
+    val letter = title.trim().firstOrNull()?.toString().orEmpty()
+    Surface(
+        shape = CircleShape,
+        color = if (isVideo) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        },
+        modifier = Modifier.size(42.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (letter.isEmpty()) {
+                Icon(
+                    imageVector = if (isVideo) Icons.Filled.PlayCircleOutline else Icons.Filled.MenuBook,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else {
+                Text(
+                    text = letter,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+/** حالة الكتاب على الكارت: منزّل / بيتنزّل / متاح من البوت / متاح. */
+@Composable
+private fun BotStatusPill(isDownloaded: Boolean, isTooBig: Boolean, isDownloading: Boolean) {
+    val (label, container, content) = when {
+        isDownloaded -> Triple(
+            "منزّل",
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+        isDownloading -> Triple(
+            "بيتنزّل",
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+        isTooBig -> Triple(
+            "من البوت",
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+        )
+        else -> Triple(
+            "متاح",
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    Surface(shape = RoundedCornerShape(999.dp), color = container) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = content,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+    }
+}
+
+/** عنوان مجموعة لما الترتيب يكون حسب القسم أو المادة. */
+@Composable
+private fun BotGroupHeader(label: String, count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = "($count)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/** طرق ترتيب كتب بوتي. */
+private enum class BotSortMode(val label: String) {
+    ALPHABETICAL("أبجدي"),
+    BY_SECTION("حسب القسم"),
+    BY_CATEGORY("حسب المادة"),
 }
