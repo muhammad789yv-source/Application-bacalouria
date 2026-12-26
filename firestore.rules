@@ -613,10 +613,20 @@ service cloud.firestore {
         incoming().authorId == existing().authorId &&
         incoming().createdAt == existing().createdAt &&
         incoming().roomId == existing().roomId && (
-          // Admin can pin/unpin or update text
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'likedBy'])) ||
-          // Any active signed-in student can like/unlike
-          (isUserActiveForCommunity() && incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']))
+          // Admin can pin/unpin only
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['pinned'])) ||
+          // Any active signed-in student can like/unlike — only their own uid
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
+            incoming().pinned == existing().pinned &&
+            ((incoming().likedBy.size() == existing().likedBy.size() + 1 &&
+              request.auth.uid in incoming().likedBy &&
+              !(request.auth.uid in existing().likedBy) &&
+              incoming().likedBy.hasAll(existing().likedBy)) ||
+             (incoming().likedBy.size() + 1 == existing().likedBy.size() &&
+              request.auth.uid in existing().likedBy &&
+              !(request.auth.uid in incoming().likedBy) &&
+              existing().likedBy.hasAll(incoming().likedBy))))
         );
 
       allow delete: if isSignedIn() && isValidId(messageId) &&
@@ -648,9 +658,21 @@ service cloud.firestore {
           // Author can edit title/body/solved
           (existing().authorId == request.auth.uid && isUserActiveForCommunity() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'solved', 'updatedAt'])) ||
-          // Active students can upvote or bump replyCount when adding a reply
+          // Active students can upvote (own uid only) — all other fields stay the same
           (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['upvotedBy', 'replyCount', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['upvotedBy', 'updatedAt']) &&
+            ((incoming().upvotedBy.size() == existing().upvotedBy.size() + 1 &&
+              request.auth.uid in incoming().upvotedBy &&
+              !(request.auth.uid in existing().upvotedBy) &&
+              incoming().upvotedBy.hasAll(existing().upvotedBy)) ||
+             (incoming().upvotedBy.size() + 1 == existing().upvotedBy.size() &&
+              request.auth.uid in existing().upvotedBy &&
+              !(request.auth.uid in incoming().upvotedBy) &&
+              existing().upvotedBy.hasAll(incoming().upvotedBy)))) ||
+          // Adding/removing a reply bumps replyCount by exactly 1
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['replyCount', 'updatedAt']) &&
+            (incoming().replyCount == existing().replyCount + 1 || incoming().replyCount + 1 == existing().replyCount)) ||
           // Admins can pin, mark solved, moderate content
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'solved', 'replyCount', 'upvotedBy', 'updatedAt']))
@@ -912,14 +934,29 @@ service cloud.firestore {
         isValidStudyVideo(incoming()) &&
         incoming().createdBy == existing().createdBy &&
         incoming().createdAt == existing().createdAt && (
-          // Admin or author can edit video metadata or publish status
-          ((isAdmin() || existing().createdBy == request.auth.uid) &&
+          // Admin can edit video metadata or publish status
+          (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'published', 'unitId', 'order', 'updatedAt'])) ||
-          // Active students can like/unlike or bump viewsCount by 1
+          // Author can edit own video metadata, but publishing/unpublishing is admin-only
+          (existing().createdBy == request.auth.uid &&
+            incoming().published == existing().published &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'unitId', 'order', 'updatedAt'])) ||
+          // Active students can like/unlike (only their own uid) or bump viewsCount by exactly 1
           (isUserActiveForCommunity() &&
             existing().published == true &&
             incoming().diff(existing()).affectedKeys().hasOnly(['likedBy', 'viewsCount', 'updatedAt']) &&
-            (incoming().viewsCount == existing().viewsCount || incoming().viewsCount == existing().viewsCount + 1))
+            (
+              (incoming().likedBy == existing().likedBy && incoming().viewsCount == existing().viewsCount + 1) ||
+              (incoming().viewsCount == existing().viewsCount &&
+                ((incoming().likedBy.size() == existing().likedBy.size() + 1 &&
+                  request.auth.uid in incoming().likedBy &&
+                  !(request.auth.uid in existing().likedBy) &&
+                  incoming().likedBy.hasAll(existing().likedBy)) ||
+                 (incoming().likedBy.size() + 1 == existing().likedBy.size() &&
+                  request.auth.uid in existing().likedBy &&
+                  !(request.auth.uid in incoming().likedBy) &&
+                  existing().likedBy.hasAll(incoming().likedBy))))
+            ))
         );
 
       allow delete: if isSignedIn() && isValidId(videoId) &&

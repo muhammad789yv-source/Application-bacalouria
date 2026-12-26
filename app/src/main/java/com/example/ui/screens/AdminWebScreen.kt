@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
 const val ADMIN_PANEL_URL = "https://bacalouria-books-bot.vercel.app/admin"
+private const val ADMIN_PANEL_HOST = "bacalouria-books-bot.vercel.app"
 
 /**
  * The site's own admin panel, opened inside the app.
@@ -157,6 +158,14 @@ fun AdminWebScreen(onClose: () -> Unit) {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
+                            // لوحة الإدارة صفحة ويب بس: مفيش داعي توصّل لملفات الجهاز ولا محتوى مشفّر.
+                            settings.allowFileAccess = false
+                            settings.allowContentAccess = false
+                            settings.javaScriptCanOpenWindowsAutomatically = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                settings.safeBrowsingEnabled = true
+                            }
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
                             settings.setSupportZoom(true)
@@ -168,6 +177,25 @@ fun AdminWebScreen(onClose: () -> Unit) {
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                             webViewClient = object : WebViewClient() {
+                                // أي لينك برّه لوحة الإدارة يفتح في المتصفح، مش جوه الـWebView.
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val uri = request?.url ?: return true
+                                    val scheme = uri.scheme?.lowercase().orEmpty()
+                                    val host = uri.host?.lowercase().orEmpty()
+                                    if (scheme == "https" && host == ADMIN_PANEL_HOST) return false
+                                    if (scheme == "https" || scheme == "http") {
+                                        runCatching {
+                                            viewContext.startActivity(
+                                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    }
+                                    return true
+                                }
+
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                     loading = true
                                     failed = false

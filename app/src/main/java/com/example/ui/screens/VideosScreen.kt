@@ -182,6 +182,8 @@ fun VideosScreen(
     ) -> Unit = { _, _, _, _, _ -> },
     onNotify: (String) -> Unit,
     sheetMessage: String? = null,
+    coursesLoadError: String? = null,
+    onReloadCourses: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val progressStore = remember(context) { VideoProgressStore.get(context) }
@@ -786,6 +788,7 @@ fun VideosScreen(
                                             ),
                                             isLiked = currentUserId in video.likedBy,
                                             canManage = isAdmin || video.createdBy == currentUserId,
+                                            canPublish = isAdmin,
                                             watchProgress = progressMap[video.id],
                                             onPlay = { activeVideo = video },
                                             onToggleLike = { onToggleLike(video) },
@@ -932,6 +935,7 @@ fun VideosScreen(
                                 ),
                                 isLiked = currentUserId in video.likedBy,
                                 canManage = isAdmin || video.createdBy == currentUserId,
+                                canPublish = isAdmin,
                                 watchProgress = progressMap[video.id],
                                 onPlay = { activeVideo = video },
                                 onToggleLike = { onToggleLike(video) },
@@ -1022,6 +1026,8 @@ fun VideosScreen(
             onAddLessonToUnit = onAddLessonToUnit,
             onDismiss = { showUnitsAdmin = false },
             message = sheetMessage,
+            loadError = coursesLoadError,
+            onRetryLoad = onReloadCourses,
         )
         // صفحة كاملة: مفيش شاشة فيديوهات تحتها.
         return
@@ -1057,6 +1063,7 @@ private fun StudyVideoCard(
     video: StudyVideo,
     isLiked: Boolean,
     canManage: Boolean,
+    canPublish: Boolean = false,
     watchProgress: VideoWatchProgress?,
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
@@ -1313,13 +1320,15 @@ private fun StudyVideoCard(
                             )
                         }
                         if (canManage) {
-                            IconButton(onClick = onTogglePublished) {
-                                Icon(
-                                    imageVector = if (video.published) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (video.published) "إخفاء الفيديو" else "إظهار الفيديو",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            if (canPublish) {
+                                IconButton(onClick = onTogglePublished) {
+                                    Icon(
+                                        imageVector = if (video.published) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                        contentDescription = if (video.published) "إخفاء الفيديو" else "إظهار الفيديو",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                             IconButton(onClick = onEdit) {
                                 Icon(

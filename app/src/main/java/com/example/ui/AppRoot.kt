@@ -310,6 +310,9 @@ fun AppRoot(
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
     // آخر رسالة من شاشة الفيديوهات — بتتعرض جوه شيت الإدارة كمان.
     val videoMessage by videoViewModel.lastMessage.collectAsStateWithLifecycle()
+    val videoCoursesError by videoViewModel.coursesError.collectAsStateWithLifecycle()
+    val videoUnitsError by videoViewModel.unitsError.collectAsStateWithLifecycle()
+    val videoDataLoadError = videoCoursesError ?: videoUnitsError
     val isPrimaryOwner by mainViewModel.isPrimaryOwner.collectAsStateWithLifecycle()
     val snackbarMessage by mainViewModel.snackbarMessage.collectAsStateWithLifecycle()
     val dailyPlan by mainViewModel.dailyPlan.collectAsStateWithLifecycle()
@@ -799,6 +802,8 @@ fun AppRoot(
                     },
                     onNotify = { mainViewModel.showMessage(it) },
                     sheetMessage = videoMessage,
+                    coursesLoadError = videoDataLoadError,
+                    onReloadCourses = { videoViewModel.reloadCoursesAndUnits() },
                 )
             }
 

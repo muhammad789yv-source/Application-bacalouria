@@ -20,7 +20,10 @@ import com.example.data.UiState
 import com.example.data.VideoRepository
 import com.example.data.YouTubeUrlHelper
 import com.example.utils.SafeUrl
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -119,6 +122,12 @@ class VideoViewModel(
     val units: StateFlow<List<VideoUnit>> = _units.asStateFlow()
     private var unitsJob: Job? = null
 
+    /** لو قايمة الكورسات/الوحدات فشلت في التحميل بنعرض السبب بدل ما تفضل فاضية في صمت. */
+    private val _coursesError = MutableStateFlow<String?>(null)
+    val coursesError: StateFlow<String?> = _coursesError.asStateFlow()
+    private val _unitsError = MutableStateFlow<String?>(null)
+    val unitsError: StateFlow<String?> = _unitsError.asStateFlow()
+
     init {
         startObserving(isAdmin = false)
         refreshCatalogCovers()
@@ -129,10 +138,37 @@ class VideoViewModel(
     private fun observeCourses() {
         coursesJob?.cancel()
         coursesJob = viewModelScope.launch {
-            runCatching {
-                courseRepository.observeCourses().collect { list -> _courses.value = list }
+            var attempt = 0
+            while (isActive) {
+                var failure: Throwable? = null
+                try {
+                    courseRepository.observeCourses().collect { list ->
+                        _courses.value = list
+                        _coursesError.value = null
+                        attempt = 0
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    failure = e
+                }
+                // الـlistener وقف (صلاحيات/نت/تلاشي توكن): منسيبش القايمة فاضية للأبد،
+                // نعرض الخطأ ونعيد المحاولة لوحدنا بتباعد متزايد.
+                if (failure != null) {
+                    _coursesError.value = userMessage(failure, "تعذر تحميل الكورسات.", "كورس")
+                }
+                attempt = (attempt + 1).coerceAtMost(5)
+                delay(minOf(30_000L, 1_000L * (1L shl attempt)))
             }
         }
+    }
+
+    /** إعادة تحميل الكورسات والوحدات فورًا (زرار «جرّب تاني» في إدارة الكورسات). */
+    fun reloadCoursesAndUnits() {
+        _coursesError.value = null
+        _unitsError.value = null
+        observeCourses()
+        observeUnits()
     }
 
     // ---------- الكورسات (اسم وغلاف مستقل لكل كورس) ----------
@@ -363,8 +399,25 @@ class VideoViewModel(
     private fun observeUnits() {
         unitsJob?.cancel()
         unitsJob = viewModelScope.launch {
-            runCatching {
-                courseRepositoryRunner.observeUnits().collect { list -> _units.value = list }
+            var attempt = 0
+            while (isActive) {
+                var failure: Throwable? = null
+                try {
+                    courseRepositoryRunner.observeUnits().collect { list ->
+                        _units.value = list
+                        _unitsError.value = null
+                        attempt = 0
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    failure = e
+                }
+                if (failure != null) {
+                    _unitsError.value = userMessage(failure, "تعذر تحميل الوحدات.", "وحدة")
+                }
+                attempt = (attempt + 1).coerceAtMost(5)
+                delay(minOf(30_000L, 1_000L * (1L shl attempt)))
             }
         }
     }
@@ -386,6 +439,7 @@ class VideoViewModel(
     fun retryVideos() {
         startObserving(currentIsAdmin)
         refreshCatalogCovers()
+        reloadCoursesAndUnits()
     }
 
     private fun startObserving(isAdmin: Boolean) {
