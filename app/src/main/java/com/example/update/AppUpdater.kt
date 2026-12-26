@@ -20,6 +20,7 @@ import androidx.core.content.FileProvider
 import com.example.MainActivity
 import com.example.R
 import com.example.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -46,6 +47,7 @@ object AppUpdater {
         "https://api.github.com/repos/muhammad789yv-source/Application-bacalouria/releases/latest"
     private const val USER_AGENT = "BaccalaureateTracker"
     private const val APK_FILE_NAME = "update.apk"
+    private const val UPDATES_DIR = "updates"
     private const val FILE_PROVIDER_SUFFIX = ".fileprovider"
 
     private val VERSION_CODE_REGEX = Regex("versionCode\\s*:\\s*(\\d+)")
@@ -139,12 +141,20 @@ object AppUpdater {
         }
     }
 
-    /** Downloads the APK into the cache folder. Returns null on any failure. */
-    suspend fun downloadApk(context: Context, info: UpdateInfo): File? = withContext(Dispatchers.IO) {
+    /**
+     * ينزّل الـ APK جوه كاش التطبيق، وبيبعت نسبة التنزيل لـ [onProgress].
+     * لو التنزيل فشل أو اتلغى، الملف الناقص بيتمسح، فمفيش ملف نصّه نازل يفضل.
+     */
+    suspend fun downloadApk(
+        context: Context,
+        info: UpdateInfo,
+        onProgress: ((Float) -> Unit)? = null,
+    ): File? = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
+        val directory = File(context.cacheDir, UPDATES_DIR).apply { mkdirs() }
+        val target = File(directory, APK_FILE_NAME)
+        var completed = false
         try {
-            val directory = File(context.cacheDir, "updates").apply { mkdirs() }
-            val target = File(directory, APK_FILE_NAME)
             if (target.exists()) target.delete()
 
             connection = (URL(info.downloadUrl).openConnection() as HttpURLConnection).apply {
@@ -155,14 +165,61 @@ object AppUpdater {
                 setRequestProperty("User-Agent", USER_AGENT)
             }
             if (connection.responseCode !in 200..299) return@withContext null
+            val total = connection.contentLengthLong
+            var copied = 0L
+            var lastPercent = -1
             connection.inputStream.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+                target.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        copied += read
+                        if (total > 0L && onProgress != null) {
+                            val percent = ((copied * 100L) / total).toInt()
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                val fraction = (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                withContext(Dispatchers.Main) { onProgress(fraction) }
+                            }
+                        }
+                    }
+                    output.flush()
+                }
             }
-            if (target.length() <= 0L) null else target
+            if (target.length() <= 0L) return@withContext null
+            completed = true
+            target
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             null
         } finally {
             connection?.disconnect()
+            if (!completed) target.delete()
+        }
+    }
+
+    /** هل فيه مساحة كفاية؟ بنسيب هامش 20 ميجا فوق حجم الملف. */
+    fun hasRoomFor(context: Context, info: UpdateInfo): Boolean {
+        val needed = if (info.sizeBytes > 0L) info.sizeBytes else 60L * 1024L * 1024L
+        val free = context.cacheDir.usableSpace
+        return free <= 0L || free > needed + 20L * 1024L * 1024L
+    }
+
+    /**
+     * بيتأكد إن اللي نزل ملف تثبيت حقيقي: ZIP فيه AndroidManifest.xml وclasses.dex.
+     * صفحة خطأ HTML أو تنزيل مقطوع بيترفض هنا قبل ما نوصل للمثبّت.
+     */
+    fun isLikelyApk(file: File): Boolean {
+        if (!file.isFile || file.length() < 4096L) return false
+        return try {
+            java.util.zip.ZipFile(file).use { zip ->
+                zip.getEntry("AndroidManifest.xml") != null && zip.getEntry("classes.dex") != null
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
