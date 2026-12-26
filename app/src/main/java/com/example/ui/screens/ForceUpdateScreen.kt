@@ -310,7 +310,7 @@ fun ForceUpdateScreen(
                             errorMessage = if (!reachable) {
                                 "تعذر الاتصال بخادم التحديثات. تحقق من الإنترنت وحاول مجدداً."
                             } else {
-                                "جاري تجهيز ملف التحديث الجديد على الخادم. يرجى المحاولة بعد قليل."
+                                "التحديث لسه بيتجهّز. جرّب تاني بعد شوية."
                             }
                             phase = UpdatePhase.ERROR
                             return@launch
@@ -945,10 +945,10 @@ fun ForceUpdateScreen(
                                     phase = UpdatePhase.IDLE
                                 } else if (reachable) {
                                     onUpdateCleared()
-                                    errorMessage = "تم التحقق من الخادم بنجاح."
+                                    errorMessage = "إنت على أحدث نسخة."
                                     phase = UpdatePhase.IDLE
                                 } else {
-                                    errorMessage = "لا يوجد اتصال بالإنترنت حالياً."
+                                    errorMessage = "النت مش شغال دلوقتي. اتأكد و جرّب تاني."
                                     phase = UpdatePhase.IDLE
                                 }
                             }

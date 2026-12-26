@@ -297,6 +297,7 @@ fun SavedItemsScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -515,6 +516,20 @@ fun SavedItemsScreen(
         }
     }
 
+    // عارض عائم: pinch zoom + دبل تاتش + سحب، وزرار إغلاق واضح.
+    viewingImage?.let { item ->
+        ImageZoomViewer(
+            imagePath = item.filePath,
+            title = formatSavedDate(item.createdAt).ifBlank { "صورة" },
+            onClose = { viewingImage = null },
+            onDelete = {
+                deleteItem(item)
+                viewingImage = null
+            },
+        )
+    }
+    }
+
     if (noteEditorOpen) {
         AlertDialog(
             onDismissRequest = { noteEditorOpen = false },
@@ -570,18 +585,7 @@ fun SavedItemsScreen(
         )
     }
 
-    // عارض عائم: pinch zoom + دبل تاتش + سحب، وزرار إغلاق واضح.
-    viewingImage?.let { item ->
-        ImageZoomViewer(
-            imagePath = item.filePath,
-            title = formatSavedDate(item.createdAt).ifBlank { "صورة" },
-            onClose = { viewingImage = null },
-            onDelete = {
-                deleteItem(item)
-                viewingImage = null
-            },
-        )
-    }
+
 }
 
 @Composable
