@@ -130,6 +130,15 @@ jobs:
           Models.kt|app/src/main/java/com/example/data/Models.kt
           LibraryViewModel.kt|app/src/main/java/com/example/ui/viewmodel/LibraryViewModel.kt
           libs.versions.toml|gradle/libs.versions.toml
+          AppSecurityManager.kt|app/src/main/java/com/example/utils/AppSecurityManager.kt
+          TwoStepLockScreen.kt|app/src/main/java/com/example/ui/auth/TwoStepLockScreen.kt
+          TwoStepSettingsCard.kt|app/src/main/java/com/example/ui/components/TwoStepSettingsCard.kt
+          WhiteboardModels.kt|app/src/main/java/com/example/ui/whiteboard/WhiteboardModels.kt
+          WhiteboardVideoRecorder.kt|app/src/main/java/com/example/ui/whiteboard/WhiteboardVideoRecorder.kt
+          WhiteboardScreen.kt|app/src/main/java/com/example/ui/whiteboard/WhiteboardScreen.kt
+          Color.kt|app/src/main/java/com/example/ui/theme/Color.kt
+          SandboxedYouTubePlayer.kt|app/src/main/java/com/example/ui/screens/SandboxedYouTubePlayer.kt
+          VideoProgressStore.kt|app/src/main/java/com/example/utils/VideoProgressStore.kt
           "
 
           while IFS='|' read -r source destination; do

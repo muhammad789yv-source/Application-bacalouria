@@ -1,0 +1,1091 @@
+package com.example.ui.whiteboard
+
+import android.Manifest
+import android.content.ClipData
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.HorizontalRule
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NorthEast
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Rectangle
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.example.data.FileBlobRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+
+@Composable
+fun WhiteboardScreen(
+    onBack: () -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val currentView = LocalView.current
+    val scope = rememberCoroutineScope()
+
+    val slides = remember { mutableStateListOf(WhiteboardSlide()) }
+    var currentSlideIndex by remember { mutableIntStateOf(0) }
+    val safeIndex = currentSlideIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
+    val currentSlide = slides[safeIndex]
+
+    var selectedTool by remember { mutableStateOf(WhiteboardTool.PEN) }
+    var selectedColor by remember { mutableIntStateOf(WHITEBOARD_COLORS.first()) }
+    var strokeWidthRatio by remember { mutableFloatStateOf(0.0085f) }
+    var showStrokePanel by remember { mutableStateOf(false) }
+    var showBgMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+
+    // Live drawing states
+    var activeStroke by remember { mutableStateOf<StrokeElement?>(null) }
+    var activeShape by remember { mutableStateOf<ShapeElement?>(null) }
+    var laserPoints by remember { mutableStateOf<List<LaserPoint>>(emptyList()) }
+    var laserTick by remember { mutableLongStateOf(0L) }
+
+    // Optional imported worksheet bitmaps cached per slideId
+    val slideBitmaps = remember { mutableMapOf<String, Bitmap>() }
+    var bitmapVersion by remember { mutableIntStateOf(0) }
+
+    // Text annotation modal
+    var pendingTextPos by remember { mutableStateOf<NormalizedPoint?>(null) }
+    var textInput by remember { mutableStateOf("") }
+
+    // Video Recording states
+    var micEnabled by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+        )
+    }
+    var activeRecorder by remember { mutableStateOf<WhiteboardVideoRecorder?>(null) }
+    var isRecording by remember { mutableStateOf(false) }
+    var isPaused by remember { mutableStateOf(false) }
+    var isFinalizingVideo by remember { mutableStateOf(false) }
+    var elapsedSec by remember { mutableLongStateOf(0L) }
+    var savedResult by remember { mutableStateOf<RecordedVideoResult?>(null) }
+    var showExitConfirm by remember { mutableStateOf(false) }
+
+    val hasMicPermission = {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        micEnabled = granted
+        onNotify(
+            if (granted) "تم تفعيل الميكروفون لتسجيل صوتك مع الشرح"
+            else "سيتم تسجيل الفيديو بدون صوت (يمكنك السماح لاحقاً من الإعدادات).",
+        )
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            val raw = BitmapFactory.decodeStream(stream) ?: return@runCatching null
+                            val maxDim = 1440
+                            val scale = minOf(maxDim.toFloat() / raw.width.toFloat(), maxDim.toFloat() / raw.height.toFloat(), 1f)
+                            val scaled = if (scale < 1f) {
+                                Bitmap.createScaledBitmap(raw, (raw.width * scale).toInt(), (raw.height * scale).toInt(), true)
+                                    .also { raw.recycle() }
+                            } else {
+                                raw
+                            }
+                            val file = File(context.cacheDir, "wb_bg_${currentSlide.id}.jpg")
+                            FileOutputStream(file).use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+                            scaled
+                        }
+                    }.getOrNull()
+                }
+                if (decoded != null) {
+                    slideBitmaps[currentSlide.id] = decoded
+                    bitmapVersion++
+                    onNotify("تم إضافة الصورة إلى خلفية السبورة.")
+                } else {
+                    onNotify("تعذر تحميل الصورة المختارة.")
+                }
+            }
+        }
+    }
+
+    fun currentSnapshot(): WhiteboardRenderSnapshot = WhiteboardRenderSnapshot(
+        slide = currentSlide,
+        activeStroke = activeStroke,
+        activeShape = activeShape,
+        laserPoints = laserPoints,
+        backgroundBitmap = slideBitmaps[currentSlide.id],
+    )
+
+    // Push live changes to active recorder immediately
+    LaunchedEffect(
+        currentSlide,
+        activeStroke,
+        activeShape,
+        laserPoints,
+        bitmapVersion,
+        isRecording,
+    ) {
+        activeRecorder?.updateSnapshot(currentSnapshot())
+    }
+
+    // Fade laser pointer smoothly when active
+    LaunchedEffect(laserPoints.isNotEmpty()) {
+        while (laserPoints.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            laserTick = now
+            val pruned = laserPoints.filter { now - it.timestampMs < 950L }
+            if (pruned.size != laserPoints.size) {
+                laserPoints = pruned
+            }
+            delay(40L)
+        }
+    }
+
+    // Poll elapsed recording timer
+    LaunchedEffect(isRecording, isPaused) {
+        while (isRecording) {
+            elapsedSec = (activeRecorder?.elapsedMillis() ?: 0L) / 1000L
+            delay(250L)
+        }
+    }
+
+    // Keep screen awake during teaching/recording
+    DisposableEffect(currentView, isRecording) {
+        val prev = currentView.keepScreenOn
+        currentView.keepScreenOn = true
+        onDispose {
+            currentView.keepScreenOn = prev
+        }
+    }
+
+    // Cleanup recorder and bitmaps on screen exit
+    DisposableEffect(Unit) {
+        onDispose {
+            activeRecorder?.abort()
+            slideBitmaps.values.forEach { if (!it.isRecycled) it.recycle() }
+            slideBitmaps.clear()
+        }
+    }
+
+    BackHandler {
+        if (isRecording) {
+            showExitConfirm = true
+        } else {
+            onBack()
+        }
+    }
+
+    val startRecording: () -> Unit = {
+        if (!isRecording && !isFinalizingVideo) {
+            val useAudio = micEnabled && hasMicPermission()
+            val recorder = WhiteboardVideoRecorder(
+                context = context,
+                width = 720,
+                height = 1280,
+                fps = 15,
+                withAudio = useAudio,
+            )
+            recorder.start(currentSnapshot())
+                .onSuccess {
+                    activeRecorder = recorder
+                    isRecording = true
+                    isPaused = false
+                    elapsedSec = 0L
+                    onNotify(if (useAudio) "بدأ تسجيل الفيديو بالصوت..." else "بدأ تسجيل الفيديو (صامت)...")
+                }
+                .onFailure { err ->
+                    onNotify(err.localizedMessage ?: "تعذر بدء مسجل الفيديو على هذا الجهاز.")
+                }
+        }
+    }
+
+    val stopRecording: () -> Unit = {
+        val rec = activeRecorder
+        if (rec != null && isRecording) {
+            isRecording = false
+            isPaused = false
+            isFinalizingVideo = true
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { rec.stopAndSaveToGallery() }
+                activeRecorder = null
+                isFinalizingVideo = false
+                res.onSuccess { info ->
+                    savedResult = info
+                }.onFailure { err ->
+                    onNotify(err.localizedMessage ?: "تعذر حفظ الفيديو.")
+                }
+            }
+        }
+    }
+
+    fun updateSlide(transform: (WhiteboardSlide) -> WhiteboardSlide) {
+        slides[safeIndex] = transform(slides[safeIndex])
+    }
+
+    val recPulseColor by animateColorAsState(
+        targetValue = if (isRecording && !isPaused) Color(0xFFDC2626) else Color(0xFF334155),
+        label = "rec_pulse",
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0F172A)),
+    ) {
+        // Top Teacher Studio Bar
+        Surface(
+            color = Color(0xFF111827),
+            tonalElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = { if (isRecording) showExitConfirm = true else onBack() },
+                    modifier = Modifier.testTag("whiteboard_back_button"),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "العودة",
+                        tint = Color.White,
+                    )
+                }
+
+                // Compact Slide Switcher
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.White.copy(alpha = 0.1f),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { if (safeIndex > 0) currentSlideIndex = safeIndex - 1 },
+                            enabled = safeIndex > 0,
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الشريحة السابقة", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = "${safeIndex + 1}/${slides.size}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        IconButton(
+                            onClick = {
+                                if (safeIndex < slides.lastIndex) {
+                                    currentSlideIndex = safeIndex + 1
+                                } else {
+                                    slides.add(WhiteboardSlide(background = currentSlide.background))
+                                    currentSlideIndex = slides.lastIndex
+                                }
+                            },
+                            modifier = Modifier.testTag("whiteboard_next_or_add_slide"),
+                        ) {
+                            Icon(
+                                if (safeIndex < slides.lastIndex) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Add,
+                                contentDescription = if (safeIndex < slides.lastIndex) "الشريحة التالية" else "شريحة جديدة",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.weight(1f))
+
+                // Mic Toggle
+                IconButton(
+                    onClick = {
+                        if (!micEnabled && !hasMicPermission()) {
+                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            micEnabled = !micEnabled
+                            onNotify(if (micEnabled) "الميكروفون مفعّل" else "الميكروفون مكتوم")
+                        }
+                    },
+                    enabled = !isRecording,
+                    modifier = Modifier.testTag("whiteboard_mic_button"),
+                ) {
+                    Icon(
+                        imageVector = if (micEnabled && hasMicPermission()) Icons.Filled.Mic else Icons.Filled.MicOff,
+                        contentDescription = "تبديل الميكروفون",
+                        tint = if (micEnabled && hasMicPermission()) Color(0xFF34D399) else Color.White.copy(alpha = 0.6f),
+                    )
+                }
+
+                // Recording Controls
+                if (!isRecording) {
+                    Button(
+                        onClick = startRecording,
+                        enabled = !isFinalizingVideo,
+                        shape = RoundedCornerShape(999.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFDC2626),
+                            contentColor = Color.White,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("whiteboard_record_button"),
+                    ) {
+                        Icon(Icons.Filled.FiberManualRecord, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("تسجيل", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = recPulseColor,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 8.dp, end = 2.dp),
+                        ) {
+                            Text(
+                                text = formatMmSs(elapsedSec),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            IconButton(
+                                onClick = {
+                                    val next = !isPaused
+                                    isPaused = next
+                                    activeRecorder?.setPaused(next)
+                                },
+                                modifier = Modifier.testTag("whiteboard_pause_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (isPaused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                    contentDescription = if (isPaused) "استئناف" else "إيقاف مؤقت",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = stopRecording,
+                                modifier = Modifier.testTag("whiteboard_stop_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Stop,
+                                    contentDescription = "إيقاف وحفظ الفيديو",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Overflow menu for background, image import, snapshot, clear
+                Box {
+                    IconButton(onClick = { showOverflowMenu = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "خيارات السبورة", tint = Color.White)
+                    }
+                    DropdownMenu(
+                        expanded = showOverflowMenu,
+                        onDismissRequest = { showOverflowMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("تغيير خلفية السبورة") },
+                            leadingIcon = { Icon(Icons.Filled.Wallpaper, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showBgMenu = true
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("إدراج صورة سؤال / ورقة") },
+                            leadingIcon = { Icon(Icons.Filled.Image, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("حفظ السبورة كصورة PNG") },
+                            leadingIcon = { Icon(Icons.Filled.CameraAlt, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                scope.launch {
+                                    val res = withContext(Dispatchers.IO) {
+                                        saveWhiteboardSnapshotPng(context, currentSnapshot())
+                                    }
+                                    res.onSuccess {
+                                        onNotify("تم حفظ صورة السبورة في معرض الهاتف.")
+                                    }.onFailure { err ->
+                                        onNotify(err.localizedMessage ?: "تعذر حفظ الصورة.")
+                                    }
+                                }
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("مسح الشريحة الحالية") },
+                            leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                slideBitmaps.remove(currentSlide.id)?.recycle()
+                                bitmapVersion++
+                                updateSlide { it.copy(elements = emptyList(), redoStack = emptyList()) }
+                            },
+                        )
+                        if (slides.size > 1) {
+                            DropdownMenuItem(
+                                text = { Text("حذف الشريحة") },
+                                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    slideBitmaps.remove(currentSlide.id)?.recycle()
+                                    slides.removeAt(safeIndex)
+                                    currentSlideIndex = safeIndex.coerceAtMost(slides.lastIndex)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Main Interactive Drawing Stage
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val canvasWidth = maxWidth
+            val canvasHeight = maxHeight
+
+            Box(
+                modifier = Modifier
+                    .width(canvasWidth)
+                    .height(canvasHeight)
+                    .clip(RoundedCornerShape(18.dp))
+                    .border(
+                        width = if (isRecording && !isPaused) 2.5.dp else 1.dp,
+                        color = if (isRecording && !isPaused) Color(0xFFDC2626) else Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(18.dp),
+                    )
+                    .pointerInput(selectedTool, selectedColor, strokeWidthRatio, safeIndex) {
+                        detectTapGestures { offset ->
+                            if (selectedTool == WhiteboardTool.TEXT) {
+                                val nx = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0.03f, 0.9f)
+                                val ny = (offset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0.06f, 0.95f)
+                                pendingTextPos = NormalizedPoint(nx, ny)
+                                textInput = ""
+                            }
+                        }
+                    }
+                    .pointerInput(selectedTool, selectedColor, strokeWidthRatio, safeIndex) {
+                        if (selectedTool == WhiteboardTool.TEXT) return@pointerInput
+                        detectDragGestures(
+                            onDragStart = { offset ->
+                                val np = NormalizedPoint(
+                                    (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                                    (offset.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                                )
+                                when (selectedTool) {
+                                    WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER, WhiteboardTool.ERASER -> {
+                                        activeStroke = StrokeElement(
+                                            points = listOf(np),
+                                            color = selectedColor,
+                                            widthRatio = if (selectedTool == WhiteboardTool.ERASER) strokeWidthRatio * 2.8f else strokeWidthRatio,
+                                            isHighlighter = selectedTool == WhiteboardTool.HIGHLIGHTER,
+                                            isEraser = selectedTool == WhiteboardTool.ERASER,
+                                        )
+                                    }
+                                    WhiteboardTool.LASER -> {
+                                        laserPoints = laserPoints + LaserPoint(np, System.currentTimeMillis())
+                                    }
+                                    WhiteboardTool.LINE, WhiteboardTool.RECTANGLE, WhiteboardTool.CIRCLE, WhiteboardTool.ARROW -> {
+                                        activeShape = ShapeElement(
+                                            tool = selectedTool,
+                                            start = np,
+                                            end = np,
+                                            color = selectedColor,
+                                            widthRatio = strokeWidthRatio,
+                                        )
+                                    }
+                                    WhiteboardTool.TEXT -> Unit
+                                }
+                            },
+                            onDrag = { change, _ ->
+                                change.consume()
+                                val np = NormalizedPoint(
+                                    (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                                    (change.position.y / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f),
+                                )
+                                when (selectedTool) {
+                                    WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER, WhiteboardTool.ERASER -> {
+                                        activeStroke = activeStroke?.let { it.copy(points = it.points + np) }
+                                    }
+                                    WhiteboardTool.LASER -> {
+                                        laserPoints = (laserPoints + LaserPoint(np, System.currentTimeMillis())).takeLast(45)
+                                    }
+                                    WhiteboardTool.LINE, WhiteboardTool.RECTANGLE, WhiteboardTool.CIRCLE, WhiteboardTool.ARROW -> {
+                                        activeShape = activeShape?.copy(end = np)
+                                    }
+                                    WhiteboardTool.TEXT -> Unit
+                                }
+                            },
+                            onDragEnd = {
+                                activeStroke?.let { st ->
+                                    updateSlide { it.copy(elements = it.elements + st, redoStack = emptyList()) }
+                                    activeStroke = null
+                                }
+                                activeShape?.let { sh ->
+                                    updateSlide { it.copy(elements = it.elements + sh, redoStack = emptyList()) }
+                                    activeShape = null
+                                }
+                            },
+                            onDragCancel = {
+                                activeStroke = null
+                                activeShape = null
+                            },
+                        )
+                    },
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Read tick & version so Compose redraws laser fades & imported worksheet backgrounds
+                    val nowMs = if (laserTick > 0L) laserTick else System.currentTimeMillis()
+                    @Suppress("UNUSED_EXPRESSION")
+                    bitmapVersion
+                    val snap = WhiteboardRenderSnapshot(
+                        slide = currentSlide,
+                        activeStroke = activeStroke,
+                        activeShape = activeShape,
+                        laserPoints = laserPoints,
+                        backgroundBitmap = slideBitmaps[currentSlide.id],
+                    )
+                    drawIntoCanvas { composeCanvas ->
+                        renderWhiteboardFrame(
+                            canvas = composeCanvas.nativeCanvas,
+                            width = size.width.toInt(),
+                            height = size.height.toInt(),
+                            snapshot = snap,
+                            nowMs = nowMs,
+                        )
+                    }
+                }
+
+                // Helpful hint when board is empty
+                if (currentSlide.elements.isEmpty() && activeStroke == null && activeShape == null && !slideBitmaps.containsKey(currentSlide.id)) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Draw,
+                            contentDescription = null,
+                            tint = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.2f),
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Text(
+                            text = if (selectedTool == WhiteboardTool.TEXT) {
+                                "اضغط في أي مكان لإضافة نص"
+                            } else {
+                                "ابدأ الرسم أو اضغط تسجيل لحفظ الشرح فيديو"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.35f),
+                        )
+                    }
+                }
+
+                // Finalizing MP4 overlay
+                if (isFinalizingVideo) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.65f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(color = Color.White)
+                            Text(
+                                text = "جاري حفظ الفيديو MP4 على هاتفك...",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Floating Teacher Tool Dock
+        Surface(
+            color = Color(0xFF111827),
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Stroke Width Slider when expanded
+                if (showStrokePanel) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("سُمك الخط", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = strokeWidthRatio,
+                            onValueChange = { strokeWidthRatio = it },
+                            valueRange = 0.003f..0.024f,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(selectedColor),
+                            modifier = Modifier.size((strokeWidthRatio * 1200f).coerceIn(8f, 28f).dp),
+                        ) {}
+                    }
+                }
+
+                // Color Palette + Undo / Redo Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(WHITEBOARD_COLORS) { colorInt ->
+                            val isSelected = selectedColor == colorInt
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(colorInt))
+                                    .border(
+                                        width = if (isSelected) 3.dp else 1.dp,
+                                        color = if (isSelected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.35f),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable {
+                                        selectedColor = colorInt
+                                        if (selectedTool == WhiteboardTool.ERASER) {
+                                            selectedTool = WhiteboardTool.PEN
+                                        }
+                                    },
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = { showStrokePanel = !showStrokePanel },
+                    ) {
+                        Icon(
+                            Icons.Filled.Circle,
+                            contentDescription = "سُمك الخط",
+                            tint = if (showStrokePanel) Color(0xFF38BDF8) else Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (currentSlide.elements.isNotEmpty()) {
+                                val last = currentSlide.elements.last()
+                                updateSlide {
+                                    it.copy(
+                                        elements = it.elements.dropLast(1),
+                                        redoStack = it.redoStack + last,
+                                    )
+                                }
+                            }
+                        },
+                        enabled = currentSlide.elements.isNotEmpty(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "تراجع", tint = if (currentSlide.elements.isNotEmpty()) Color.White else Color.Gray)
+                    }
+                    IconButton(
+                        onClick = {
+                            if (currentSlide.redoStack.isNotEmpty()) {
+                                val restored = currentSlide.redoStack.last()
+                                updateSlide {
+                                    it.copy(
+                                        elements = it.elements + restored,
+                                        redoStack = it.redoStack.dropLast(1),
+                                    )
+                                }
+                            }
+                        },
+                        enabled = currentSlide.redoStack.isNotEmpty(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "إعادة", tint = if (currentSlide.redoStack.isNotEmpty()) Color.White else Color.Gray)
+                    }
+                }
+
+                // Tools Strip
+                val toolItems: List<Triple<WhiteboardTool, ImageVector, String>> = remember {
+                    listOf(
+                        Triple(WhiteboardTool.PEN, Icons.Filled.Brush, "قلم"),
+                        Triple(WhiteboardTool.HIGHLIGHTER, Icons.Filled.Draw, "تظليل"),
+                        Triple(WhiteboardTool.ERASER, Icons.Filled.AutoFixHigh, "ممحاة"),
+                        Triple(WhiteboardTool.LASER, Icons.Filled.Flare, "ليزر"),
+                        Triple(WhiteboardTool.LINE, Icons.Filled.HorizontalRule, "خط"),
+                        Triple(WhiteboardTool.RECTANGLE, Icons.Filled.Rectangle, "مستطيل"),
+                        Triple(WhiteboardTool.CIRCLE, Icons.Filled.RadioButtonUnchecked, "دائرة"),
+                        Triple(WhiteboardTool.ARROW, Icons.Filled.NorthEast, "سهم"),
+                        Triple(WhiteboardTool.TEXT, Icons.Filled.TextFields, "نص"),
+                    )
+                }
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                ) {
+                    items(toolItems, key = { it.first.name }) { (tool, icon, label) ->
+                        val active = selectedTool == tool
+                        Surface(
+                            onClick = { selectedTool = tool },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) Color(0xFF0F766E) else Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) Color(0xFF5EEAD4) else Color.Transparent,
+                            ),
+                            modifier = Modifier.height(48.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Background Style Picker Dialog
+    if (showBgMenu) {
+        AlertDialog(
+            onDismissRequest = { showBgMenu = false },
+            title = { Text("اختر خلفية السبورة") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BoardBackground.entries.forEach { bg ->
+                        Surface(
+                            onClick = {
+                                updateSlide { it.copy(background = bg) }
+                                selectedColor = bg.defaultInk
+                                showBgMenu = false
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (currentSlide.background == bg) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(bg.bgColor),
+                                    border = BorderStroke(1.dp, Color.Gray),
+                                    modifier = Modifier.size(28.dp),
+                                ) {}
+                                Text(bg.labelAr, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBgMenu = false }) { Text("إغلاق") }
+            },
+        )
+    }
+
+    // Text Placement Dialog
+    pendingTextPos?.let { pos ->
+        AlertDialog(
+            onDismissRequest = { pendingTextPos = null },
+            title = { Text("إضافة نص على السبورة") },
+            text = {
+                OutlinedTextField(
+                    value = textInput,
+                    onValueChange = { textInput = it },
+                    label = { Text("اكتب الشرح أو المعادلة...") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = textInput.isNotBlank(),
+                    onClick = {
+                        val el = TextElement(
+                            position = pos,
+                            text = textInput.trim(),
+                            color = selectedColor,
+                        )
+                        updateSlide { it.copy(elements = it.elements + el, redoStack = emptyList()) }
+                        pendingTextPos = null
+                    },
+                ) {
+                    Text("إضافة")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTextPos = null }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    // Saved Video Celebration Dialog
+    savedResult?.let { info ->
+        AlertDialog(
+            onDismissRequest = { savedResult = null },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color(0xFF059669))
+                    Text("تم حفظ الفيديو في هاتفك!", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("الملف: ${info.displayName}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                    Text("المدة: ${formatMmSs(info.durationMs / 1000L)}", style = MaterialTheme.typography.bodySmall)
+                    Text("الحجم: ${FileBlobRepository.formatBytes(info.sizeBytes)}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = if (info.hasAudio) "الصوت: مسجّل بالميكروفون ✓" else "الصوت: بدون صوت",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        text = "المسار: Movies/BaccalaureateWhiteboard",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val shareUri = runCatching {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", info.cacheFile)
+                        }.getOrNull() ?: info.galleryUri
+                        if (shareUri != null) {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "video/mp4"
+                                putExtra(Intent.EXTRA_STREAM, shareUri)
+                                putExtra(Intent.EXTRA_TEXT, "شرح درس عبر السبورة التفاعلية — تطبيق متراكم البكالوريا")
+                                clipData = ClipData.newRawUri(info.displayName, shareUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(shareIntent, "مشاركة فيديو الشرح").apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                })
+                            }.onFailure {
+                                onNotify("تعذر فتح نافذة المشاركة.")
+                            }
+                        }
+                    },
+                ) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("مشاركة")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val playUri = runCatching {
+                                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", info.cacheFile)
+                            }.getOrNull() ?: info.galleryUri
+                            if (playUri != null) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(playUri, "video/mp4")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        },
+                                    )
+                                }.onFailure {
+                                    onNotify("افتح الفيديو من تطبيق الاستوديو / المعرض.")
+                                }
+                            }
+                        },
+                    ) {
+                        Text("تشغيل")
+                    }
+                    TextButton(onClick = { savedResult = null }) {
+                        Text("متابعة")
+                    }
+                }
+            },
+        )
+    }
+
+    if (showExitConfirm) {
+        AlertDialog(
+            onDismissRequest = { showExitConfirm = false },
+            title = { Text("إيقاف التسجيل والخروج؟") },
+            text = { Text("التسجيل يعمل الآن. هل تريد حفظ الفيديو قبل الخروج أم إلغاؤه؟") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showExitConfirm = false
+                        stopRecording()
+                    },
+                ) {
+                    Text("حفظ الفيديو")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showExitConfirm = false
+                        activeRecorder?.abort()
+                        activeRecorder = null
+                        isRecording = false
+                        onBack()
+                    },
+                ) {
+                    Text("إلغاء والخروج")
+                }
+            },
+        )
+    }
+}
+
+private fun formatMmSs(totalSec: Long): String {
+    val s = totalSec.coerceAtLeast(0L)
+    val mins = s / 60L
+    val rem = s % 60L
+    return "%02d:%02d".format(mins, rem)
+}

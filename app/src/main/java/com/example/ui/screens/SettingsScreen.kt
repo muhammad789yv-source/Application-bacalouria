@@ -95,6 +95,7 @@ import com.example.data.FileBlobRepository
 import com.example.data.UserProfile
 import com.example.data.UserRole
 import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.TwoStepSettingsCard
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientMid
 import com.example.ui.theme.HeroGradientStart
@@ -355,6 +356,14 @@ fun SettingsScreen(
                             Text("فتح إعدادات التطبيق في النظام")
                         }
                     }
+                }
+
+                // 1.25 Two-Step Verification & App Lock
+                item {
+                    TwoStepSettingsCard(
+                        userEmail = userEmail,
+                        onNotify = onNotify,
+                    )
                 }
 
                 // 1.5 Security & Privacy Safeguards

@@ -82,6 +82,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Restore
 import coil.compose.AsyncImage
 import com.example.data.BaccalaureateDefaults
 import com.example.data.FileBlobRepository
@@ -92,6 +95,9 @@ import com.example.data.YouTubeUrlHelper
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientMid
 import com.example.ui.theme.HeroGradientStart
+import com.example.utils.VideoProgressStore
+import com.example.utils.VideoWatchProgress
+import com.example.utils.formatVideoTime
 
 @Composable
 fun VideosScreen(
@@ -137,6 +143,8 @@ fun VideosScreen(
     onNotify: (String) -> Unit,
 ) {
     val context = LocalContext.current
+    val progressStore = remember(context) { VideoProgressStore.get(context) }
+    val progressMap by progressStore.progressMap.collectAsStateWithLifecycle()
     var searchQuery by remember { mutableStateOf("") }
     var selectedSubject by remember { mutableStateOf("الكل") }
     var selectedGrade by remember { mutableStateOf("الكل") }
@@ -444,6 +452,72 @@ fun VideosScreen(
                         matchesQuery && matchesSubject && matchesGrade && matchesTerm
                     }
 
+                    val continueList = if (searchQuery.isBlank() && selectedSubject == "الكل" && selectedGrade == "الكل" && selectedTerm == "الكل") {
+                        videosState.data
+                            .mapNotNull { v -> progressMap[v.id]?.takeIf { it.canResume }?.let { v to it } }
+                            .sortedByDescending { it.second.updatedAtMs }
+                            .take(6)
+                    } else {
+                        emptyList()
+                    }
+                    if (continueList.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Restore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "متابعة المشاهدة",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    items(continueList, key = { "resume_${it.first.id}" }) { (vid, prog) ->
+                                        Surface(
+                                            onClick = { activeVideo = vid },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                            modifier = Modifier.width(230.dp),
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = vid.title,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "استئناف من ${formatVideoTime(prog.positionMs)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                LinearProgressIndicator(
+                                                    progress = { prog.progressFraction },
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (filtered.isEmpty()) {
                         item {
                             Surface(
@@ -463,7 +537,7 @@ fun VideosScreen(
                                         imageVector = Icons.Filled.PlayCircle,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(52.dp),
+                                        modifier = Modifier.size(44.dp),
                                     )
                                     Text(
                                         text = if (videosState.data.isEmpty()) {
@@ -494,6 +568,7 @@ fun VideosScreen(
                                 video = video,
                                 isLiked = currentUserId in video.likedBy,
                                 canManage = isAdmin || video.createdBy == currentUserId,
+                                watchProgress = progressMap[video.id],
                                 onPlay = { activeVideo = video },
                                 onToggleLike = { onToggleLike(video) },
                                 onShare = {
@@ -581,6 +656,7 @@ private fun StudyVideoCard(
     video: StudyVideo,
     isLiked: Boolean,
     canManage: Boolean,
+    watchProgress: VideoWatchProgress?,
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
     onShare: () -> Unit,
@@ -703,6 +779,53 @@ private fun StudyVideoCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
+                }
+
+                if (watchProgress?.completed == true) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF0F766E).copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
+                            Text("مكتمل", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else if (watchProgress?.canResume == true) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp),
+                    ) {
+                        Text(
+                            text = "استئناف ${formatVideoTime(watchProgress.positionMs)}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+
+                if (watchProgress != null && watchProgress.progressFraction > 0.02f) {
+                    LinearProgressIndicator(
+                        progress = { watchProgress.progressFraction },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(4.dp),
+                        color = if (watchProgress.completed) Color(0xFF14B8A6) else MaterialTheme.colorScheme.primary,
+                        trackColor = Color.Black.copy(alpha = 0.35f),
+                    )
                 }
             }
 

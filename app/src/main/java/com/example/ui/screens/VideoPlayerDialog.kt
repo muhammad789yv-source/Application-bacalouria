@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
 import android.content.Context
@@ -8,16 +7,12 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
-import android.view.View
 import android.view.ViewGroup
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,35 +33,51 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Replay30
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +95,10 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -94,6 +109,9 @@ import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
 import com.example.data.YouTubeUrlHelper
 import com.example.utils.SafeUrl
+import com.example.utils.VideoProgressStore
+import com.example.utils.formatVideoTime
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -107,6 +125,7 @@ fun shareStudyVideo(
     context: Context,
     video: StudyVideo,
     cachedFile: File? = null,
+    startSeconds: Int = 0,
 ): Result<Unit> = runCatching {
     val caption = buildString {
         append("فيديو تعليمي: ${video.title}\n")
@@ -118,7 +137,7 @@ fun shareStudyVideo(
             video.sourceType == "YOUTUBE" -> {
                 val ytId = video.youtubeId?.takeIf { it.isNotBlank() }
                     ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)
-                if (ytId != null) YouTubeUrlHelper.watchUrl(ytId) else video.videoUrl
+                if (ytId != null) YouTubeUrlHelper.watchUrl(ytId, startSeconds) else video.videoUrl
             }
             else -> video.videoUrl
         }.takeIf { SafeUrl.isSafeHttpUrl(it) }
@@ -166,16 +185,48 @@ fun VideoPlayerDialog(
 ) {
     val context = LocalContext.current
     val currentView = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val activity = remember(context) { context.findActivity() }
     val scope = rememberCoroutineScope()
 
+    val progressStore = remember(context) { VideoProgressStore.get(context) }
+    val progressMap by progressStore.progressMap.collectAsStateWithLifecycle()
+    val preferredSpeed by progressStore.preferredSpeed.collectAsStateWithLifecycle()
+    val savedProgress = progressMap[video.id]
+
+    // Freeze initial resume position once when opening this video
+    val initialResumeMs = remember(video.id) {
+        val existing = progressStore.getProgress(video.id)
+        if (existing?.canResume == true) existing.positionMs else 0L
+    }
+
+    var showResumeBanner by remember(video.id) { mutableStateOf(initialResumeMs > 0L) }
+    var currentPositionMs by remember(video.id) { mutableLongStateOf(initialResumeMs) }
+    var totalDurationMs by remember(video.id) { mutableLongStateOf(savedProgress?.durationMs ?: 0L) }
+
     var isFullscreen by remember { mutableStateOf(false) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var controlsLocked by remember { mutableStateOf(false) }
+    var loopEnabled by remember { mutableStateOf(false) }
+    var playbackSpeed by remember(video.id) { mutableFloatStateOf(preferredSpeed) }
+
+    // Sleep timer state (seconds remaining, 0 = off)
+    var sleepTimerRemainingSec by remember { mutableIntStateOf(0) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+
+    // Bookmark creation dialog
+    var showBookmarkDialog by remember { mutableStateOf(false) }
+    var bookmarkNote by remember { mutableStateOf("") }
+
     var resolvedLocalFile by remember(video.id) { mutableStateOf<File?>(null) }
     var isLoadingBlob by remember(video.id) { mutableStateOf(video.sourceType == "UPLOADED") }
     var blobProgress by remember(video.id) { mutableStateOf<Float?>(null) }
     var loadError by remember(video.id) { mutableStateOf<String?>(null) }
-    var reloadNonce by remember(video.id) { mutableStateOf(0) }
+    var reloadNonce by remember(video.id) { mutableIntStateOf(0) }
+
+    val ytController = remember(video.id) { YouTubePlayerController() }
+    var exoPauseTrigger by remember { mutableIntStateOf(0) }
+    var exoSeekRequest by remember { mutableStateOf<Pair<Long, Int>?>(null) }
+    var seekCounter by remember { mutableIntStateOf(0) }
 
     val speedOptions = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
     val youtubeId = remember(video.youtubeId, video.videoUrl) {
@@ -183,30 +234,62 @@ fun VideoPlayerDialog(
             ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)
     }
 
-    // Count view once per dialog open
-    LaunchedEffect(video.id) {
-        onRecordView()
+    // Count view once per open
+    LaunchedEffect(video.id) { onRecordView() }
+
+    // Hide resume banner automatically after 9 seconds
+    LaunchedEffect(showResumeBanner) {
+        if (showResumeBanner) {
+            delay(9_000L)
+            showResumeBanner = false
+        }
+    }
+
+    // Sleep timer countdown -> auto pause and notify
+    LaunchedEffect(sleepTimerRemainingSec > 0) {
+        while (sleepTimerRemainingSec > 0) {
+            delay(1_000L)
+            sleepTimerRemainingSec = (sleepTimerRemainingSec - 1).coerceAtLeast(0)
+            if (sleepTimerRemainingSec == 0) {
+                if (video.sourceType == "YOUTUBE") ytController.pause() else exoPauseTrigger++
+                progressStore.savePosition(video.id, currentPositionMs, totalDurationMs)
+                onNotify("تم إيقاف الفيديو تلقائياً بواسطة مؤقت النوم.")
+            }
+        }
+    }
+
+    // Pause cleanly & persist position when app enters background
+    DisposableEffect(lifecycleOwner, video.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                progressStore.savePosition(video.id, currentPositionMs, totalDurationMs)
+                if (video.sourceType == "YOUTUBE") ytController.pause() else exoPauseTrigger++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            progressStore.savePosition(video.id, currentPositionMs, totalDurationMs)
+        }
     }
 
     // Keep screen awake while video dialog is open
     DisposableEffect(currentView) {
         val prevKeep = currentView.keepScreenOn
         currentView.keepScreenOn = true
-        onDispose {
-            currentView.keepScreenOn = prevKeep
-        }
+        onDispose { currentView.keepScreenOn = prevKeep }
     }
 
     // Manage orientation safely for fullscreen toggle
     DisposableEffect(isFullscreen, activity) {
-        val previousOrientation = activity?.requestedOrientation
-        if (isFullscreen) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val prevOrientation = activity?.requestedOrientation
+        activity?.requestedOrientation = if (isFullscreen) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
-            if (previousOrientation != null) {
+            if (prevOrientation != null) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
@@ -248,8 +331,35 @@ fun VideoPlayerDialog(
         }
     }
 
+    fun seekToMs(targetMs: Long) {
+        val safeMs = targetMs.coerceAtLeast(0L)
+        currentPositionMs = safeMs
+        if (video.sourceType == "YOUTUBE") {
+            ytController.seekToSeconds(safeMs / 1000.0)
+        } else {
+            seekCounter++
+            exoSeekRequest = safeMs to seekCounter
+        }
+    }
+
+    fun skipBySeconds(deltaSec: Int) {
+        val target = (currentPositionMs + deltaSec * 1000L).coerceAtLeast(0L)
+        val clamped = if (totalDurationMs > 0L) target.coerceAtMost(totalDurationMs) else target
+        if (video.sourceType == "YOUTUBE") {
+            ytController.seekBySeconds(deltaSec.toDouble())
+            currentPositionMs = clamped
+        } else {
+            seekToMs(clamped)
+        }
+    }
+
+    val safeClose: () -> Unit = {
+        progressStore.savePosition(video.id, currentPositionMs, totalDurationMs)
+        onDismiss()
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!controlsLocked) safeClose() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = !isFullscreen,
@@ -274,7 +384,8 @@ fun VideoPlayerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(
-                                onClick = onDismiss,
+                                onClick = safeClose,
+                                enabled = !controlsLocked,
                                 modifier = Modifier.testTag("video_player_close_button"),
                             ) {
                                 Icon(Icons.Filled.Close, contentDescription = "إغلاق المشغل")
@@ -288,16 +399,35 @@ fun VideoPlayerDialog(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${video.subject} • ${video.term}",
+                                    text = buildString {
+                                        append("${video.subject} • ${video.term}")
+                                        if (sleepTimerRemainingSec > 0) {
+                                            append(" • مؤقت ${formatVideoTime(sleepTimerRemainingSec * 1000L)}")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (sleepTimerRemainingSec > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             IconButton(
                                 onClick = {
-                                    shareStudyVideo(context, video, resolvedLocalFile).onFailure {
+                                    controlsLocked = !controlsLocked
+                                    onNotify(if (controlsLocked) "تم قفل أزرار المشغل." else "تم فتح أزرار المشغل.")
+                                },
+                                modifier = Modifier.testTag("video_player_lock_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (controlsLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                    contentDescription = if (controlsLocked) "فك قفل الأزرار" else "قفل الأزرار",
+                                    tint = if (controlsLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val sec = (currentPositionMs / 1000L).toInt()
+                                    shareStudyVideo(context, video, resolvedLocalFile, sec).onFailure {
                                         onNotify("تعذر فتح نافذة المشاركة.")
                                     }
                                 },
@@ -307,6 +437,7 @@ fun VideoPlayerDialog(
                             }
                             IconButton(
                                 onClick = { isFullscreen = !isFullscreen },
+                                enabled = !controlsLocked,
                                 modifier = Modifier.testTag("video_player_fullscreen_button"),
                             ) {
                                 Icon(
@@ -342,6 +473,23 @@ fun VideoPlayerDialog(
                             } else {
                                 SandboxedYouTubePlayer(
                                     youtubeId = youtubeId,
+                                    startSeconds = (initialResumeMs / 1000L).toInt(),
+                                    playbackSpeed = playbackSpeed,
+                                    loopEnabled = loopEnabled,
+                                    controller = ytController,
+                                    onProgressUpdate = { posMs, durMs ->
+                                        currentPositionMs = posMs
+                                        if (durMs > 0L) totalDurationMs = durMs
+                                        progressStore.savePosition(video.id, posMs, durMs)
+                                    },
+                                    onVideoEnded = {
+                                        progressStore.markCompleted(video.id, true)
+                                    },
+                                    onOpenExternal = {
+                                        val startSec = (currentPositionMs / 1000L).toInt()
+                                        SafeUrl.openExternalUrl(context, YouTubeUrlHelper.watchUrl(youtubeId, startSec))
+                                            .onFailure { onNotify("تعذر فتح تطبيق يوتيوب.") }
+                                    },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -399,16 +547,55 @@ fun VideoPlayerDialog(
                             } else {
                                 ExoVideoPlayerStage(
                                     mediaUri = mediaUri,
+                                    startPositionMs = initialResumeMs,
                                     playbackSpeed = playbackSpeed,
+                                    loopEnabled = loopEnabled,
+                                    pauseTrigger = exoPauseTrigger,
+                                    seekRequest = exoSeekRequest,
                                     isFullscreen = isFullscreen,
+                                    controlsLocked = controlsLocked,
                                     onToggleFullscreen = { isFullscreen = !isFullscreen },
+                                    onProgressUpdate = { posMs, durMs ->
+                                        currentPositionMs = posMs
+                                        if (durMs > 0L) totalDurationMs = durMs
+                                        progressStore.savePosition(video.id, posMs, durMs)
+                                    },
+                                    onVideoEnded = {
+                                        progressStore.markCompleted(video.id, true)
+                                    },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
                         }
                     }
 
-                    if (isFullscreen) {
+                    // Shield overlay when controls are locked
+                    if (controlsLocked) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(onClick = { /* absorb accidental taps */ }),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            Surface(
+                                onClick = { controlsLocked = false },
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.Black.copy(alpha = 0.72f),
+                                modifier = Modifier.padding(top = 10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = Color(0xFFFCD34D), modifier = Modifier.size(16.dp))
+                                    Text("الأزرار مقفولة — اضغط للفتح", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    if (isFullscreen && !controlsLocked) {
                         Surface(
                             onClick = { isFullscreen = false },
                             shape = CircleShape,
@@ -435,52 +622,241 @@ fun VideoPlayerDialog(
                             .weight(1f)
                             .verticalScroll(rememberScrollState())
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Speed control strip for ExoPlayer (Direct & Uploaded videos)
-                        if (video.sourceType != "YOUTUBE") {
+                        // Resume Playback Notification Banner
+                        AnimatedVisibility(visible = showResumeBanner && initialResumeMs > 0L) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    Icon(
+                                        Icons.Filled.Restore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Text(
+                                        text = "تم الاستئناف من ${formatVideoTime(initialResumeMs)}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            progressStore.resetPosition(video.id)
+                                            seekToMs(0L)
+                                            showResumeBanner = false
+                                        },
                                     ) {
-                                        Icon(
-                                            Icons.Filled.Speed,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Text(
-                                            text = "سرعة التشغيل",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
+                                        Text("من البداية", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        // Quick Seek & Pro Controls Deck
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { skipBySeconds(-30) }, enabled = !controlsLocked) {
+                                            Icon(Icons.Filled.Replay30, contentDescription = "تراجع 30 ثانية")
+                                        }
+                                        IconButton(onClick = { skipBySeconds(-10) }, enabled = !controlsLocked) {
+                                            Icon(Icons.Filled.Replay10, contentDescription = "تراجع 10 ثوانٍ")
+                                        }
+                                    }
+                                    Text(
+                                        text = if (totalDurationMs > 0L) {
+                                            "${formatVideoTime(currentPositionMs)} / ${formatVideoTime(totalDurationMs)}"
+                                        } else {
+                                            formatVideoTime(currentPositionMs)
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { skipBySeconds(10) }, enabled = !controlsLocked) {
+                                            Icon(Icons.Filled.Forward10, contentDescription = "تقديم 10 ثوانٍ")
+                                        }
+                                        IconButton(onClick = { skipBySeconds(30) }, enabled = !controlsLocked) {
+                                            Icon(Icons.Filled.Forward30, contentDescription = "تقديم 30 ثانية")
+                                        }
+                                    }
+                                }
+
+                                // Action Chips: Bookmark, Loop, Sleep Timer, Mark Done
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(horizontal = 2.dp),
+                                ) {
+                                    item {
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = {
+                                                bookmarkNote = ""
+                                                showBookmarkDialog = true
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("علامة ${formatVideoTime(currentPositionMs)}") },
+                                            modifier = Modifier.testTag("video_add_bookmark_chip"),
                                         )
                                     }
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        contentPadding = PaddingValues(horizontal = 2.dp),
-                                    ) {
+                                    item {
+                                        FilterChip(
+                                            selected = loopEnabled,
+                                            onClick = {
+                                                loopEnabled = !loopEnabled
+                                                onNotify(if (loopEnabled) "تم تفعيل تكرار الفيديو." else "تم إيقاف التكرار.")
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text("تكرار") },
+                                        )
+                                    }
+                                    item {
+                                        FilterChip(
+                                            selected = sleepTimerRemainingSec > 0,
+                                            onClick = { showSleepDialog = true },
+                                            leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = {
+                                                Text(
+                                                    if (sleepTimerRemainingSec > 0) formatVideoTime(sleepTimerRemainingSec * 1000L)
+                                                    else "مؤقت نوم",
+                                                )
+                                            },
+                                        )
+                                    }
+                                    item {
+                                        val isDone = savedProgress?.completed == true
+                                        FilterChip(
+                                            selected = isDone,
+                                            onClick = {
+                                                progressStore.markCompleted(video.id, !isDone)
+                                                onNotify(if (!isDone) "تم تمييز الدرس كمكتمل ✓" else "تم إلغاء تمييز الاكتمال.")
+                                            },
+                                            leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            label = { Text(if (isDone) "مكتمل ✓" else "تمييز كمكتمل") },
+                                        )
+                                    }
+                                }
+
+                                // Speed Selector (now works for BOTH YouTube and ExoPlayer!)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Speed,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         items(speedOptions) { speed ->
                                             val label = if (speed == 1.0f) "1x" else "${speed}x"
                                             FilterChip(
                                                 selected = playbackSpeed == speed,
-                                                onClick = { playbackSpeed = speed },
+                                                onClick = {
+                                                    playbackSpeed = speed
+                                                    progressStore.setPreferredSpeed(speed)
+                                                },
                                                 label = { Text(label) },
                                                 colors = FilterChipDefaults.filterChipColors(
                                                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 ),
-                                                modifier = Modifier.testTag("video_speed_${label}"),
+                                                modifier = Modifier.testTag("video_speed_$label"),
                                             )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Timestamped Study Bookmarks Card
+                        val bookmarks = savedProgress?.bookmarks.orEmpty()
+                        if (bookmarks.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "إشاراتك المرجعية (${bookmarks.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    bookmarks.forEachIndexed { idx, bm ->
+                                        if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    seekToMs(bm.positionMs)
+                                                    onNotify("تم الانتقال إلى ${formatVideoTime(bm.positionMs)}")
+                                                }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = formatVideoTime(bm.positionMs),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = bm.note,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            IconButton(
+                                                onClick = { progressStore.deleteBookmark(video.id, bm.id) },
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.DeleteOutline,
+                                                    contentDescription = "حذف العلامة",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -597,7 +973,8 @@ fun VideoPlayerDialog(
                                     Button(
                                         onClick = {
                                             scope.launch {
-                                                shareStudyVideo(context, video, resolvedLocalFile).onFailure {
+                                                val sec = (currentPositionMs / 1000L).toInt()
+                                                shareStudyVideo(context, video, resolvedLocalFile, sec).onFailure {
                                                     onNotify("تعذر فتح نافذة المشاركة.")
                                                 }
                                             }
@@ -615,10 +992,9 @@ fun VideoPlayerDialog(
                                 if (video.sourceType == "YOUTUBE" && !youtubeId.isNullOrBlank()) {
                                     OutlinedButton(
                                         onClick = {
-                                            SafeUrl.openExternalUrl(context, YouTubeUrlHelper.watchUrl(youtubeId))
-                                                .onFailure {
-                                                    onNotify("تعذر فتح تطبيق يوتيوب.")
-                                                }
+                                            val startSec = (currentPositionMs / 1000L).toInt()
+                                            SafeUrl.openExternalUrl(context, YouTubeUrlHelper.watchUrl(youtubeId, startSec))
+                                                .onFailure { onNotify("تعذر فتح تطبيق يوتيوب.") }
                                         },
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -626,7 +1002,7 @@ fun VideoPlayerDialog(
                                     ) {
                                         Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("فتح في يوتيوب")
+                                        Text("فتح في يوتيوب عند نفس الدقيقة")
                                     }
                                 }
                             }
@@ -636,14 +1012,78 @@ fun VideoPlayerDialog(
             }
         }
     }
+
+    if (showBookmarkDialog) {
+        val stampMs = currentPositionMs
+        AlertDialog(
+            onDismissRequest = { showBookmarkDialog = false },
+            title = { Text("حفظ علامة عند ${formatVideoTime(stampMs)}") },
+            text = {
+                OutlinedTextField(
+                    value = bookmarkNote,
+                    onValueChange = { if (it.length <= 160) bookmarkNote = it },
+                    label = { Text("ملاحظة قصيرة (اختياري)") },
+                    placeholder = { Text("مثال: شرح قانون أوم للدائرة المغلقة") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        progressStore.addBookmark(video.id, stampMs, bookmarkNote)
+                        showBookmarkDialog = false
+                        onNotify("تم حفظ العلامة المرجعية عند ${formatVideoTime(stampMs)}")
+                    },
+                ) {
+                    Text("حفظ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBookmarkDialog = false }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = { Text("مؤقت إيقاف التشغيل") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "إيقاف المؤقت", 15 to "15 دقيقة", 30 to "30 دقيقة", 45 to "45 دقيقة", 60 to "ساعة").forEach { (mins, label) ->
+                        OutlinedButton(
+                            onClick = {
+                                sleepTimerRemainingSec = mins * 60
+                                showSleepDialog = false
+                                onNotify(if (mins > 0) "سيُوقف الفيديو تلقائياً بعد $label." else "تم إلغاء مؤقت النوم.")
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(label)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSleepDialog = false }) { Text("إغلاق") }
+            },
+        )
+    }
 }
 
 @Composable
 private fun ExoVideoPlayerStage(
     mediaUri: Uri,
+    startPositionMs: Long,
     playbackSpeed: Float,
+    loopEnabled: Boolean,
+    pauseTrigger: Int,
+    seekRequest: Pair<Long, Int>?,
     isFullscreen: Boolean,
+    controlsLocked: Boolean,
     onToggleFullscreen: () -> Unit,
+    onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit,
+    onVideoEnded: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -652,6 +1092,7 @@ private fun ExoVideoPlayerStage(
     val exoPlayer = remember(mediaUri) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(mediaUri))
+            if (startPositionMs > 0L) seekTo(startPositionMs)
             playWhenReady = true
             prepare()
         }
@@ -661,14 +1102,57 @@ private fun ExoVideoPlayerStage(
         exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
     }
 
+    LaunchedEffect(exoPlayer, loopEnabled) {
+        exoPlayer.repeatMode = if (loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    LaunchedEffect(pauseTrigger) {
+        if (pauseTrigger > 0) exoPlayer.pause()
+    }
+
+    LaunchedEffect(seekRequest) {
+        seekRequest?.let { (targetMs, _) ->
+            exoPlayer.seekTo(targetMs)
+        }
+    }
+
+    // Periodically report progress for resume playback & bookmarks
+    LaunchedEffect(exoPlayer) {
+        while (true) {
+            delay(1_000L)
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (pos > 0L || dur > 0L) {
+                onProgressUpdate(pos, dur)
+            }
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && !loopEnabled) {
+                    onVideoEnded()
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
-                playerError = "تعذر تشغيل الفيديو (${error.errorCodeName}). تأكد من الاتصال أو صيغة الملف."
+                playerError = when (error.errorCode) {
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                    -> "تعذر الاتصال بمصدر الفيديو. تأكد من الإنترنت وحاول مجدداً."
+                    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    -> "صيغة الفيديو غير مدعومة على هذا الجهاز."
+                    else -> "تعذر تشغيل الفيديو (${error.errorCodeName})."
+                }
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.coerceAtLeast(0L)
+            if (pos > 0L) onProgressUpdate(pos, dur)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -689,7 +1173,7 @@ private fun ExoVideoPlayerStage(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         player = exoPlayer
-                        useController = true
+                        useController = !controlsLocked
                         setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -698,51 +1182,13 @@ private fun ExoVideoPlayerStage(
                     }
                 },
                 update = { view ->
-                    if (view.player != exoPlayer) {
-                        view.player = exoPlayer
-                    }
+                    if (view.player != exoPlayer) view.player = exoPlayer
+                    view.useController = !controlsLocked
                 },
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Quick ±10s skip pills overlaid along the top edge
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Surface(
-                    onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) },
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Replay10,
-                        contentDescription = "تراجع 10 ثوانٍ",
-                        tint = Color.White,
-                        modifier = Modifier.padding(8.dp).size(20.dp),
-                    )
-                }
-                Surface(
-                    onClick = {
-                        val target = exoPlayer.currentPosition + 10_000L
-                        val dur = exoPlayer.duration
-                        exoPlayer.seekTo(if (dur > 0L) target.coerceAtMost(dur) else target)
-                    },
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Forward10,
-                        contentDescription = "تقديم 10 ثوانٍ",
-                        tint = Color.White,
-                        modifier = Modifier.padding(8.dp).size(20.dp),
-                    )
-                }
-            }
-
-            if (!isFullscreen) {
+            if (!isFullscreen && !controlsLocked) {
                 Surface(
                     onClick = onToggleFullscreen,
                     shape = CircleShape,
@@ -759,93 +1205,6 @@ private fun ExoVideoPlayerStage(
                     )
                 }
             }
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun SandboxedYouTubePlayer(
-    youtubeId: String,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    var customView by remember { mutableStateOf<View?>(null) }
-    var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-
-    val embedUrl = remember(youtubeId) { YouTubeUrlHelper.embedUrl(youtubeId) }
-
-    val webView = remember(context, youtubeId) {
-        WebView(context).apply {
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            setBackgroundColor(android.graphics.Color.BLACK)
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                mediaPlaybackRequiresUserGesture = false
-                allowFileAccess = false
-                allowContentAccess = false
-                @Suppress("DEPRECATION")
-                allowFileAccessFromFileURLs = false
-                @Suppress("DEPRECATION")
-                allowUniversalAccessFromFileURLs = false
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                useWideViewPort = true
-                loadWithOverviewMode = true
-            }
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean {
-                    val uri = request?.url ?: return true
-                    if (uri.scheme?.lowercase() != "https") return true
-                    if (YouTubeUrlHelper.isAllowedEmbedHost(uri.host)) return false
-                    // Redirect external non-embed links safely outside the sandbox
-                    SafeUrl.openExternalUrl(context, uri.toString(), requireHttps = true)
-                    return true
-                }
-            }
-            webChromeClient = object : WebChromeClient() {
-                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    customView = view
-                    customViewCallback = callback
-                }
-
-                override fun onHideCustomView() {
-                    customViewCallback?.onCustomViewHidden()
-                    customView = null
-                    customViewCallback = null
-                }
-            }
-            loadUrl(embedUrl)
-        }
-    }
-
-    DisposableEffect(webView) {
-        onDispose {
-            customViewCallback?.onCustomViewHidden()
-            webView.stopLoading()
-            webView.loadUrl("about:blank")
-            webView.destroy()
-        }
-    }
-
-    Box(modifier = modifier) {
-        AndroidView(
-            factory = { webView },
-            modifier = Modifier.fillMaxSize(),
-        )
-        customView?.let { fsView ->
-            AndroidView(
-                factory = { fsView },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black),
-            )
         }
     }
 }
@@ -893,11 +1252,9 @@ private fun VideoMetaBadge(
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
             color = contentColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }

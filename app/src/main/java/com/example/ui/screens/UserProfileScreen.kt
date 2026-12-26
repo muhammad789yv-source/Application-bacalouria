@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -120,6 +121,7 @@ fun UserProfileScreen(
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenVideos: () -> Unit = {},
+    onOpenWhiteboard: () -> Unit = {},
     onOpenCompetitions: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenFocus: () -> Unit,
@@ -579,6 +581,15 @@ fun UserProfileScreen(
                             accent = Color(0xFFE11D48),
                             onClick = onOpenVideos,
                             testTag = "user_open_videos_row",
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        UserShortcutRow(
+                            icon = Icons.Filled.Draw,
+                            title = "السبورة التفاعلية للمدرس",
+                            subtitle = "ارسم واشرح وسجّل فيديو MP4 بالصوت مباشرة على هاتفك",
+                            accent = Color(0xFF0F766E),
+                            onClick = onOpenWhiteboard,
+                            testTag = "user_open_whiteboard_row",
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         UserShortcutRow(

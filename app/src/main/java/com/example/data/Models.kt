@@ -836,10 +836,14 @@ data class StudyVideo(
 )
 
 object YouTubeUrlHelper {
+    private val validIdRegex = Regex("""^[A-Za-z0-9_-]{11}$""")
     private val patterns = listOf(
         Regex("""(?:youtube\.com/watch\?.*?v=|youtube\.com/embed/|youtube\.com/shorts/|youtube\.com/live/|youtu\.be/)([A-Za-z0-9_-]{11})"""),
         Regex("""^([A-Za-z0-9_-]{11})$"""),
     )
+
+    fun isValidVideoId(videoId: String?): Boolean =
+        videoId != null && validIdRegex.matches(videoId.trim())
 
     fun extractVideoId(raw: String?): String? {
         val cleaned = raw?.trim().orEmpty()
@@ -855,11 +859,28 @@ object YouTubeUrlHelper {
     fun thumbnailUrl(videoId: String): String =
         "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
 
-    fun embedUrl(videoId: String): String =
-        "https://www.youtube-nocookie.com/embed/$videoId?playsinline=1&rel=0&modestbranding=1&fs=1"
+    fun embedUrl(
+        videoId: String,
+        useNoCookie: Boolean = true,
+        startSeconds: Int = 0,
+        origin: String? = null,
+    ): String {
+        val host = if (useNoCookie) "www.youtube-nocookie.com" else "www.youtube.com"
+        val base = "https://$host/embed/$videoId?playsinline=1&rel=0&modestbranding=1&fs=1&enablejsapi=1"
+        val withStart = if (startSeconds > 0) "$base&start=$startSeconds" else base
+        return if (!origin.isNullOrBlank() && origin.startsWith("https://")) {
+            "$withStart&origin=$origin&widget_referrer=$origin"
+        } else {
+            withStart
+        }
+    }
 
-    fun watchUrl(videoId: String): String =
-        "https://www.youtube.com/watch?v=$videoId"
+    fun watchUrl(videoId: String, startSeconds: Int = 0): String =
+        if (startSeconds > 0) {
+            "https://www.youtube.com/watch?v=$videoId&t=${startSeconds}s"
+        } else {
+            "https://www.youtube.com/watch?v=$videoId"
+        }
 
     fun isAllowedEmbedHost(host: String?): Boolean {
         val h = host?.lowercase().orEmpty()
