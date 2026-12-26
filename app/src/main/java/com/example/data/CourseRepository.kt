@@ -22,6 +22,9 @@ data class VideoCourse(
     val description: String = "",
     val coverUrl: String = "",
     val coverData: String = "",
+    /** اسم المدرس/المرشد ووصفه المختصر — بيتعرضوا في كارت المدرس جوه شاشة الكورس. */
+    val teacherName: String = "",
+    val teacherBio: String = "",
     val order: Int = 0,
 )
 
@@ -44,6 +47,8 @@ class CourseRepository(private val db: FirebaseFirestore) {
                         description = doc.getString("description").orEmpty(),
                         coverUrl = doc.getString("coverUrl").orEmpty(),
                         coverData = doc.getString("coverData").orEmpty(),
+                        teacherName = doc.getString("teacherName").orEmpty(),
+                        teacherBio = doc.getString("teacherBio").orEmpty(),
                         order = (doc.getLong("order") ?: 0L).toInt(),
                     )
                 }.getOrNull()
@@ -60,6 +65,8 @@ class CourseRepository(private val db: FirebaseFirestore) {
         coverUrl: String? = null,
         coverData: String? = null,
         description: String? = null,
+        teacherName: String? = null,
+        teacherBio: String? = null,
     ): Result<String> = runCatching {
         val doc = coursesCollection.document()
         doc.set(
@@ -70,6 +77,8 @@ class CourseRepository(private val db: FirebaseFirestore) {
                 put("order", order)
                 if (!coverUrl.isNullOrBlank()) put("coverUrl", coverUrl)
                 if (!coverData.isNullOrBlank()) put("coverData", coverData)
+                if (!teacherName.isNullOrBlank()) put("teacherName", teacherName.trim())
+                if (!teacherBio.isNullOrBlank()) put("teacherBio", teacherBio.trim())
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             },
@@ -85,6 +94,8 @@ class CourseRepository(private val db: FirebaseFirestore) {
         coverUrl: String? = null,
         coverData: String? = null,
         description: String? = null,
+        teacherName: String? = null,
+        teacherBio: String? = null,
     ): Result<Unit> = runCatching {
         val payload = buildMap<String, Any> {
             if (title != null) put("title", title.trim())
@@ -93,6 +104,8 @@ class CourseRepository(private val db: FirebaseFirestore) {
             if (order != null) put("order", order)
             if (coverUrl != null) put("coverUrl", coverUrl)
             if (coverData != null) put("coverData", coverData)
+            if (teacherName != null) put("teacherName", teacherName.trim())
+            if (teacherBio != null) put("teacherBio", teacherBio.trim())
             put("updatedAt", FieldValue.serverTimestamp())
         }
         coursesCollection.document(courseId).update(payload).await()

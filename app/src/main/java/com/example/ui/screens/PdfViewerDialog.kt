@@ -135,6 +135,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.IntOffset
 
 import androidx.compose.ui.window.Dialog
@@ -2253,7 +2254,9 @@ private fun PdfPageGridDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(onClick = onDismiss) {
+                        // فوق طبقة الزووم/السحب: من غير zIndex اللمسة بتوصل للـpointerInput
+                        // اللي تحت وزرار الإغلاق مايستجيبش (نفس مشكلة عارض الصور).
+                        IconButton(onClick = onDismiss, modifier = Modifier.zIndex(2f)) {
                             Icon(Icons.Filled.Close, contentDescription = "إغلاق شبكة الصفحات")
                         }
                     }

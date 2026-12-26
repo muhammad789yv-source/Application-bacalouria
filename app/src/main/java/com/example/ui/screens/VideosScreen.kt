@@ -160,8 +160,8 @@ fun VideosScreen(
     catalogCovers: Map<String, String> = emptyMap(),
     units: List<VideoUnit> = emptyList(),
     courses: List<VideoCourse> = emptyList(),
-    onAddCourse: (String, String, String?, String?) -> Unit = { _, _, _, _ -> },
-    onRenameCourse: (VideoCourse, String, String) -> Unit = { _, _, _ -> },
+    onAddCourse: (String, String, String?, String?, String?, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onRenameCourse: (VideoCourse, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onDeleteCourse: (VideoCourse) -> Unit = {},
     onMoveCourse: (VideoCourse, Boolean) -> Unit = { _, _ -> },
     onSetCourseCover: (VideoCourse, String?) -> Unit = { _, _ -> },
@@ -193,7 +193,6 @@ fun VideosScreen(
     var showFilters by remember { mutableStateOf(false) }
 
     var activeVideo by remember { mutableStateOf<StudyVideo?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
     var pendingDeleteVideo by remember { mutableStateOf<StudyVideo?>(null) }
     var editingVideo by remember { mutableStateOf<StudyVideo?>(null) }
     // null = قايمة الكورسات، وإلا اسم المادة اللي فاتحة جواها الوحدات والدروس.
@@ -304,14 +303,6 @@ fun VideosScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Button(
-                                onClick = { showAddDialog = true },
-                                modifier = Modifier.testTag("add_video_button"),
-                            ) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("إضافة فيديو")
-                            }
                             // إدارة الوحدات والدروس — للأدمن بس.
                             if (isAdmin) {
                                 OutlinedButton(
@@ -657,16 +648,15 @@ fun VideosScreen(
                                         fontWeight = FontWeight.Bold,
                                     )
                                     Text(
-                                        text = "أضف أول فيديو شرح من يوتيوب أو رابط مباشر أو ارفعه من جهازك.",
+                                        text = if (isAdmin) {
+                                            "ضيف الدروس من لوحة التحكم: إدارة كورسات الفيديوهات ← الكورس ← الوحدة ← ضيف درس."
+                                        } else {
+                                            "لسه مفيش دروس متنزلة. جرّب تحديث الصفحة بعد شوية."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
                                     )
-                                    Button(onClick = { showAddDialog = true }) {
-                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("إضافة فيديو")
-                                    }
                                 }
                             }
                         }
@@ -706,8 +696,10 @@ fun VideosScreen(
                                 }
                                 item(key = "course_instructor") {
                                     InstructorCard(
-                                        name = "فريق بكلوريا",
-                                        bio = "متابعة الكورس والرد على أسئلة الطلاب",
+                                        name = activeCourse.teacherName.ifBlank { "فريق بكلوريا" },
+                                        bio = activeCourse.teacherBio.ifBlank {
+                                            "متابعة الكورس والرد على أسئلة الطلاب"
+                                        },
                                     )
                                 }
                                 item(key = "course_nav") {
@@ -851,31 +843,6 @@ fun VideosScreen(
             onRecordView = { onRecordView(fresh.id) },
             onNotify = onNotify,
             onDismiss = { activeVideo = null },
-        )
-    }
-
-    // Add Video Dialog
-    if (showAddDialog) {
-        AddStudyVideoDialog(
-            defaultAuthorName = currentUserName,
-            isUploading = isUploading,
-            uploadProgress = uploadProgress,
-            uploadStatusLabel = uploadStatusLabel,
-            onDismiss = { if (!isUploading) showAddDialog = false },
-            onAddUrlVideo = { title, subject, grade, term, desc, sourceType, url, duration ->
-                onAddYouTubeOrDirect(
-                    title, subject, grade, term, desc, sourceType, url, duration, currentUserName,
-                ) { ok ->
-                    if (ok) showAddDialog = false
-                }
-            },
-            onUploadLocal = { uri, fileName, mime, title, subject, grade, term, desc, duration ->
-                onUploadLocalVideo(
-                    context, uri, fileName, mime, title, subject, grade, term, desc, duration, currentUserName,
-                ) { ok ->
-                    if (ok) showAddDialog = false
-                }
-            },
         )
     }
 

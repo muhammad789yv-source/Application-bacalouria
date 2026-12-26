@@ -90,6 +90,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 private enum class UpdatePhase {
@@ -352,8 +353,15 @@ fun ForceUpdateScreen(
                 }
 
                 phase = UpdatePhase.VERIFYING
-                val verified = withContext(Dispatchers.IO) {
-                    AppUpdater.isVerifiedApk(context, downloaded)
+                // مهلة واضحة: لو التحقق علّق، الشاشة ما تفضلش واقفة على نفس الخطوة.
+                val verified = withTimeoutOrNull(30_000) {
+                    withContext(Dispatchers.IO) {
+                        AppUpdater.isVerifiedApk(context, downloaded)
+                    }
+                } ?: run {
+                    errorMessage = "التأكيد خد وقت طويل. جرّب تاني."
+                    phase = UpdatePhase.ERROR
+                    return@launch
                 }
                 if (!verified) {
                     withContext(Dispatchers.IO) { AppUpdater.clearCachedApk(context) }

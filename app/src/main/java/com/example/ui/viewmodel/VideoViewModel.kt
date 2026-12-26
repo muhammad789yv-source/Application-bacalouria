@@ -55,6 +55,16 @@ class VideoViewModel(
         onNotify(text)
     }
 
+    /**
+     * أي عملية كتابة لازم يكون لها نهاية: نجاح، خطأ، أو مهلة.
+     */
+    private suspend fun <T> guarded(scope: String, block: suspend () -> Result<T>): Result<T> =
+        try {
+            withTimeout(20_000) { block() }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("$scope: العملية خدت وقت طويل (TIMEOUT) — جرّب تاني."))
+        }
+
     /** رسالة مفهومة للطالب بدل نص الخطأ الإنجليزي من السيرفر. */
     private fun userMessage(error: Throwable, fallback: String, scope: String = ""): String {
         val raw = error.localizedMessage.orEmpty()
@@ -132,6 +142,8 @@ class VideoViewModel(
         subject: String,
         coverData: String? = null,
         description: String? = null,
+        teacherName: String? = null,
+        teacherBio: String? = null,
     ) {
         val clean = title.trim()
         if (clean.isEmpty()) {
@@ -148,6 +160,8 @@ class VideoViewModel(
                         nextOrder,
                         coverData = coverData,
                         description = description,
+                        teacherName = teacherName,
+                        teacherBio = teacherBio,
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -160,18 +174,30 @@ class VideoViewModel(
         }
     }
 
-    fun renameCourse(course: VideoCourse, title: String, description: String? = null) {
+    fun renameCourse(
+        course: VideoCourse,
+        title: String,
+        description: String? = null,
+        teacherName: String? = null,
+        teacherBio: String? = null,
+    ) {
         val clean = title.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            courseRepository.updateCourse(course.id, title = clean, description = description)
+            courseRepository.updateCourse(
+                course.id,
+                title = clean,
+                description = description,
+                teacherName = teacherName,
+                teacherBio = teacherBio,
+            )
                 .onFailure { notify(userMessage(it, "تعذر تعديل الكورس.", "كورس")) }
         }
     }
 
     fun setCourseCover(course: VideoCourse, coverData: String?) {
         viewModelScope.launch {
-            courseRepository.updateCourse(course.id, coverData = coverData.orEmpty())
+            guarded("كورس") { courseRepository.updateCourse(course.id, coverData = coverData.orEmpty()) }
                 .onSuccess { notify("اتغيّر غلاف الكورس.") }
                 .onFailure { notify(userMessage(it, "تعذر تغيير الغلاف.", "كورس")) }
         }
@@ -184,7 +210,7 @@ class VideoViewModel(
         if (index < 0 || target !in ordered.indices) return
         val reordered = ordered.toMutableList().apply { add(target, removeAt(index)) }
         viewModelScope.launch {
-            courseRepository.applyCourseOrder(reordered)
+            guarded("كورس") { courseRepository.applyCourseOrder(reordered) }
                 .onSuccess { notify("كورس: اترتب.") }
                 .onFailure { notify(userMessage(it, "تعذر ترتيب الكورسات.", "كورس")) }
         }
@@ -196,7 +222,7 @@ class VideoViewModel(
             _units.value.filter { it.courseId == course.id }.forEach { unit ->
                 courseRepositoryRunner.setUnitCourse(unit.id, "")
             }
-            courseRepository.deleteCourse(course.id)
+            guarded("كورس") { courseRepository.deleteCourse(course.id) }
                 .onSuccess { notify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
                 .onFailure { notify(userMessage(it, "تعذر حذف الكورس.", "كورس")) }
         }
@@ -575,7 +601,7 @@ class VideoViewModel(
         val clean = title.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            courseRepositoryRunner.updateUnit(unit.id, title = clean)
+            guarded("وحدة") { courseRepositoryRunner.updateUnit(unit.id, title = clean) }
                 .onSuccess { notify("اتغيّر اسم الوحدة.") }
                 .onFailure { notify(userMessage(it, "تعذر تعديل الوحدة.", "وحدة")) }
         }
@@ -587,7 +613,7 @@ class VideoViewModel(
             currentVideos().filter { it.unitId == unit.id }.forEachIndexed { index, video ->
                 repository.setLessonPlacement(video.id, null, index)
             }
-            courseRepositoryRunner.deleteUnit(unit.id)
+            guarded("وحدة") { courseRepositoryRunner.deleteUnit(unit.id) }
                 .onSuccess { notify("اتحذفت الوحدة، ودروسها رجعت لقايمة «من غير وحدة».") }
                 .onFailure { notify(userMessage(it, "تعذر حذف الوحدة.", "وحدة")) }
         }
@@ -604,7 +630,7 @@ class VideoViewModel(
             add(target, item)
         }
         viewModelScope.launch {
-            courseRepositoryRunner.applyUnitOrder(reordered)
+            guarded("وحدة") { courseRepositoryRunner.applyUnitOrder(reordered) }
                 .onFailure { notify(userMessage(it, "تعذر ترتيب الوحدات.", "وحدة")) }
         }
     }
@@ -640,7 +666,7 @@ class VideoViewModel(
         val nextOrder = currentVideos()
             .count { it.unitId.orEmpty() == targetUnitId.orEmpty() }
         viewModelScope.launch {
-            repository.setLessonPlacement(video.id, targetUnitId, nextOrder)
+            guarded("درس") { repository.setLessonPlacement(video.id, targetUnitId, nextOrder) }
                 .onSuccess { notify("اتنقل الدرس.") }
                 .onFailure { notify(userMessage(it, "تعذر نقل الدرس.", "درس")) }
         }

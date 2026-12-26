@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,8 +91,8 @@ fun VideoUnitsAdminSheet(
     courses: List<VideoCourse>,
     units: List<VideoUnit>,
     videos: List<StudyVideo>,
-    onAddCourse: (title: String, subject: String, coverData: String?, description: String?) -> Unit,
-    onRenameCourse: (VideoCourse, String, String) -> Unit,
+    onAddCourse: (title: String, subject: String, coverData: String?, description: String?, teacherName: String?, teacherBio: String?) -> Unit,
+    onRenameCourse: (VideoCourse, String, String, String, String) -> Unit,
     onDeleteCourse: (VideoCourse) -> Unit,
     onMoveCourse: (VideoCourse, Boolean) -> Unit,
     onSetCourseCover: (VideoCourse, String?) -> Unit,
@@ -115,6 +116,13 @@ fun VideoUnitsAdminSheet(
     var newCourseTitle by remember { mutableStateOf("") }
     var newCourseDescription by remember { mutableStateOf("") }
     var newCourseSubject by remember(initialSubject) { mutableStateOf(initialSubject) }
+    var newCourseTeacher by remember { mutableStateOf("") }
+    var newCourseTeacherBio by remember { mutableStateOf("") }
+    var editingTeacher by remember { mutableStateOf("") }
+    var editingTeacherBio by remember { mutableStateOf("") }
+    // تأكيد الحذف: مش بنمسح كورس أو وحدة على طول.
+    var pendingDeleteCourse by remember { mutableStateOf<VideoCourse?>(null) }
+    var pendingDeleteUnit by remember { mutableStateOf<VideoUnit?>(null) }
     var newCourseCover by remember { mutableStateOf<CoverImageEncoder.EncodedCover?>(null) }
     var newCoursePreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var newUnitTitle by remember { mutableStateOf("") }
@@ -128,12 +136,25 @@ fun VideoUnitsAdminSheet(
     var coverTargetCourse by remember { mutableStateOf<VideoCourse?>(null) }
     // رد فعل فوري على أي ضغطة: «بيتحفظ…» لحد ما القايمة تتغير أو توصل رسالة.
     var pending by remember { mutableStateOf(false) }
+    // الرسالة القديمة اللي كانت قبل فتح الشيت بتتجاهل خالص، عشان مايظهرش
+    // «تم الحفظ» أو «بيتحفظ» من غير أي عملية جديدة.
+    val messageAtOpen = remember { message }
+    var shownMessage by remember { mutableStateOf<String?>(null) }
     // درس جديد جوه وحدة
     var newLessonTitle by remember { mutableStateOf("") }
     var newLessonUrl by remember { mutableStateOf("") }
     var newLessonDuration by remember { mutableStateOf("") }
-    LaunchedEffect(courses.size, units.size, videos.size, message) {
+    LaunchedEffect(courses.size, units.size, videos.size) {
         pending = false
+    }
+    // رسالة جديدة بس هي اللي بتظهر، وبتختفي لوحدها بعد 5 ثواني.
+    LaunchedEffect(message) {
+        if (!message.isNullOrBlank() && message != messageAtOpen) {
+            shownMessage = message
+            pending = false
+            kotlinx.coroutines.delay(5_000)
+            if (shownMessage == message) shownMessage = null
+        }
     }
     // شبكة أمان: البانر مايفضلش عالق لو مفيش أي رد خالص.
     LaunchedEffect(pending) {
@@ -217,8 +238,8 @@ fun VideoUnitsAdminSheet(
                 }
 
                 // ---------- حالة الحفظ / سبب الفشل ----------
-                if (pending || !message.isNullOrBlank()) {
-                    val isError = !message.isNullOrBlank() && message.contains("مش مسموح")
+                if (pending || shownMessage != null) {
+                    val isError = shownMessage?.contains("مش مسموح") == true
                     Surface(
                         color = if (isError) {
                             MaterialTheme.colorScheme.errorContainer
@@ -239,7 +260,7 @@ fun VideoUnitsAdminSheet(
                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                             }
                             Text(
-                                text = if (pending) "بيتحفظ…" else message.orEmpty(),
+                                text = if (pending) "بيتحفظ…" else shownMessage.orEmpty(),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isError) {
                                     MaterialTheme.colorScheme.onErrorContainer
@@ -268,6 +289,23 @@ fun VideoUnitsAdminSheet(
                             label = { Text("وصف الكورس (اختياري)") },
                             minLines = 2,
                             maxLines = 4,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = newCourseTeacher,
+                            onValueChange = { newCourseTeacher = it },
+                            label = { Text("اسم المدرس/المرشد (اختياري)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = newCourseTeacherBio,
+                            onValueChange = { newCourseTeacherBio = it },
+                            label = { Text("وصف مختصر للمدرس (اختياري)") },
+                            minLines = 1,
+                            maxLines = 3,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -328,9 +366,13 @@ fun VideoUnitsAdminSheet(
                                         newCourseSubject,
                                         newCourseCover?.base64,
                                         newCourseDescription,
+                                        newCourseTeacher,
+                                        newCourseTeacherBio,
                                     )
                                     newCourseTitle = ""
                                     newCourseDescription = ""
+                                    newCourseTeacher = ""
+                                    newCourseTeacherBio = ""
                                     newCourseCover = null
                                     newCoursePreview = null
                                 },
@@ -403,6 +445,23 @@ fun VideoUnitsAdminSheet(
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier.fillMaxWidth(),
                                             )
+                                            OutlinedTextField(
+                                                value = editingTeacher,
+                                                onValueChange = { editingTeacher = it },
+                                                label = { Text("اسم المدرس") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            OutlinedTextField(
+                                                value = editingTeacherBio,
+                                                onValueChange = { editingTeacherBio = it },
+                                                label = { Text("وصف المدرس") },
+                                                minLines = 1,
+                                                maxLines = 3,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
                                         } else {
                                             Text(
                                                 text = item.title,
@@ -431,7 +490,7 @@ fun VideoUnitsAdminSheet(
                                         }
                                         TextButton(onClick = {
                                             pending = true
-                                            onRenameCourse(item, editingText, editingDescription)
+                                            onRenameCourse(item, editingText, editingDescription, editingTeacher, editingTeacherBio)
                                             editingId = null
                                         }) { Text("حفظ") }
                                     } else {
@@ -451,13 +510,12 @@ fun VideoUnitsAdminSheet(
                                             editingId = item.id
                                             editingText = item.title
                                             editingDescription = item.description
+                                            editingTeacher = item.teacherName
+                                            editingTeacherBio = item.teacherBio
                                         }) {
                                             Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = {
-                                            pending = true
-                                            onDeleteCourse(item)
-                                        }) {
+                                        IconButton(onClick = { pendingDeleteCourse = item }) {
                                             Icon(
                                                 Icons.Filled.Delete,
                                                 contentDescription = "حذف",
@@ -541,16 +599,16 @@ fun VideoUnitsAdminSheet(
                                         }) {
                                             Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = {
-                                            pending = true
-                                            onDeleteUnit(item)
-                                        }) {
+                                        IconButton(onClick = { pendingDeleteUnit = item }) {
                                             Icon(
                                                 Icons.Filled.Delete,
                                                 contentDescription = "حذف",
                                                 tint = MaterialTheme.colorScheme.error,
                                                 modifier = Modifier.size(18.dp),
                                             )
+                                        }
+                                        TextButton(onClick = { selectedUnitId = item.id }) {
+                                            Text("＋ ضيف درس")
                                         }
                                         TextButton(onClick = { selectedUnitId = item.id }) { Text("الدروس") }
                                     }
@@ -676,6 +734,42 @@ fun VideoUnitsAdminSheet(
                 }
             }
         }
+    }
+
+    // ---------- تأكيد الحذف ----------
+    pendingDeleteCourse?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteCourse = null },
+            title = { Text("حذف الكورس") },
+            text = { Text("هيتحذف «${target.title}» ووحداته هتتفصل عنه. الدروس نفسها مش هتتمسح.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending = true
+                    onDeleteCourse(target)
+                    pendingDeleteCourse = null
+                }) { Text("احذف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteCourse = null }) { Text("إلغاء") }
+            },
+        )
+    }
+    pendingDeleteUnit?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteUnit = null },
+            title = { Text("حذف الوحدة") },
+            text = { Text("هتتحذف «${target.title}». دروسها هتفضل موجودة لكن من غير وحدة.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pending = true
+                    onDeleteUnit(target)
+                    pendingDeleteUnit = null
+                }) { Text("احذف") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteUnit = null }) { Text("إلغاء") }
+            },
+        )
     }
 }
 

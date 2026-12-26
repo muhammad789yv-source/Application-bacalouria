@@ -775,11 +775,11 @@ fun AppRoot(
                     catalogCovers = catalogCovers,
                     units = videoUnits,
                     courses = videoCourses,
-                    onAddCourse = { title, subject, cover, description ->
-                        videoViewModel.addCourse(title, subject, cover, description)
+                    onAddCourse = { title, subject, cover, description, teacher, teacherBio ->
+                        videoViewModel.addCourse(title, subject, cover, description, teacher, teacherBio)
                     },
-                    onRenameCourse = { course, title, description ->
-                        videoViewModel.renameCourse(course, title, description)
+                    onRenameCourse = { course, title, description, teacher, teacherBio ->
+                        videoViewModel.renameCourse(course, title, description, teacher, teacherBio)
                     },
                     onDeleteCourse = { course -> videoViewModel.deleteCourse(course) },
                     onMoveCourse = { course, up -> videoViewModel.moveCourse(course, up) },
@@ -1035,11 +1035,11 @@ fun AppRoot(
                 profileState = profileState,
                 videoUnits = videoUnits,
                 courses = videoCourses,
-                onAddCourse = { title, subject, cover, description ->
-                        videoViewModel.addCourse(title, subject, cover, description)
+                onAddCourse = { title, subject, cover, description, teacher, teacherBio ->
+                        videoViewModel.addCourse(title, subject, cover, description, teacher, teacherBio)
                     },
-                onRenameCourse = { course, title, description ->
-                        videoViewModel.renameCourse(course, title, description)
+                onRenameCourse = { course, title, description, teacher, teacherBio ->
+                        videoViewModel.renameCourse(course, title, description, teacher, teacherBio)
                     },
                 onDeleteCourse = { course -> videoViewModel.deleteCourse(course) },
                 onMoveCourse = { course, up -> videoViewModel.moveCourse(course, up) },
