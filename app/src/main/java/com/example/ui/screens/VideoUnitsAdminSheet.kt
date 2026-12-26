@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,6 +66,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.zIndex
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -141,6 +147,9 @@ fun VideoUnitsAdminSheet(
     val messageAtOpen = remember { message }
     var shownMessage by remember { mutableStateOf<String?>(null) }
     // درس جديد جوه وحدة
+    var showAddVideo by remember { mutableStateOf(false) }
+    var wizardCourseId by remember { mutableStateOf<String?>(null) }
+    var wizardUnitId by remember { mutableStateOf<String?>(null) }
     var newLessonTitle by remember { mutableStateOf("") }
     var newLessonUrl by remember { mutableStateOf("") }
     var newLessonDuration by remember { mutableStateOf("") }
@@ -187,15 +196,18 @@ fun VideoUnitsAdminSheet(
     val course = courses.firstOrNull { it.id == selectedCourseId }
     val unit = units.firstOrNull { it.id == selectedUnitId }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
+    // صفحة كاملة مش حوار عائم: مفيش حاجة فوق حاجة، والرسائل والقوايم كلها في صفحتها.
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(6f),
+    ) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .heightIn(max = 660.dp),
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
                 // ---------- العنوان + الرجوع ----------
                 Row(
                     modifier = Modifier
@@ -268,6 +280,165 @@ fun VideoUnitsAdminSheet(
                                     MaterialTheme.colorScheme.onPrimaryContainer
                                 },
                             )
+                        }
+                    }
+                }
+
+                // ---------- إضافة فيديو (المسار الأساسي) ----------
+                if (course == null) {
+                    Surface(
+                        onClick = { showAddVideo = !showAddVideo },
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "إضافة فيديو",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                                Text(
+                                    text = "اختار الكورس، بعدين الوحدة، وبعدين بيانات الدرس",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
+                                )
+                            }
+                            Icon(
+                                imageVector = if (showAddVideo) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                            )
+                        }
+                    }
+                    if (showAddVideo) {
+                        val wizardCourse = courses.firstOrNull { it.id == wizardCourseId }
+                        val wizardUnits = units.filter { it.courseId == wizardCourseId }.sortedBy { it.order }
+                        val wizardUnit = wizardUnits.firstOrNull { it.id == wizardUnitId }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "1) الكورس",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (courses.isEmpty()) {
+                                Text(
+                                    text = "مفيش كورسات لسه. اعمل كورس من الفورم تحت الأول.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(courses, key = { it.id }) { item ->
+                                        FilterChip(
+                                            selected = wizardCourseId == item.id,
+                                            onClick = {
+                                                wizardCourseId = item.id
+                                                wizardUnitId = null
+                                            },
+                                            label = { Text(item.title) },
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "2) الوحدة",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (wizardCourse == null) {
+                                Text(
+                                    text = "اختار الكورس الأول.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (wizardUnits.isEmpty()) {
+                                Text(
+                                    text = "الكورس ده مفيهوش وحدات. ضيف وحدة من الفورم تحت الأول.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(wizardUnits, key = { it.id }) { item ->
+                                        FilterChip(
+                                            selected = wizardUnitId == item.id,
+                                            onClick = { wizardUnitId = item.id },
+                                            label = { Text(item.title) },
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "3) بيانات الدرس",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            OutlinedTextField(
+                                value = newLessonTitle,
+                                onValueChange = { newLessonTitle = it },
+                                label = { Text("اسم الدرس") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = newLessonUrl,
+                                onValueChange = { newLessonUrl = it },
+                                label = { Text("رابط الفيديو (يوتيوب أو رابط مباشر)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = newLessonDuration,
+                                onValueChange = { newLessonDuration = it },
+                                label = { Text("المدة (اختياري)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    if (wizardCourse != null && wizardUnit != null) {
+                                        pending = true
+                                        onAddLessonToUnit(
+                                            wizardCourse,
+                                            wizardUnit,
+                                            newLessonTitle,
+                                            newLessonUrl,
+                                            newLessonDuration,
+                                        )
+                                        newLessonTitle = ""
+                                        newLessonUrl = ""
+                                        newLessonDuration = ""
+                                        showAddVideo = false
+                                    }
+                                },
+                                enabled = wizardUnit != null,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                            ) { Text("أضف الفيديو") }
                         }
                     }
                 }
@@ -642,36 +813,33 @@ fun VideoUnitsAdminSheet(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    OutlinedTextField(
-                                        value = newLessonDuration,
-                                        onValueChange = { newLessonDuration = it },
-                                        label = { Text("المدة (اختياري)") },
-                                        singleLine = true,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Button(
-                                        onClick = {
-                                            pending = true
-                                            onAddLessonToUnit(
-                                                course,
-                                                unit,
-                                                newLessonTitle,
-                                                newLessonUrl,
-                                                newLessonDuration,
-                                            )
-                                            newLessonTitle = ""
-                                            newLessonUrl = ""
-                                            newLessonDuration = ""
-                                        },
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.height(48.dp),
-                                    ) { Text("ضيف الدرس") }
-                                }
+                                OutlinedTextField(
+                                    value = newLessonDuration,
+                                    onValueChange = { newLessonDuration = it },
+                                    label = { Text("المدة (اختياري)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Button(
+                                    onClick = {
+                                        pending = true
+                                        onAddLessonToUnit(
+                                            course,
+                                            unit,
+                                            newLessonTitle,
+                                            newLessonUrl,
+                                            newLessonDuration,
+                                        )
+                                        newLessonTitle = ""
+                                        newLessonUrl = ""
+                                        newLessonDuration = ""
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                ) { Text("إضافة الفيديو") }
                             }
                         }
                         val lessons = videos.filter { it.unitId == unit.id }
@@ -734,7 +902,6 @@ fun VideoUnitsAdminSheet(
                 }
             }
         }
-    }
 
     // ---------- تأكيد الحذف ----------
     pendingDeleteCourse?.let { target ->

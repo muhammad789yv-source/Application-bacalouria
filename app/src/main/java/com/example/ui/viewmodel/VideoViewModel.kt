@@ -169,7 +169,18 @@ class VideoViewModel(
                 return@launch
             }
             result
-                .onSuccess { notify("اتعمل كورس «$clean».") }
+                .onSuccess { newId ->
+                    _courses.value = (_courses.value + VideoCourse(
+                        id = newId,
+                        title = clean,
+                        subject = subject,
+                        description = description.orEmpty(),
+                        teacherName = teacherName.orEmpty(),
+                        teacherBio = teacherBio.orEmpty(),
+                        order = nextOrder,
+                    )).distinctBy { it.id }.sortedWith(compareBy({ it.order }, { it.title }))
+                    notify("اتعمل كورس «$clean».")
+                }
                 .onFailure { notify(userMessage(it, "تعذر إنشاء الكورس.", "كورس")) }
         }
     }
@@ -310,7 +321,17 @@ class VideoViewModel(
                 return@launch
             }
             result
-                .onSuccess { notify("اتضافت الوحدة «$clean».") }
+                .onSuccess { newId ->
+                    // تحديث فوري للقايمة: الوحدة تظهر حتى لو الـlistener اتأخر.
+                    _units.value = (_units.value + VideoUnit(
+                        id = newId,
+                        courseId = course.id,
+                        subject = course.subject,
+                        title = clean,
+                        order = nextOrder,
+                    )).distinctBy { it.id }.sortedWith(compareBy({ it.order }, { it.title }))
+                    notify("اتضافت الوحدة «$clean».")
+                }
                 .onFailure { notify(userMessage(it, "تعذر إضافة الوحدة.", "وحدة")) }
         }
     }

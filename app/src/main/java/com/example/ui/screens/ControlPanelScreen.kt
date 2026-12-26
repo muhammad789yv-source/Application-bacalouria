@@ -233,6 +233,8 @@ fun ControlPanelScreen(
             onDismiss = { showVideoUnitsAdmin = false },
             message = sheetMessage,
         )
+        // صفحة كاملة: مفيش لوحة تحتها.
+        return
     }
 
     Box(modifier = Modifier.fillMaxSize()) {

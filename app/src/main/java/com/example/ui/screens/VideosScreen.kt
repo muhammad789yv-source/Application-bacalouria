@@ -900,6 +900,8 @@ fun VideosScreen(
             onDismiss = { showUnitsAdmin = false },
             message = sheetMessage,
         )
+        // صفحة كاملة: مفيش شاشة فيديوهات تحتها.
+        return
     }
 
     // Delete Confirmation Dialog
