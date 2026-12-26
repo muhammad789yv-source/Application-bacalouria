@@ -307,6 +307,8 @@ fun AppRoot(
     val resourcesState by mainViewModel.resourcesState.collectAsStateWithLifecycle()
     val allUsersState by mainViewModel.allUsersState.collectAsStateWithLifecycle()
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
+    // آخر رسالة من شاشة الفيديوهات — بتتعرض جوه شيت الإدارة كمان.
+    val videoMessage by videoViewModel.lastMessage.collectAsStateWithLifecycle()
     val isPrimaryOwner by mainViewModel.isPrimaryOwner.collectAsStateWithLifecycle()
     val snackbarMessage by mainViewModel.snackbarMessage.collectAsStateWithLifecycle()
     val dailyPlan by mainViewModel.dailyPlan.collectAsStateWithLifecycle()
@@ -792,6 +794,7 @@ fun AppRoot(
                         videoViewModel.updateVideoDetails(video, edit, cover, removeCover, onComplete)
                     },
                     onNotify = { mainViewModel.showMessage(it) },
+                    sheetMessage = videoMessage,
                 )
             }
 
@@ -1148,6 +1151,7 @@ fun AppRoot(
                 onDeleteLibraryBook = { id -> libraryViewModel.deleteBook(id) },
                 blobRepository = fileBlobRepository,
                 onNotify = { mainViewModel.showMessage(it) },
+                sheetMessage = videoMessage,
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
                 onShareReport = {
                     shareStudyReport(

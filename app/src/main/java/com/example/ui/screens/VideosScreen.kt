@@ -178,6 +178,7 @@ fun VideosScreen(
         (Boolean, String?) -> Unit,
     ) -> Unit = { _, _, _, _, _ -> },
     onNotify: (String) -> Unit,
+    sheetMessage: String? = null,
 ) {
     val context = LocalContext.current
     val progressStore = remember(context) { VideoProgressStore.get(context) }
@@ -887,6 +888,7 @@ fun VideosScreen(
             onMoveLesson = onMoveLesson,
             onMoveLessonToUnit = onMoveLessonToUnit,
             onDismiss = { showUnitsAdmin = false },
+            message = sheetMessage,
         )
     }
 

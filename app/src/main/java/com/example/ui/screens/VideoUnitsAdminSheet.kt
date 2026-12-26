@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -48,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +101,8 @@ fun VideoUnitsAdminSheet(
     onMoveLesson: (StudyVideo, Boolean) -> Unit,
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit,
     onDismiss: () -> Unit,
+    /** آخر رسالة من الـViewModel — بتتعرض جوه الشيت لأن الـsnackbar مختفي تحته. */
+    message: String? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -119,6 +123,11 @@ fun VideoUnitsAdminSheet(
     var newSubjectName by remember { mutableStateOf("") }
     // لما نغيّر غلاف كورس موجود بدل ما نختار غلاف كورس جديد.
     var coverTargetCourse by remember { mutableStateOf<VideoCourse?>(null) }
+    // رد فعل فوري على أي ضغطة: «بيتحفظ…» لحد ما القايمة تتغير أو توصل رسالة.
+    var pending by remember { mutableStateOf(false) }
+    LaunchedEffect(courses.size, units.size, videos.size, message) {
+        pending = false
+    }
 
     val courseCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -193,6 +202,41 @@ fun VideoUnitsAdminSheet(
                     }
                 }
 
+                // ---------- حالة الحفظ / سبب الفشل ----------
+                if (pending || !message.isNullOrBlank()) {
+                    val isError = !message.isNullOrBlank() && message.contains("مش مسموح")
+                    Surface(
+                        color = if (isError) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (pending) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            }
+                            Text(
+                                text = if (pending) "بيتحفظ…" else message.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isError) {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                            )
+                        }
+                    }
+                }
+
                 // ---------- المستوى الأول: الكورسات ----------
                 if (course == null) {
                     Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -264,6 +308,7 @@ fun VideoUnitsAdminSheet(
                             }
                             Button(
                                 onClick = {
+                                    pending = true
                                     onAddCourse(
                                         newCourseTitle,
                                         newCourseSubject,
@@ -288,7 +333,9 @@ fun VideoUnitsAdminSheet(
 
                 // ---------- قوايم المستويات ----------
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -383,6 +430,7 @@ fun VideoUnitsAdminSheet(
                                             )
                                         }
                                         TextButton(onClick = {
+                                            pending = true
                                             onRenameCourse(item, editingText, editingDescription)
                                             editingId = null
                                         }) { Text("حفظ") }
@@ -426,6 +474,7 @@ fun VideoUnitsAdminSheet(
                                 )
                                 Button(
                                     onClick = {
+                                        pending = true
                                         onAddUnit(course, newUnitTitle)
                                         newUnitTitle = ""
                                     },
@@ -452,6 +501,7 @@ fun VideoUnitsAdminSheet(
                                             modifier = Modifier.weight(1f),
                                         )
                                         TextButton(onClick = {
+                                            pending = true
                                             onRenameUnit(item, editingText)
                                             editingId = null
                                         }) { Text("حفظ") }
@@ -529,7 +579,10 @@ fun VideoUnitsAdminSheet(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    TextButton(onClick = { onMoveLessonToUnit(candidate, unit.id) }) {
+                                    TextButton(onClick = {
+                                        pending = true
+                                        onMoveLessonToUnit(candidate, unit.id)
+                                    }) {
                                         Text("ضيف")
                                     }
                                 }

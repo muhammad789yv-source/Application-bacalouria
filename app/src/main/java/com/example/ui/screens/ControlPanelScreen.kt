@@ -167,6 +167,7 @@ fun ControlPanelScreen(
     onDeleteLibraryBook: (String) -> Unit = {},
     blobRepository: FileBlobRepository? = null,
     onNotify: (String) -> Unit = {},
+    sheetMessage: String? = null,
     onOpenSettings: () -> Unit = {},
     // كورسات الفيديوهات: الوحدات والدروس بتتدار من هنا.
     videoUnits: List<VideoUnit> = emptyList(),
@@ -228,6 +229,7 @@ fun ControlPanelScreen(
             onMoveLesson = onMoveLesson,
             onMoveLessonToUnit = onMoveLessonToUnit,
             onDismiss = { showVideoUnitsAdmin = false },
+            message = sheetMessage,
         )
     }
 

@@ -24,7 +24,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 class VideoViewModel(
     private val repository: VideoRepository,
@@ -33,19 +35,40 @@ class VideoViewModel(
     private val onNotify: (String) -> Unit,
 ) : ViewModel() {
 
+    /**
+     * آخر رسالة اتعرضت. الشيتات اللي بتفتح فوق الشاشة (Dialog) بتغطي الـsnackbar،
+     * فبنعرض الرسالة جوه الشيت نفسه من الحالة دي عشان الأدمن يشوف سبب الفشل فورًا.
+     */
+    private val _lastMessage = MutableStateFlow<String?>(null)
+    val lastMessage: StateFlow<String?> = _lastMessage.asStateFlow()
+
+    private fun notify(text: String) {
+        _lastMessage.value = text
+        onNotify(text)
+    }
+
     /** رسالة مفهومة للطالب بدل نص الخطأ الإنجليزي من السيرفر. */
-    private fun userMessage(error: Throwable, fallback: String): String {
+    private fun userMessage(error: Throwable, fallback: String, scope: String = ""): String {
         val raw = error.localizedMessage.orEmpty()
+        val code = (error as? com.google.firebase.firestore.FirebaseFirestoreException)?.code?.name
+            ?: Regex("^([A-Z_]{3,})").find(raw)?.groupValues?.getOrNull(1)
+        val label = if (scope.isBlank()) "" else "$scope: "
         return when {
-            raw.contains("PERMISSION_DENIED", true) ||
-                raw.contains("Missing or insufficient permissions", true) ->
-                "مش مسموح بالحفظ على السيرفر. قواعد Firestore محتاجة تتحدّث."
-            raw.contains("UNAVAILABLE", true) ||
-                raw.contains("network", true) ||
-                raw.contains("timeout", true) ->
-                "النت مش شغال دلوقتي. اتأكد و جرّب تاني."
-            raw.isBlank() -> fallback
-            else -> raw
+            code == "PERMISSION_DENIED" || raw.contains("Missing or insufficient permissions", true) ->
+                label + "مش مسموح بالحفظ (PERMISSION_DENIED) — قواعد Firestore محتاجة تتحدّث."
+            code == "INVALID_ARGUMENT" ->
+                label + "البيانات مرفوضة (INVALID_ARGUMENT) — غالبًا الغلاف كبير أو حقل مش صح."
+            code == "UNAVAILABLE" || code == "DEADLINE_EXCEEDED" ||
+                raw.contains("network", true) || raw.contains("timeout", true) ->
+                label + "النت مش شغال دلوقتي (UNAVAILABLE) — اتأكد و جرّب تاني."
+            code == "RESOURCE_EXHAUSTED" ->
+                label + "حد الاستخدام اتعدّى (RESOURCE_EXHAUSTED) — جرّب بعد شوية."
+            code == "NOT_FOUND" -> label + "الحاجة دي مش موجودة على السيرفر (NOT_FOUND)."
+            code == "ALREADY_EXISTS" -> label + "الحاجة دي موجودة بالفعل (ALREADY_EXISTS)."
+            code == "FAILED_PRECONDITION" ->
+                label + "السيرفر رافض العملية دلوقتي (FAILED_PRECONDITION) — جرّب تاني."
+            raw.isNotBlank() -> label + raw
+            else -> label + fallback
         }
     }
 
@@ -104,20 +127,28 @@ class VideoViewModel(
     ) {
         val clean = title.trim()
         if (clean.isEmpty()) {
-            onNotify("اكتب اسم الكورس الأول.")
+            notify("اكتب اسم الكورس الأول.")
             return
         }
         viewModelScope.launch {
             val nextOrder = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1
-            courseRepository.createCourse(
-                clean,
-                subject,
-                nextOrder,
-                coverData = coverData,
-                description = description,
-            )
-                .onSuccess { onNotify("اتعمل كورس «$clean».") }
-                .onFailure { onNotify(userMessage(it, "تعذر إنشاء الكورس.")) }
+            val result = try {
+                withTimeout(20_000) {
+                    courseRepository.createCourse(
+                        clean,
+                        subject,
+                        nextOrder,
+                        coverData = coverData,
+                        description = description,
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                notify("كورس: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
+                return@launch
+            }
+            result
+                .onSuccess { notify("اتعمل كورس «$clean».") }
+                .onFailure { notify(userMessage(it, "تعذر إنشاء الكورس.", "كورس")) }
         }
     }
 
@@ -126,15 +157,15 @@ class VideoViewModel(
         if (clean.isEmpty()) return
         viewModelScope.launch {
             courseRepository.updateCourse(course.id, title = clean, description = description)
-                .onFailure { onNotify(userMessage(it, "تعذر تعديل الكورس.")) }
+                .onFailure { notify(userMessage(it, "تعذر تعديل الكورس.", "كورس")) }
         }
     }
 
     fun setCourseCover(course: VideoCourse, coverData: String?) {
         viewModelScope.launch {
             courseRepository.updateCourse(course.id, coverData = coverData.orEmpty())
-                .onSuccess { onNotify("اتغيّر غلاف الكورس.") }
-                .onFailure { onNotify(userMessage(it, "تعذر تغيير الغلاف.")) }
+                .onSuccess { notify("اتغيّر غلاف الكورس.") }
+                .onFailure { notify(userMessage(it, "تعذر تغيير الغلاف.", "كورس")) }
         }
     }
 
@@ -154,8 +185,8 @@ class VideoViewModel(
                 courseRepositoryRunner.setUnitCourse(unit.id, "")
             }
             courseRepository.deleteCourse(course.id)
-                .onSuccess { onNotify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
-                .onFailure { onNotify(userMessage(it, "تعذر حذف الكورس.")) }
+                .onSuccess { notify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
+                .onFailure { notify(userMessage(it, "تعذر حذف الكورس.", "كورس")) }
         }
     }
 
@@ -163,14 +194,23 @@ class VideoViewModel(
     fun addUnitToCourse(course: VideoCourse, title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) {
-            onNotify("اكتب اسم الوحدة الأول.")
+            notify("اكتب اسم الوحدة الأول.")
             return
         }
         viewModelScope.launch {
             val nextOrder = (_units.value.filter { it.courseId == course.id }.maxOfOrNull { it.order } ?: -1) + 1
-            courseRepositoryRunner.createUnit(course.subject, clean, nextOrder, courseId = course.id)
-                .onSuccess { onNotify("اتضافت الوحدة «$clean».") }
-                .onFailure { onNotify(userMessage(it, "تعذر إضافة الوحدة.")) }
+            val result = try {
+                // مهلة واضحة: لو السيرفر ما ردّش، تظهر رسالة بدل ما الزرار يفضل ساكت.
+                withTimeout(20_000) {
+                    courseRepositoryRunner.createUnit(course.subject, clean, nextOrder, courseId = course.id)
+                }
+            } catch (e: TimeoutCancellationException) {
+                notify("وحدة: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
+                return@launch
+            }
+            result
+                .onSuccess { notify("اتضافت الوحدة «$clean».") }
+                .onFailure { notify(userMessage(it, "تعذر إضافة الوحدة.", "وحدة")) }
         }
     }
 
@@ -233,7 +273,7 @@ class VideoViewModel(
             repository.observeVideos(isAdmin = isAdmin, currentUserId = currentUserId)
                 .catch { e ->
                     _videosState.value = UiState.Error(
-                        e.localizedMessage ?: "تعذر تحميل قائمة الفيديوهات حالياً.",
+                        userMessage(e, "تعذر تحميل قائمة الفيديوهات حالياً.", "درس"),
                     )
                 }
                 .collect { list ->
@@ -259,7 +299,7 @@ class VideoViewModel(
             if (sourceType == "YOUTUBE") {
                 val ytId = YouTubeUrlHelper.extractVideoId(cleaned)
                 if (ytId.isNullOrBlank()) {
-                    onNotify("رابط يوتيوب غير صالح. تأكد من نسخ الرابط كامل مثل youtube.com/watch?v=...")
+                    notify("رابط يوتيوب غير صالح. تأكد من نسخ الرابط كامل مثل youtube.com/watch?v=...")
                     onComplete(false)
                     return@launch
                 }
@@ -284,15 +324,15 @@ class VideoViewModel(
                 _isUploading.value = false
                 _uploadStatusLabel.value = ""
                 result.onSuccess {
-                    onNotify("تم إضافة فيديو يوتيوب بنجاح.")
+                    notify("تم إضافة فيديو يوتيوب بنجاح.")
                     onComplete(true)
                 }.onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر حفظ الفيديو.")
+                    notify(userMessage(err, "تعذر حفظ الفيديو.", "درس"))
                     onComplete(false)
                 }
             } else {
                 if (!SafeUrl.isSafeHttpUrl(cleaned)) {
-                    onNotify("يرجى إدخال رابط فيديو مباشر يبدأ بـ https:// أو http://")
+                    notify("يرجى إدخال رابط فيديو مباشر يبدأ بـ https:// أو http://")
                     onComplete(false)
                     return@launch
                 }
@@ -317,10 +357,10 @@ class VideoViewModel(
                 _isUploading.value = false
                 _uploadStatusLabel.value = ""
                 result.onSuccess {
-                    onNotify("تم إضافة رابط الفيديو بنجاح.")
+                    notify("تم إضافة رابط الفيديو بنجاح.")
                     onComplete(true)
                 }.onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر حفظ الفيديو.")
+                    notify(userMessage(err, "تعذر حفظ الفيديو.", "درس"))
                     onComplete(false)
                 }
             }
@@ -364,7 +404,7 @@ class VideoViewModel(
                 _isUploading.value = false
                 _uploadProgress.value = null
                 _uploadStatusLabel.value = ""
-                onNotify(err.localizedMessage ?: "فشل رفع الفيديو. تأكد أن الحجم أقل من 50 ميجابايت أو استخدم رابط يوتيوب.")
+                notify(userMessage(err, "فشل رفع الفيديو. تأكد أن الحجم أقل من 50 ميجابايت أو استخدم رابط يوتيوب.", "درس"))
                 onComplete(false)
                 return@launch
             }
@@ -393,11 +433,11 @@ class VideoViewModel(
             _uploadStatusLabel.value = ""
 
             saveResult.onSuccess {
-                onNotify("تم رفع الفيديو ومشاركته مع الطلاب بنجاح.")
+                notify("تم رفع الفيديو ومشاركته مع الطلاب بنجاح.")
                 onComplete(true)
             }.onFailure { err ->
                 runCatching { blobRepository.deleteBlob(blob.blobId) }
-                onNotify(err.localizedMessage ?: "تم رفع الملف لكن تعذر حفظ بيانات الفيديو.")
+                notify(userMessage(err, "تم رفع الملف لكن تعذر حفظ بيانات الفيديو.", "درس"))
                 onComplete(false)
             }
         }
@@ -419,7 +459,7 @@ class VideoViewModel(
             if (cover != null) {
                 VideoAdminApi.uploadCover(repository, video.id, cover)
                     .onFailure { error ->
-                        onComplete(false, error.localizedMessage ?: "تعذر رفع الغلاف، جرّب تاني.")
+                        onComplete(false, userMessage(error, "تعذر رفع الغلاف، جرّب تاني.", "درس"))
                         return@launch
                     }
             } else if (removeCover) {
@@ -428,7 +468,7 @@ class VideoViewModel(
             VideoAdminApi.updateVideo(repository, video, edit)
                 .onSuccess { result -> onComplete(true, result.note) }
                 .onFailure { error ->
-                    onComplete(false, error.localizedMessage ?: "تعذر حفظ التعديلات، جرّب تاني.")
+                    onComplete(false, userMessage(error, "تعذر حفظ التعديلات، جرّب تاني.", "درس"))
                 }
         }
     }
@@ -445,14 +485,14 @@ class VideoViewModel(
     fun addUnit(subject: String, title: String) {
         val clean = title.trim()
         if (clean.isEmpty()) {
-            onNotify("اكتب اسم الوحدة الأول.")
+            notify("اكتب اسم الوحدة الأول.")
             return
         }
         viewModelScope.launch {
             val nextOrder = (_units.value.filter { it.subject == subject }.maxOfOrNull { it.order } ?: -1) + 1
             courseRepositoryRunner.createUnit(subject, clean, nextOrder)
-                .onSuccess { onNotify("اتضافت الوحدة «$clean».") }
-                .onFailure { onNotify(userMessage(it, "تعذر إضافة الوحدة.")) }
+                .onSuccess { notify("اتضافت الوحدة «$clean».") }
+                .onFailure { notify(userMessage(it, "تعذر إضافة الوحدة.", "وحدة")) }
         }
     }
 
@@ -461,8 +501,8 @@ class VideoViewModel(
         if (clean.isEmpty()) return
         viewModelScope.launch {
             courseRepositoryRunner.updateUnit(unit.id, title = clean)
-                .onSuccess { onNotify("اتغيّر اسم الوحدة.") }
-                .onFailure { onNotify(userMessage(it, "تعذر تعديل الوحدة.")) }
+                .onSuccess { notify("اتغيّر اسم الوحدة.") }
+                .onFailure { notify(userMessage(it, "تعذر تعديل الوحدة.", "وحدة")) }
         }
     }
 
@@ -473,8 +513,8 @@ class VideoViewModel(
                 repository.setLessonPlacement(video.id, null, index)
             }
             courseRepositoryRunner.deleteUnit(unit.id)
-                .onSuccess { onNotify("اتحذفت الوحدة، ودروسها رجعت لقايمة «من غير وحدة».") }
-                .onFailure { onNotify(userMessage(it, "تعذر حذف الوحدة.")) }
+                .onSuccess { notify("اتحذفت الوحدة، ودروسها رجعت لقايمة «من غير وحدة».") }
+                .onFailure { notify(userMessage(it, "تعذر حذف الوحدة.", "وحدة")) }
         }
     }
 
@@ -490,7 +530,7 @@ class VideoViewModel(
         }
         viewModelScope.launch {
             courseRepositoryRunner.applyUnitOrder(reordered)
-                .onFailure { onNotify(userMessage(it, "تعذر ترتيب الوحدات.")) }
+                .onFailure { notify(userMessage(it, "تعذر ترتيب الوحدات.", "وحدة")) }
         }
     }
 
@@ -513,7 +553,7 @@ class VideoViewModel(
                     .onFailure { error ->
                         if (!reported) {
                             reported = true
-                            onNotify(userMessage(error, "تعذر ترتيب الدروس."))
+                            notify(userMessage(error, "تعذر ترتيب الدروس.", "درس"))
                         }
                     }
             }
@@ -526,8 +566,8 @@ class VideoViewModel(
             .count { it.unitId.orEmpty() == targetUnitId.orEmpty() }
         viewModelScope.launch {
             repository.setLessonPlacement(video.id, targetUnitId, nextOrder)
-                .onSuccess { onNotify("اتنقل الدرس.") }
-                .onFailure { onNotify(userMessage(it, "تعذر نقل الدرس.")) }
+                .onSuccess { notify("اتنقل الدرس.") }
+                .onFailure { notify(userMessage(it, "تعذر نقل الدرس.", "درس")) }
         }
     }
 
@@ -535,7 +575,7 @@ class VideoViewModel(
         val liked = currentUserId in video.likedBy
         viewModelScope.launch {
             repository.toggleLike(video.id, liked).onFailure { err ->
-                onNotify(err.localizedMessage ?: "تعذر تحديث الإعجاب.")
+                notify(userMessage(err, "تعذر تحديث الإعجاب.", "درس"))
             }
         }
     }
@@ -551,10 +591,10 @@ class VideoViewModel(
         viewModelScope.launch {
             repository.togglePublished(video.id, !video.published)
                 .onSuccess {
-                    onNotify(if (!video.published) "تم إظهار الفيديو للطلاب." else "تم إخفاء الفيديو مؤقتاً.")
+                    notify(if (!video.published) "تم إظهار الفيديو للطلاب." else "تم إخفاء الفيديو مؤقتاً.")
                 }
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر تحديث حالة الفيديو.")
+                    notify(userMessage(err, "تعذر تحديث حالة الفيديو.", "درس"))
                 }
         }
     }
@@ -563,10 +603,10 @@ class VideoViewModel(
         viewModelScope.launch {
             repository.deleteVideo(video.id, video.videoBlobId, blobRepository)
                 .onSuccess {
-                    onNotify("تم حذف الفيديو بنجاح.")
+                    notify("تم حذف الفيديو بنجاح.")
                 }
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر حذف الفيديو.")
+                    notify(userMessage(err, "تعذر حذف الفيديو.", "درس"))
                 }
         }
     }
