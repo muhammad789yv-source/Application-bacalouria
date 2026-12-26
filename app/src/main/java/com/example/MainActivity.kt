@@ -179,7 +179,10 @@ private fun AppContent(
         if (activeUid.isNullOrBlank()) {
             return@DisposableEffect onDispose {}
         }
-        val reg = Firebase.firestore.collection("users").document(activeUid)
+        // نفس قاعدة Firestore المسماة اللي باقي التطبيق بيستخدمها، مش (default).
+        val profileDb = com.google.firebase.firestore.FirebaseFirestore
+            .getInstance(context.getString(com.example.R.string.firestore_database_id))
+        val reg = profileDb.collection("users").document(activeUid)
             .addSnapshotListener { snap, _ ->
                 if (snap == null || !snap.exists()) return@addSnapshotListener
                 val resetAt = snap.getLong("securityResetAtMs") ?: 0L

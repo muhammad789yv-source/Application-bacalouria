@@ -56,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -100,6 +101,7 @@ fun VideoUnitsAdminSheet(
     onMoveUnit: (VideoUnit, Boolean) -> Unit,
     onMoveLesson: (StudyVideo, Boolean) -> Unit,
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit,
+    onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onDismiss: () -> Unit,
     /** آخر رسالة من الـViewModel — بتتعرض جوه الشيت لأن الـsnackbar مختفي تحته. */
     message: String? = null,
@@ -125,8 +127,19 @@ fun VideoUnitsAdminSheet(
     var coverTargetCourse by remember { mutableStateOf<VideoCourse?>(null) }
     // رد فعل فوري على أي ضغطة: «بيتحفظ…» لحد ما القايمة تتغير أو توصل رسالة.
     var pending by remember { mutableStateOf(false) }
+    // درس جديد جوه وحدة
+    var newLessonTitle by remember { mutableStateOf("") }
+    var newLessonUrl by remember { mutableStateOf("") }
+    var newLessonDuration by remember { mutableStateOf("") }
     LaunchedEffect(courses.size, units.size, videos.size, message) {
         pending = false
+    }
+    // شبكة أمان: البانر مايفضلش عالق لو مفيش أي رد خالص.
+    LaunchedEffect(pending) {
+        if (pending) {
+            kotlinx.coroutines.delay(15_000)
+            pending = false
+        }
     }
 
     val courseCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -351,7 +364,9 @@ fun VideoUnitsAdminSheet(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Box(
-                                        modifier = Modifier.size(52.dp),
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(12.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         val cover = item.coverData
@@ -435,10 +450,16 @@ fun VideoUnitsAdminSheet(
                                             editingId = null
                                         }) { Text("حفظ") }
                                     } else {
-                                        IconButton(onClick = { onMoveCourse(item, true) }) {
+                                        IconButton(onClick = {
+                                            pending = true
+                                            onMoveCourse(item, true)
+                                        }) {
                                             Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { onMoveCourse(item, false) }) {
+                                        IconButton(onClick = {
+                                            pending = true
+                                            onMoveCourse(item, false)
+                                        }) {
                                             Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(onClick = {
@@ -448,7 +469,10 @@ fun VideoUnitsAdminSheet(
                                         }) {
                                             Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { onDeleteCourse(item) }) {
+                                        IconButton(onClick = {
+                                            pending = true
+                                            onDeleteCourse(item)
+                                        }) {
                                             Icon(
                                                 Icons.Filled.Delete,
                                                 contentDescription = "حذف",
@@ -514,10 +538,16 @@ fun VideoUnitsAdminSheet(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
-                                        IconButton(onClick = { onMoveUnit(item, true) }) {
+                                        IconButton(onClick = {
+                                            pending = true
+                                            onMoveUnit(item, true)
+                                        }) {
                                             Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { onMoveUnit(item, false) }) {
+                                        IconButton(onClick = {
+                                            pending = true
+                                            onMoveUnit(item, false)
+                                        }) {
                                             Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(onClick = {
@@ -526,7 +556,10 @@ fun VideoUnitsAdminSheet(
                                         }) {
                                             Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { onDeleteUnit(item) }) {
+                                        IconButton(onClick = {
+                                            pending = true
+                                            onDeleteUnit(item)
+                                        }) {
                                             Icon(
                                                 Icons.Filled.Delete,
                                                 contentDescription = "حذف",
@@ -540,6 +573,64 @@ fun VideoUnitsAdminSheet(
                             }
                         }
                     } else {
+                        item {
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "ضيف درس جديد في «${unit.title}»",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                OutlinedTextField(
+                                    value = newLessonTitle,
+                                    onValueChange = { newLessonTitle = it },
+                                    label = { Text("اسم الدرس") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = newLessonUrl,
+                                    onValueChange = { newLessonUrl = it },
+                                    label = { Text("رابط الفيديو (يوتيوب أو رابط مباشر)") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = newLessonDuration,
+                                        onValueChange = { newLessonDuration = it },
+                                        label = { Text("المدة (اختياري)") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Button(
+                                        onClick = {
+                                            pending = true
+                                            onAddLessonToUnit(
+                                                course,
+                                                unit,
+                                                newLessonTitle,
+                                                newLessonUrl,
+                                                newLessonDuration,
+                                            )
+                                            newLessonTitle = ""
+                                            newLessonUrl = ""
+                                            newLessonDuration = ""
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.height(48.dp),
+                                    ) { Text("ضيف الدرس") }
+                                }
+                            }
+                        }
                         val lessons = videos.filter { it.unitId == unit.id }
                             .sortedWith(compareBy({ it.order }, { it.title }))
                         if (lessons.isEmpty()) {

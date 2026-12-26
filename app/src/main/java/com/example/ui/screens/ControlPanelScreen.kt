@@ -186,6 +186,7 @@ fun ControlPanelScreen(
     onMoveUnit: (VideoUnit, Boolean) -> Unit = { _, _ -> },
     onMoveLesson: (StudyVideo, Boolean) -> Unit = { _, _ -> },
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit = { _, _ -> },
+    onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onShareReport: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
@@ -228,6 +229,7 @@ fun ControlPanelScreen(
             onMoveUnit = onMoveUnit,
             onMoveLesson = onMoveLesson,
             onMoveLessonToUnit = onMoveLessonToUnit,
+            onAddLessonToUnit = onAddLessonToUnit,
             onDismiss = { showVideoUnitsAdmin = false },
             message = sheetMessage,
         )

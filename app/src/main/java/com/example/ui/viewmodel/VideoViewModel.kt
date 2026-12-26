@@ -183,7 +183,11 @@ class VideoViewModel(
         val target = if (up) index - 1 else index + 1
         if (index < 0 || target !in ordered.indices) return
         val reordered = ordered.toMutableList().apply { add(target, removeAt(index)) }
-        viewModelScope.launch { courseRepository.applyCourseOrder(reordered) }
+        viewModelScope.launch {
+            courseRepository.applyCourseOrder(reordered)
+                .onSuccess { notify("كورس: اترتب.") }
+                .onFailure { notify(userMessage(it, "تعذر ترتيب الكورسات.", "كورس")) }
+        }
     }
 
     fun deleteCourse(course: VideoCourse) {
@@ -195,6 +199,69 @@ class VideoViewModel(
             courseRepository.deleteCourse(course.id)
                 .onSuccess { notify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
                 .onFailure { notify(userMessage(it, "تعذر حذف الكورس.", "كورس")) }
+        }
+    }
+
+    /**
+     * إضافة درس جديد جوه وحدة: بيعمل الفيديو الأول (يوتيوب أو رابط مباشر)،
+     * وبعدين بيربطه بالوحدة ويحطله ترتيب في آخر الوحدة.
+     */
+    fun addLessonToUnit(
+        course: VideoCourse,
+        unit: VideoUnit,
+        title: String,
+        rawUrl: String,
+        durationLabel: String,
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.length < 2) {
+            notify("درس: اكتب اسم الدرس (حرفين على الأقل).")
+            return
+        }
+        val url = rawUrl.trim()
+        if (url.isBlank()) {
+            notify("درس: حط رابط الفيديو الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val youtubeId = YouTubeUrlHelper.extractVideoId(url)
+            val sourceType = if (!youtubeId.isNullOrBlank()) "YOUTUBE" else "DIRECT_URL"
+            val created = try {
+                withTimeout(30_000) {
+                    repository.createOrUpdateVideo(
+                        title = cleanTitle,
+                        subject = course.subject.ifBlank { "عام" },
+                        grade = "تانية بكالوريا",
+                        term = "الترم الأول",
+                        description = "",
+                        sourceType = sourceType,
+                        videoUrl = url,
+                        videoBlobId = null,
+                        youtubeId = youtubeId,
+                        thumbnailUrl = youtubeId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" },
+                        fileSizeLabel = null,
+                        durationLabel = durationLabel.trim(),
+                        published = true,
+                        createdByName = "المدرس",
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                notify("درس: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
+                return@launch
+            }
+            created.onFailure {
+                notify(userMessage(it, "تعذر إضافة الدرس.", "درس"))
+                return@launch
+            }
+            val videoId = created.getOrNull()
+            if (videoId.isNullOrBlank()) {
+                notify("درس: السيرفر مرحّش رقم الفيديو، جرّب تاني.")
+                return@launch
+            }
+            val order = currentVideos().count { it.unitId.orEmpty() == unit.id }
+            repository.setLessonPlacement(videoId, unit.id, order)
+                .onSuccess { notify("درس: اتضاف «$cleanTitle» جوه ${unit.title}.") }
+                .onFailure { notify(userMessage(it, "الدرس اتعمل بس مش اتنقل للوحدة.", "درس")) }
         }
     }
 

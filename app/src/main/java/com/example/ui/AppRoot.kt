@@ -791,6 +791,9 @@ fun AppRoot(
                     onMoveUnit = { unit, up -> videoViewModel.moveUnit(unit, up) },
                     onMoveLesson = { video, up -> videoViewModel.moveLesson(video, up) },
                     onMoveLessonToUnit = { video, unitId -> videoViewModel.moveLessonToUnit(video, unitId) },
+                    onAddLessonToUnit = { course, unit, title, url, duration ->
+                        videoViewModel.addLessonToUnit(course, unit, title, url, duration)
+                    },
                     onUpdateVideo = { video, edit, cover, removeCover, onComplete ->
                         videoViewModel.updateVideoDetails(video, edit, cover, removeCover, onComplete)
                     },
@@ -1050,6 +1053,9 @@ fun AppRoot(
                 onMoveUnit = { unit, up -> videoViewModel.moveUnit(unit, up) },
                 onMoveLesson = { video, up -> videoViewModel.moveLesson(video, up) },
                 onMoveLessonToUnit = { video, unitId -> videoViewModel.moveLessonToUnit(video, unitId) },
+                onAddLessonToUnit = { course, unit, title, url, duration ->
+                    videoViewModel.addLessonToUnit(course, unit, title, url, duration)
+                },
                 liveConfigState = liveConfigState,
                 resourcesState = resourcesState,
                 allUsersState = allUsersState,
