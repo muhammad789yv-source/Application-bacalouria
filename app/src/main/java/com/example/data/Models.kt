@@ -95,6 +95,11 @@ data class UserProfile(
     val accountStatus: String = AccountStatus.ACTIVE.name,
     val role: String = UserRole.STUDENT.name,
     val adminNote: String? = null,
+    val securityResetAtMs: Long = 0L,
+    val ownerPinSalt: String? = null,
+    val ownerPinHash: String? = null,
+    val ownerPinLength: Long = 0L,
+    val ownerPinUpdatedAtMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
@@ -857,7 +862,19 @@ object YouTubeUrlHelper {
     }
 
     fun thumbnailUrl(videoId: String): String =
-        "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
+        "https://img.youtube.com/vi/$videoId/maxresdefault.jpg"
+
+    fun thumbnailFallbackUrls(videoId: String): List<String> = listOf(
+        "https://img.youtube.com/vi/$videoId/maxresdefault.jpg",
+        "https://img.youtube.com/vi/$videoId/sddefault.jpg",
+        "https://img.youtube.com/vi/$videoId/hqdefault.jpg",
+    )
+
+    fun extractVideoIdFromThumbnailUrl(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val match = Regex("""img\.youtube\.com/vi/([A-Za-z0-9_-]{11})/""").find(url)
+        return match?.groupValues?.getOrNull(1)
+    }
 
     fun embedUrl(
         videoId: String,

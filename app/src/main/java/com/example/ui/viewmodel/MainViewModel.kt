@@ -541,6 +541,30 @@ class MainViewModel(
         }
     }
 
+    fun resetUserTwoStepSecurity(targetUserId: String) {
+        runMutation("تم إرسال أمر إيقاف القفل وتصفير رمز الحماية للمستخدم") {
+            repository.resetUserTwoStepSecurity(targetUserId)
+        }
+    }
+
+    fun setUserTwoStepPinByOwner(
+        targetUserId: String,
+        saltB64: String,
+        hashB64: String,
+        pinLength: Int,
+        updatedAtMs: Long,
+    ) {
+        runMutation("تم تعيين رمز حماية جديد ($pinLength أرقام) للمستخدم") {
+            repository.setUserTwoStepPinByOwner(
+                targetUserId = targetUserId,
+                saltB64 = saltB64,
+                hashB64 = hashB64,
+                pinLength = pinLength,
+                updatedAtMs = updatedAtMs,
+            )
+        }
+    }
+
     fun publishResource(
         subject: String,
         title: String,

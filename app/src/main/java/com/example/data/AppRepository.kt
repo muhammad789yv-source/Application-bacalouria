@@ -794,6 +794,57 @@ class AppRepository(
         }
     }
 
+    suspend fun resetUserTwoStepSecurity(targetUserId: String): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUserId)
+                .update(
+                    mapOf(
+                        "securityResetAtMs" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setUserTwoStepPinByOwner(
+        targetUserId: String,
+        saltB64: String,
+        hashB64: String,
+        pinLength: Int,
+        updatedAtMs: Long,
+    ): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUserId)
+                .update(
+                    mapOf(
+                        "ownerPinSalt" to saltB64,
+                        "ownerPinHash" to hashB64,
+                        "ownerPinLength" to pinLength.toLong(),
+                        "ownerPinUpdatedAtMs" to updatedAtMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun setUserModeratorRole(
         targetUserId: String,
         targetEmail: String?,

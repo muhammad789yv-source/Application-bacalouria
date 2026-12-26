@@ -10,9 +10,12 @@ import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,7 +48,7 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
@@ -56,6 +59,8 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +73,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -84,11 +91,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -203,6 +215,19 @@ fun VideoPlayerDialog(
     var showResumeBanner by remember(video.id) { mutableStateOf(initialResumeMs > 0L) }
     var currentPositionMs by remember(video.id) { mutableLongStateOf(initialResumeMs) }
     var totalDurationMs by remember(video.id) { mutableLongStateOf(savedProgress?.durationMs ?: 0L) }
+    var bufferedFraction by remember(video.id) { mutableFloatStateOf(0f) }
+
+    var isPlaying by remember(video.id) { mutableStateOf(true) }
+    var isBuffering by remember(video.id) { mutableStateOf(true) }
+    var isMuted by remember(video.id) { mutableStateOf(false) }
+    var hasPlayerError by remember(video.id) { mutableStateOf(false) }
+    var controlsVisible by remember(video.id) { mutableStateOf(true) }
+    var controlsInteractionNonce by remember { mutableIntStateOf(0) }
+    var isScrubbing by remember { mutableStateOf(false) }
+
+    // Double-tap animated skip feedback (-10 or +10)
+    var skipFeedbackDelta by remember { mutableIntStateOf(0) }
+    var skipFeedbackNonce by remember { mutableIntStateOf(0) }
 
     var isFullscreen by remember { mutableStateOf(false) }
     var controlsLocked by remember { mutableStateOf(false) }
@@ -224,14 +249,16 @@ fun VideoPlayerDialog(
     var reloadNonce by remember(video.id) { mutableIntStateOf(0) }
 
     val ytController = remember(video.id) { YouTubePlayerController() }
-    var exoPauseTrigger by remember { mutableIntStateOf(0) }
+    var exoPlayCommand by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
+    var exoCommandCounter by remember { mutableIntStateOf(0) }
     var exoSeekRequest by remember { mutableStateOf<Pair<Long, Int>?>(null) }
     var seekCounter by remember { mutableIntStateOf(0) }
 
     val speedOptions = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
-    val youtubeId = remember(video.youtubeId, video.videoUrl) {
+    val youtubeId = remember(video.youtubeId, video.videoUrl, video.thumbnailUrl) {
         video.youtubeId?.takeIf { it.isNotBlank() }
             ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)
+            ?: YouTubeUrlHelper.extractVideoIdFromThumbnailUrl(video.thumbnailUrl)
     }
 
     // Count view once per open
@@ -245,13 +272,40 @@ fun VideoPlayerDialog(
         }
     }
 
+    // Auto-hide custom player overlay after 3.5s while playing
+    LaunchedEffect(controlsVisible, isPlaying, isScrubbing, controlsInteractionNonce, controlsLocked) {
+        if (controlsVisible && isPlaying && !isScrubbing && !controlsLocked && !hasPlayerError) {
+            delay(3_500L)
+            controlsVisible = false
+        }
+    }
+
+    // Clear double-tap ripple pill after brief animation
+    LaunchedEffect(skipFeedbackNonce) {
+        if (skipFeedbackDelta != 0) {
+            delay(700L)
+            skipFeedbackDelta = 0
+        }
+    }
+
+    fun setPlayingState(play: Boolean) {
+        isPlaying = play
+        if (video.sourceType == "YOUTUBE") {
+            if (play) ytController.play() else ytController.pause()
+        } else {
+            exoCommandCounter++
+            exoPlayCommand = play to exoCommandCounter
+        }
+        controlsInteractionNonce++
+    }
+
     // Sleep timer countdown -> auto pause and notify
     LaunchedEffect(sleepTimerRemainingSec > 0) {
         while (sleepTimerRemainingSec > 0) {
             delay(1_000L)
             sleepTimerRemainingSec = (sleepTimerRemainingSec - 1).coerceAtLeast(0)
             if (sleepTimerRemainingSec == 0) {
-                if (video.sourceType == "YOUTUBE") ytController.pause() else exoPauseTrigger++
+                setPlayingState(false)
                 progressStore.savePosition(video.id, currentPositionMs, totalDurationMs)
                 onNotify("تم إيقاف الفيديو تلقائياً بواسطة مؤقت النوم.")
             }
@@ -263,7 +317,13 @@ fun VideoPlayerDialog(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
                 progressStore.savePosition(video.id, currentPositionMs, totalDurationMs)
-                if (video.sourceType == "YOUTUBE") ytController.pause() else exoPauseTrigger++
+                isPlaying = false
+                if (video.sourceType == "YOUTUBE") {
+                    ytController.pause()
+                } else {
+                    exoCommandCounter++
+                    exoPlayCommand = false to exoCommandCounter
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -333,30 +393,46 @@ fun VideoPlayerDialog(
 
     fun seekToMs(targetMs: Long) {
         val safeMs = targetMs.coerceAtLeast(0L)
-        currentPositionMs = safeMs
+        currentPositionMs = if (totalDurationMs > 0L) safeMs.coerceAtMost(totalDurationMs) else safeMs
         if (video.sourceType == "YOUTUBE") {
-            ytController.seekToSeconds(safeMs / 1000.0)
+            ytController.seekToSeconds(currentPositionMs / 1000.0)
         } else {
             seekCounter++
-            exoSeekRequest = safeMs to seekCounter
+            exoSeekRequest = currentPositionMs to seekCounter
         }
+        controlsInteractionNonce++
     }
 
-    fun skipBySeconds(deltaSec: Int) {
+    fun skipBySeconds(deltaSec: Int, showBadge: Boolean = false) {
         val target = (currentPositionMs + deltaSec * 1000L).coerceAtLeast(0L)
         val clamped = if (totalDurationMs > 0L) target.coerceAtMost(totalDurationMs) else target
+        currentPositionMs = clamped
         if (video.sourceType == "YOUTUBE") {
             ytController.seekBySeconds(deltaSec.toDouble())
-            currentPositionMs = clamped
         } else {
             seekToMs(clamped)
         }
+        if (showBadge) {
+            skipFeedbackDelta = deltaSec
+            skipFeedbackNonce++
+        }
+        controlsInteractionNonce++
+    }
+
+    fun cycleSpeed() {
+        val currentIdx = speedOptions.indexOfFirst { kotlin.math.abs(it - playbackSpeed) < 0.01f }
+        val next = speedOptions[(currentIdx + 1) % speedOptions.size]
+        playbackSpeed = next
+        progressStore.setPreferredSpeed(next)
+        controlsInteractionNonce++
     }
 
     val safeClose: () -> Unit = {
         progressStore.savePosition(video.id, currentPositionMs, totalDurationMs)
         onDismiss()
     }
+
+    val stageHasFatalError = hasPlayerError || loadError != null
 
     Dialog(
         onDismissRequest = { if (!controlsLocked) safeClose() },
@@ -449,7 +525,7 @@ fun VideoPlayerDialog(
                     }
                 }
 
-                // Player Stage
+                // Unified App-Owned Player Stage
                 Box(
                     modifier = if (isFullscreen) {
                         Modifier
@@ -466,8 +542,9 @@ fun VideoPlayerDialog(
                     when {
                         video.sourceType == "YOUTUBE" -> {
                             if (youtubeId.isNullOrBlank()) {
+                                hasPlayerError = true
                                 PlayerErrorOverlay(
-                                    message = "رابط يوتيوب غير صالح.",
+                                    message = "رابط الفيديو غير صالح.",
                                     onRetry = null,
                                 )
                             } else {
@@ -476,19 +553,26 @@ fun VideoPlayerDialog(
                                     startSeconds = (initialResumeMs / 1000L).toInt(),
                                     playbackSpeed = playbackSpeed,
                                     loopEnabled = loopEnabled,
+                                    isMuted = isMuted,
                                     controller = ytController,
-                                    onProgressUpdate = { posMs, durMs ->
-                                        currentPositionMs = posMs
+                                    onProgressUpdate = { posMs, durMs, buffered ->
+                                        if (!isScrubbing) currentPositionMs = posMs
                                         if (durMs > 0L) totalDurationMs = durMs
+                                        bufferedFraction = buffered
                                         progressStore.savePosition(video.id, posMs, durMs)
                                     },
+                                    onPlaybackStateChanged = { playing, buffering ->
+                                        isPlaying = playing
+                                        isBuffering = buffering
+                                    },
+                                    onHasErrorChanged = { err -> hasPlayerError = err },
                                     onVideoEnded = {
                                         progressStore.markCompleted(video.id, true)
                                     },
                                     onOpenExternal = {
                                         val startSec = (currentPositionMs / 1000L).toInt()
                                         SafeUrl.openExternalUrl(context, YouTubeUrlHelper.watchUrl(youtubeId, startSec))
-                                            .onFailure { onNotify("تعذر فتح تطبيق يوتيوب.") }
+                                            .onFailure { onNotify("تعذر فتح الرابط الخارجي.") }
                                     },
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -540,6 +624,7 @@ fun VideoPlayerDialog(
                                 }
                             }
                             if (mediaUri == null) {
+                                hasPlayerError = true
                                 PlayerErrorOverlay(
                                     message = "رابط الفيديو غير صالح أو غير آمن.",
                                     onRetry = null,
@@ -550,16 +635,20 @@ fun VideoPlayerDialog(
                                     startPositionMs = initialResumeMs,
                                     playbackSpeed = playbackSpeed,
                                     loopEnabled = loopEnabled,
-                                    pauseTrigger = exoPauseTrigger,
+                                    isMuted = isMuted,
+                                    playCommand = exoPlayCommand,
                                     seekRequest = exoSeekRequest,
-                                    isFullscreen = isFullscreen,
-                                    controlsLocked = controlsLocked,
-                                    onToggleFullscreen = { isFullscreen = !isFullscreen },
-                                    onProgressUpdate = { posMs, durMs ->
-                                        currentPositionMs = posMs
+                                    onProgressUpdate = { posMs, durMs, buffered ->
+                                        if (!isScrubbing) currentPositionMs = posMs
                                         if (durMs > 0L) totalDurationMs = durMs
+                                        bufferedFraction = buffered
                                         progressStore.savePosition(video.id, posMs, durMs)
                                     },
+                                    onPlaybackStateChanged = { playing, buffering ->
+                                        isPlaying = playing
+                                        isBuffering = buffering
+                                    },
+                                    onHasErrorChanged = { err -> hasPlayerError = err },
                                     onVideoEnded = {
                                         progressStore.markCompleted(video.id, true)
                                     },
@@ -567,6 +656,79 @@ fun VideoPlayerDialog(
                                 )
                             }
                         }
+                    }
+
+                    // Smooth HD poster cover during initial load of YouTube videos
+                    if (video.sourceType == "YOUTUBE" && !stageHasFatalError && isBuffering && currentPositionMs == initialResumeMs && !isPlaying) {
+                        StudyVideoThumbnailImage(
+                            video = video,
+                            contentDescription = video.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                        )
+                    }
+
+                    // Unified App-Owned Controls Overlay (replaces BOTH YouTube UI & stock Media3 UI)
+                    if (!isLoadingBlob && !stageHasFatalError && !controlsLocked) {
+                        CustomVideoControlsOverlay(
+                            title = video.title,
+                            isFullscreen = isFullscreen,
+                            isPlaying = isPlaying,
+                            isBuffering = isBuffering,
+                            isMuted = isMuted,
+                            loopEnabled = loopEnabled,
+                            playbackSpeed = playbackSpeed,
+                            currentPositionMs = currentPositionMs,
+                            totalDurationMs = totalDurationMs,
+                            bufferedFraction = bufferedFraction,
+                            controlsVisible = controlsVisible,
+                            skipFeedbackDelta = skipFeedbackDelta,
+                            onToggleControls = {
+                                controlsVisible = !controlsVisible
+                                controlsInteractionNonce++
+                            },
+                            onDoubleTapSkip = { delta -> skipBySeconds(delta, showBadge = true) },
+                            onTogglePlayPause = { setPlayingState(!isPlaying) },
+                            onSkipBy = { delta -> skipBySeconds(delta, showBadge = true) },
+                            onSeekStart = {
+                                isScrubbing = true
+                                controlsVisible = true
+                            },
+                            onSeekPreview = { ms -> currentPositionMs = ms },
+                            onSeekFinish = { ms ->
+                                isScrubbing = false
+                                seekToMs(ms)
+                            },
+                            onToggleMute = {
+                                isMuted = !isMuted
+                                controlsInteractionNonce++
+                            },
+                            onCycleSpeed = { cycleSpeed() },
+                            onToggleLoop = {
+                                loopEnabled = !loopEnabled
+                                controlsInteractionNonce++
+                                onNotify(if (loopEnabled) "تم تفعيل تكرار الفيديو." else "تم إيقاف التكرار.")
+                            },
+                            onLockControls = {
+                                controlsLocked = true
+                                controlsVisible = false
+                                onNotify("تم قفل أزرار المشغل.")
+                            },
+                            onQuickBookmark = {
+                                bookmarkNote = ""
+                                showBookmarkDialog = true
+                            },
+                            onToggleFullscreen = {
+                                isFullscreen = !isFullscreen
+                                controlsInteractionNonce++
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
 
                     // Shield overlay when controls are locked
@@ -578,39 +740,36 @@ fun VideoPlayerDialog(
                             contentAlignment = Alignment.TopCenter,
                         ) {
                             Surface(
-                                onClick = { controlsLocked = false },
+                                onClick = {
+                                    controlsLocked = false
+                                    controlsVisible = true
+                                },
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color.Black.copy(alpha = 0.72f),
-                                modifier = Modifier.padding(top = 10.dp),
+                                color = Color.Black.copy(alpha = 0.78f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                modifier = Modifier
+                                    .padding(top = 12.dp)
+                                    .testTag("video_unlock_controls_pill"),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = Color(0xFFFCD34D), modifier = Modifier.size(16.dp))
-                                    Text("الأزرار مقفولة — اضغط للفتح", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                                    Icon(
+                                        Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFCD34D),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        "الأزرار مقفولة — اضغط للفتح",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                    )
                                 }
                             }
-                        }
-                    }
-
-                    if (isFullscreen && !controlsLocked) {
-                        Surface(
-                            onClick = { isFullscreen = false },
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(12.dp)
-                                .testTag("video_exit_fullscreen_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.FullscreenExit,
-                                contentDescription = "خروج من ملء الشاشة",
-                                tint = Color.White,
-                                modifier = Modifier.padding(10.dp),
-                            )
                         }
                     }
                 }
@@ -695,7 +854,7 @@ fun VideoPlayerDialog(
                                         } else {
                                             formatVideoTime(currentPositionMs)
                                         },
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Ltr),
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
@@ -764,7 +923,7 @@ fun VideoPlayerDialog(
                                     }
                                 }
 
-                                // Speed Selector (now works for BOTH YouTube and ExoPlayer!)
+                                // Speed Selector (works identically across all sources)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -779,7 +938,7 @@ fun VideoPlayerDialog(
                                         items(speedOptions) { speed ->
                                             val label = if (speed == 1.0f) "1x" else "${speed}x"
                                             FilterChip(
-                                                selected = playbackSpeed == speed,
+                                                selected = kotlin.math.abs(playbackSpeed - speed) < 0.01f,
                                                 onClick = {
                                                     playbackSpeed = speed
                                                     progressStore.setPreferredSpeed(speed)
@@ -834,7 +993,7 @@ fun VideoPlayerDialog(
                                             ) {
                                                 Text(
                                                     text = formatVideoTime(bm.positionMs),
-                                                    style = MaterialTheme.typography.labelMedium,
+                                                    style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Ltr),
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -884,11 +1043,7 @@ fun VideoPlayerDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     VideoMetaBadge(
-                                        text = when (video.sourceType) {
-                                            "YOUTUBE" -> "يوتيوب"
-                                            "UPLOADED" -> "مرفوع"
-                                            else -> "رابط مباشر"
-                                        },
+                                        text = video.subject,
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                     )
@@ -988,23 +1143,6 @@ fun VideoPlayerDialog(
                                         Text("مشاركة")
                                     }
                                 }
-
-                                if (video.sourceType == "YOUTUBE" && !youtubeId.isNullOrBlank()) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            val startSec = (currentPositionMs / 1000L).toInt()
-                                            SafeUrl.openExternalUrl(context, YouTubeUrlHelper.watchUrl(youtubeId, startSec))
-                                                .onFailure { onNotify("تعذر فتح تطبيق يوتيوب.") }
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("video_open_youtube_external"),
-                                    ) {
-                                        Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("فتح في يوتيوب عند نفس الدقيقة")
-                                    }
-                                }
                             }
                         }
                     }
@@ -1072,17 +1210,397 @@ fun VideoPlayerDialog(
 }
 
 @Composable
+private fun CustomVideoControlsOverlay(
+    title: String,
+    isFullscreen: Boolean,
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    isMuted: Boolean,
+    loopEnabled: Boolean,
+    playbackSpeed: Float,
+    currentPositionMs: Long,
+    totalDurationMs: Long,
+    bufferedFraction: Float,
+    controlsVisible: Boolean,
+    skipFeedbackDelta: Int,
+    onToggleControls: () -> Unit,
+    onDoubleTapSkip: (Int) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipBy: (Int) -> Unit,
+    onSeekStart: () -> Unit,
+    onSeekPreview: (Long) -> Unit,
+    onSeekFinish: (Long) -> Unit,
+    onToggleMute: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onToggleLoop: () -> Unit,
+    onLockControls: () -> Unit,
+    onQuickBookmark: () -> Unit,
+    onToggleFullscreen: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val speedLabel = remember(playbackSpeed) {
+        if (kotlin.math.abs(playbackSpeed - 1.0f) < 0.01f) "1x" else "${playbackSpeed}x"
+    }
+    var sliderDragFraction by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+
+    val progressFraction = if (totalDurationMs > 0L) {
+        (currentPositionMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val displayedFraction = if (dragging) sliderDragFraction else progressFraction
+    val displayedMs = if (dragging && totalDurationMs > 0L) {
+        (sliderDragFraction * totalDurationMs).toLong()
+    } else {
+        currentPositionMs
+    }
+
+    Box(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onToggleControls() },
+                    onDoubleTap = { offset ->
+                        // Left half skips backward 10s, right half skips forward 10s
+                        val delta = if (offset.x < size.width / 2f) -10 else 10
+                        onDoubleTapSkip(delta)
+                    },
+                )
+            },
+    ) {
+        // Double-tap animated skip feedback pill
+        AnimatedVisibility(
+            visible = skipFeedbackDelta != 0,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(if (skipFeedbackDelta < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 28.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.3f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(
+                        imageVector = if (skipFeedbackDelta < 0) Icons.Filled.Replay10 else Icons.Filled.Forward10,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        text = if (skipFeedbackDelta < 0) "-10 ث" else "+10 ث",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+
+        // Persistent subtle buffering ring even when controls are hidden
+        if (isBuffering && !controlsVisible) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = controlsVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.65f),
+                            0.35f to Color.Black.copy(alpha = 0.18f),
+                            0.65f to Color.Black.copy(alpha = 0.22f),
+                            1.0f to Color.Black.copy(alpha = 0.85f),
+                        ),
+                    ),
+            ) {
+                // Top Mini Controls Bar
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isFullscreen) {
+                        Text(
+                            text = title,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp),
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                            modifier = Modifier.padding(start = 4.dp),
+                        ) {
+                            Text(
+                                text = "مشغل البكالوريا",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    // Speed cycle pill (48dp touch target)
+                    Box(
+                        modifier = Modifier
+                            .size(width = 52.dp, height = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onCycleSpeed)
+                            .testTag("video_overlay_speed_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.2f),
+                        ) {
+                            Text(
+                                text = speedLabel,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onToggleMute,
+                        modifier = Modifier.testTag("video_overlay_mute_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp,
+                            contentDescription = if (isMuted) "تشغيل الصوت" else "كتم الصوت",
+                            tint = Color.White,
+                        )
+                    }
+
+                    if (isFullscreen) {
+                        IconButton(onClick = onLockControls) {
+                            Icon(
+                                imageVector = Icons.Filled.LockOpen,
+                                contentDescription = "قفل الأزرار",
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                }
+
+                // Center Play / Pause + ±10s controls
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
+                    Surface(
+                        onClick = { onSkipBy(-10) },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("video_overlay_back10_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.Replay10,
+                                contentDescription = "تراجع 10 ثوانٍ",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onTogglePlayPause,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .size(62.dp)
+                            .testTag("video_overlay_play_pause_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isBuffering) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = { onSkipBy(10) },
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("video_overlay_forward10_button"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Filled.Forward10,
+                                contentDescription = "تقديم 10 ثوانٍ",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Bottom Sleek Scrubber & Actions
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        // Buffered progress track behind the slider
+                        LinearProgressIndicator(
+                            progress = { bufferedFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp)
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = Color.White.copy(alpha = 0.45f),
+                            trackColor = Color.White.copy(alpha = 0.18f),
+                        )
+                        Slider(
+                            value = displayedFraction,
+                            onValueChange = { value ->
+                                if (!dragging) {
+                                    dragging = true
+                                    onSeekStart()
+                                }
+                                sliderDragFraction = value
+                                if (totalDurationMs > 0L) {
+                                    onSeekPreview((value * totalDurationMs).toLong())
+                                }
+                            },
+                            onValueChangeFinished = {
+                                val target = (sliderDragFraction * totalDurationMs).toLong()
+                                dragging = false
+                                onSeekFinish(target)
+                            },
+                            enabled = totalDurationMs > 0L,
+                            colors = SliderDefaults.colors(
+                                thumbColor = Color.White,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = Color.Transparent,
+                                disabledThumbColor = Color.White.copy(alpha = 0.5f),
+                                disabledActiveTrackColor = Color.White.copy(alpha = 0.35f),
+                                disabledInactiveTrackColor = Color.Transparent,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("video_overlay_seek_slider"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (totalDurationMs > 0L) {
+                                "${formatVideoTime(displayedMs)} / ${formatVideoTime(totalDurationMs)}"
+                            } else {
+                                formatVideoTime(displayedMs)
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = onQuickBookmark) {
+                            Icon(
+                                Icons.Filled.BookmarkAdd,
+                                contentDescription = "إضافة علامة زمنية",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(onClick = onToggleLoop) {
+                            Icon(
+                                Icons.Filled.Repeat,
+                                contentDescription = if (loopEnabled) "إيقاف التكرار" else "تفعيل التكرار",
+                                tint = if (loopEnabled) MaterialTheme.colorScheme.primary else Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = onToggleFullscreen,
+                            modifier = Modifier.testTag("video_overlay_fullscreen_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                contentDescription = if (isFullscreen) "خروج من ملء الشاشة" else "ملء الشاشة",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExoVideoPlayerStage(
     mediaUri: Uri,
     startPositionMs: Long,
     playbackSpeed: Float,
     loopEnabled: Boolean,
-    pauseTrigger: Int,
+    isMuted: Boolean,
+    playCommand: Pair<Boolean, Int>?,
     seekRequest: Pair<Long, Int>?,
-    isFullscreen: Boolean,
-    controlsLocked: Boolean,
-    onToggleFullscreen: () -> Unit,
-    onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit,
+    onProgressUpdate: (positionMs: Long, durationMs: Long, bufferedFraction: Float) -> Unit,
+    onPlaybackStateChanged: (isPlaying: Boolean, isBuffering: Boolean) -> Unit,
+    onHasErrorChanged: (Boolean) -> Unit,
     onVideoEnded: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1098,6 +1616,10 @@ private fun ExoVideoPlayerStage(
         }
     }
 
+    LaunchedEffect(playerError) {
+        onHasErrorChanged(playerError != null)
+    }
+
     LaunchedEffect(exoPlayer, playbackSpeed) {
         exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
     }
@@ -1106,8 +1628,19 @@ private fun ExoVideoPlayerStage(
         exoPlayer.repeatMode = if (loopEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
-    LaunchedEffect(pauseTrigger) {
-        if (pauseTrigger > 0) exoPlayer.pause()
+    LaunchedEffect(exoPlayer, isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    LaunchedEffect(playCommand) {
+        playCommand?.let { (shouldPlay, _) ->
+            if (shouldPlay) {
+                if (exoPlayer.playbackState == Player.STATE_ENDED) exoPlayer.seekTo(0L)
+                exoPlayer.play()
+            } else {
+                exoPlayer.pause()
+            }
+        }
     }
 
     LaunchedEffect(seekRequest) {
@@ -1116,21 +1649,32 @@ private fun ExoVideoPlayerStage(
         }
     }
 
-    // Periodically report progress for resume playback & bookmarks
+    // Smooth progress & buffered reporting for custom overlay
     LaunchedEffect(exoPlayer) {
         while (true) {
-            delay(1_000L)
+            delay(350L)
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
+            val buffered = if (dur > 0L) {
+                (exoPlayer.bufferedPosition.coerceAtLeast(0L).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             if (pos > 0L || dur > 0L) {
-                onProgressUpdate(pos, dur)
+                onProgressUpdate(pos, dur, buffered)
             }
         }
     }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                onPlaybackStateChanged(isPlaying, exoPlayer.playbackState == Player.STATE_BUFFERING)
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
+                val buffering = playbackState == Player.STATE_BUFFERING
+                onPlaybackStateChanged(exoPlayer.isPlaying, buffering)
                 if (playbackState == Player.STATE_ENDED && !loopEnabled) {
                     onVideoEnded()
                 }
@@ -1146,13 +1690,14 @@ private fun ExoVideoPlayerStage(
                     -> "صيغة الفيديو غير مدعومة على هذا الجهاز."
                     else -> "تعذر تشغيل الفيديو (${error.errorCodeName})."
                 }
+                onPlaybackStateChanged(false, false)
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
-            if (pos > 0L) onProgressUpdate(pos, dur)
+            if (pos > 0L) onProgressUpdate(pos, dur, 0f)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
@@ -1173,8 +1718,7 @@ private fun ExoVideoPlayerStage(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         player = exoPlayer
-                        useController = !controlsLocked
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                        useController = false
                         layoutParams = FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1183,28 +1727,10 @@ private fun ExoVideoPlayerStage(
                 },
                 update = { view ->
                     if (view.player != exoPlayer) view.player = exoPlayer
-                    view.useController = !controlsLocked
+                    view.useController = false
                 },
                 modifier = Modifier.fillMaxSize(),
             )
-
-            if (!isFullscreen && !controlsLocked) {
-                Surface(
-                    onClick = onToggleFullscreen,
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.55f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Fullscreen,
-                        contentDescription = "ملء الشاشة",
-                        tint = Color.White,
-                        modifier = Modifier.padding(8.dp).size(20.dp),
-                    )
-                }
-            }
         }
     }
 }

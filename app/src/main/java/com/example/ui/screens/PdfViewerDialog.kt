@@ -5,6 +5,7 @@ import android.graphics.pdf.PdfRenderer
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -35,6 +36,9 @@ import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,7 +65,9 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.NorthEast
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.filled.ZoomIn
@@ -77,6 +83,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -267,21 +274,38 @@ private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int, targetWidthPx: 
  * المفتاح فيه عرض الرندر: صفحة اترندرت بعرض صغير متتقدّمش لطلب بعرض أكبر.
  */
 private object PdfPageCache {
-    private const val MAX_PAGES = 2
+    private const val MAX_BYTES = 28 * 1024 * 1024
 
-    private val entries = object : LinkedHashMap<String, Bitmap>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean =
-            size > MAX_PAGES
+    private val entries = object : LruCache<String, Bitmap>(MAX_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.allocationByteCount.coerceAtLeast(1)
     }
 
     private fun key(page: Int, widthPx: Int): String = "$page@${widthPx.coerceAtLeast(1) / 160}"
 
-    @Synchronized
-    fun get(page: Int, widthPx: Int): Bitmap? = entries[key(page, widthPx)]
+    fun get(page: Int, widthPx: Int): Bitmap? =
+        entries.get(key(page, widthPx))?.takeUnless { it.isRecycled }
 
-    @Synchronized
     fun put(page: Int, widthPx: Int, bitmap: Bitmap) {
-        entries[key(page, widthPx)] = bitmap
+        if (!bitmap.isRecycled) entries.put(key(page, widthPx), bitmap)
+    }
+}
+
+private object PdfThumbCache {
+    private const val MAX_BYTES = 6 * 1024 * 1024
+
+    private val entries = object : LruCache<String, Bitmap>(MAX_BYTES) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.allocationByteCount.coerceAtLeast(1)
+    }
+
+    private fun key(docKey: String, page: Int, widthPx: Int): String = "$docKey#$page@$widthPx"
+
+    fun get(docKey: String, page: Int, widthPx: Int): Bitmap? =
+        entries.get(key(docKey, page, widthPx))?.takeUnless { it.isRecycled }
+
+    fun put(docKey: String, page: Int, widthPx: Int, bitmap: Bitmap) {
+        if (!bitmap.isRecycled) entries.put(key(docKey, page, widthPx), bitmap)
     }
 }
 
@@ -388,6 +412,8 @@ fun PdfViewerDialog(
     var readTheme by remember { mutableStateOf(PdfReaderPrefs.readTheme(context)) }
     val nightMode = readTheme == PdfReadTheme.NIGHT
     var showThumbnailStrip by remember { mutableStateOf(false) }
+    var showPageGrid by remember { mutableStateOf(false) }
+    var pageRotationDegrees by remember(uri, currentPage) { mutableIntStateOf(0) }
     var renderedBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var renderedPageIndex by remember(uri) { mutableIntStateOf(-1) }
     var isLoading by remember(uri) { mutableStateOf(true) }
@@ -607,15 +633,16 @@ fun PdfViewerDialog(
             errorMessage = "الصفحة دي مش قابلة للعرض في الملف ده. اضغط على الرسالة عشان نحاول تاني."
         }
         isLoading = false
-        // بنجهّز الصفحة اللي بعدها في الخلفية، فالتقليب للأمام يبقى فوري.
+        // تجهيز الصفحة التالية والسابقة في الخلفية لتقليب فوري في الاتجاهين.
         if (baseRender) {
-            val nextIndex = targetIndex + 1
-            if (nextIndex < renderer.pageCount && PdfPageCache.get(nextIndex, targetWidthInt) == null) {
-                scope.launch(Dispatchers.IO) {
-                    renderPdfPage(renderer, nextIndex, targetWidthPx)
-                        ?.let { PdfPageCache.put(nextIndex, targetWidthInt, it) }
+            listOf(targetIndex + 1, targetIndex - 1)
+                .filter { it in 0 until renderer.pageCount && PdfPageCache.get(it, targetWidthInt) == null }
+                .forEach { neighborIndex ->
+                    scope.launch(Dispatchers.IO) {
+                        renderPdfPage(renderer, neighborIndex, targetWidthPx)
+                            ?.let { PdfPageCache.put(neighborIndex, targetWidthInt, it) }
+                    }
                 }
-            }
         }
     }
 
@@ -691,9 +718,10 @@ fun PdfViewerDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (pageCount > 0) {
+                                val pct = (((currentPage + 1).toFloat() / pageCount.toFloat()) * 100f).toInt().coerceIn(0, 100)
                                 val noteLabel = if (currentPage in annotatedPages) " • بها ملاحظات" else ""
                                 Text(
-                                    text = "صفحة ${currentPage + 1} من $pageCount$noteLabel",
+                                    text = "صفحة ${currentPage + 1} من $pageCount • $pct%$noteLabel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (currentPage in annotatedPages) {
                                         MaterialTheme.colorScheme.primary
@@ -768,6 +796,16 @@ fun PdfViewerDialog(
                         ) {
                             Icon(Icons.Filled.Close, contentDescription = "إغلاق عارض PDF")
                         }
+                    }
+                    if (pageCount > 0) {
+                        LinearProgressIndicator(
+                            progress = { ((currentPage + 1).toFloat() / pageCount.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                        )
                     }
                 }
 
@@ -1127,6 +1165,7 @@ fun PdfViewerDialog(
                                     // absoluteOffset مش offset: offset بيتقلب في الاتجاه من اليمين للشمال،
                                     // فكانت الصفحة بتتحرك عكس صباعه.
                                     .absoluteOffset { IntOffset(panOffset.x.roundToInt(), panOffset.y.roundToInt()) }
+                                    .graphicsLayer { rotationZ = pageRotationDegrees.toFloat() }
                                     .onSizeChanged { canvasBoxSize = it },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1572,6 +1611,22 @@ fun PdfViewerDialog(
                                         )
                                     }
 
+                                    IconButton(
+                                        onClick = { pageRotationDegrees = (pageRotationDegrees + 90) % 360 },
+                                        modifier = Modifier.testTag("pdf_rotate_page_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.RotateRight,
+                                            contentDescription = "تدوير الصفحة 90 درجة",
+                                            tint = if (pageRotationDegrees != 0) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
                                     if (pageCount > 1) {
                                         IconButton(
                                             onClick = { showThumbnailStrip = !showThumbnailStrip },
@@ -1585,6 +1640,17 @@ fun PdfViewerDialog(
                                                 } else {
                                                     MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { showPageGrid = true },
+                                            modifier = Modifier.testTag("pdf_page_grid_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.GridView,
+                                                contentDescription = "عرض كل الصفحات كشبكة",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
@@ -1703,10 +1769,12 @@ fun PdfViewerDialog(
                                 val thumbRenderer = rendererHolder.second
                                 if (thumbRenderer != null) {
                                     PdfThumbnailStrip(
+                                        docKey = docKey,
                                         renderer = thumbRenderer,
                                         pageCount = pageCount,
                                         currentPage = currentPage,
                                         bookmarkedPages = bookmarkedPages,
+                                        annotatedPages = annotatedPages,
                                         colorFilter = when (readTheme) {
                                             PdfReadTheme.LIGHT -> null
                                             PdfReadTheme.SEPIA -> SEPIA_PAGE_FILTER
@@ -1803,43 +1871,113 @@ fun PdfViewerDialog(
         )
     }
 
+        if (showPageGrid) {
+            val gridRenderer = rendererHolder.second
+            if (gridRenderer != null) {
+                PdfPageGridDialog(
+                    docKey = docKey,
+                    renderer = gridRenderer,
+                    pageCount = pageCount,
+                    currentPage = currentPage,
+                    bookmarkedPages = bookmarkedPages,
+                    annotatedPages = annotatedPages,
+                    colorFilter = when (readTheme) {
+                        PdfReadTheme.LIGHT -> null
+                        PdfReadTheme.SEPIA -> SEPIA_PAGE_FILTER
+                        PdfReadTheme.NIGHT -> NIGHT_PAGE_FILTER
+                    },
+                    onSelectPage = { idx ->
+                        currentPage = idx
+                        showPageGrid = false
+                    },
+                    onDismiss = { showPageGrid = false },
+                )
+            }
+        }
+
         if (showBookmarks) {
             AlertDialog(
                 onDismissRequest = { showBookmarks = false },
-                title = { Text("المراجع والانتقال", fontWeight = FontWeight.Bold) },
+                title = { Text("المراجع والانتقال السريع", fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             text = if (bookmarkedPages.isEmpty()) {
-                                "مفيش صفحات محفوظة في الملف ده. اضغط أيقونة العلامة عشان تحفظ الصفحة اللي انت فيها."
+                                "لا توجد صفحات محفوظة بعد. اضغط أيقونة العلامة لحفظ الصفحة الحالية."
                             } else {
                                 "الصفحات المحفوظة (${bookmarkedPages.size})"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        val bmRenderer = rendererHolder.second
                         bookmarkedPages.sorted().forEach { page ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                TextButton(onClick = {
+                            var miniBmp by remember(bmRenderer, docKey, page) {
+                                mutableStateOf(PdfThumbCache.get(docKey, page, 132))
+                            }
+                            LaunchedEffect(bmRenderer, docKey, page) {
+                                if (miniBmp == null && bmRenderer != null) {
+                                    miniBmp = renderPdfThumbnailCached(docKey, bmRenderer, page, 132)
+                                }
+                            }
+                            Surface(
+                                onClick = {
                                     currentPage = page.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
                                     showBookmarks = false
-                                }) {
-                                    Text("صفحة ${page + 1}")
-                                }
-                                IconButton(onClick = {
-                                    val updated = bookmarkedPages - page
-                                    bookmarkedPages = updated
-                                    PdfReaderPrefs.setBookmarks(context, docKey, updated)
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = "حذف الصفحة من المراجع",
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(34.dp)
+                                            .height(44.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.White),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (miniBmp != null) {
+                                            Image(
+                                                bitmap = miniBmp!!.asImageBitmap(),
+                                                contentDescription = "مصغرة صفحة ${page + 1}",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "صفحة ${page + 1}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (page in annotatedPages) {
+                                            Text(
+                                                text = "تحتوي على ملاحظات بالقلم",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        val updated = bookmarkedPages - page
+                                        bookmarkedPages = updated
+                                        PdfReaderPrefs.setBookmarks(context, docKey, updated)
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteOutline,
+                                            contentDescription = "حذف الصفحة من المراجع",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1854,7 +1992,7 @@ fun PdfViewerDialog(
                                 onValueChange = { value ->
                                     jumpPageText = value.filter { it.isDigit() }.take(5)
                                 },
-                                label = { Text("اذهب لصفحة") },
+                                label = { Text("اذهب لصفحة (1 - $pageCount)") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                             )
@@ -1942,12 +2080,37 @@ private fun strokeHitTest(stroke: PdfStroke, nx: Float, ny: Float): Boolean {
     }
 }
 
+private suspend fun renderPdfThumbnailCached(
+    docKey: String,
+    renderer: PdfRenderer,
+    pageIdx: Int,
+    widthPx: Int,
+): Bitmap? = withContext(Dispatchers.IO) {
+    PdfThumbCache.get(docKey, pageIdx, widthPx)?.let { return@withContext it }
+    runCatching {
+        synchronized(renderer) {
+            renderer.openPage(pageIdx).use { p ->
+                val h = (widthPx * (p.height.toFloat() / p.width.coerceAtLeast(1).toFloat()))
+                    .toInt()
+                    .coerceIn(100, 340)
+                val bmp = Bitmap.createBitmap(widthPx, h, Bitmap.Config.RGB_565)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                PdfThumbCache.put(docKey, pageIdx, widthPx, bmp)
+                bmp
+            }
+        }
+    }.getOrNull()
+}
+
 @Composable
 private fun PdfThumbnailStrip(
+    docKey: String,
     renderer: PdfRenderer,
     pageCount: Int,
     currentPage: Int,
     bookmarkedPages: Set<Int>,
+    annotatedPages: Set<Int>,
     colorFilter: ColorFilter?,
     onSelectPage: (Int) -> Unit,
 ) {
@@ -1964,24 +2127,14 @@ private fun PdfThumbnailStrip(
             items((0 until pageCount).toList(), key = { it }) { pageIdx ->
                 val isSelected = pageIdx == currentPage
                 val isBookmarked = pageIdx in bookmarkedPages
-                var thumb by remember(renderer, pageIdx) { mutableStateOf<Bitmap?>(null) }
+                val isAnnotated = pageIdx in annotatedPages
+                var thumb by remember(docKey, renderer, pageIdx) {
+                    mutableStateOf(PdfThumbCache.get(docKey, pageIdx, 132))
+                }
 
-                LaunchedEffect(renderer, pageIdx) {
-                    thumb = withContext(Dispatchers.IO) {
-                        runCatching {
-                            synchronized(renderer) {
-                                renderer.openPage(pageIdx).use { p ->
-                                    val w = 132
-                                    val h = (w * (p.height.toFloat() / p.width.coerceAtLeast(1).toFloat()))
-                                        .toInt()
-                                        .coerceIn(100, 220)
-                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
-                                    bmp.eraseColor(android.graphics.Color.WHITE)
-                                    p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    bmp
-                                }
-                            }
-                        }.getOrNull()
+                LaunchedEffect(docKey, renderer, pageIdx) {
+                    if (thumb == null) {
+                        thumb = renderPdfThumbnailCached(docKey, renderer, pageIdx, 132)
                     }
                 }
 
@@ -2029,6 +2182,16 @@ private fun PdfThumbnailStrip(
                                     .size(12.dp),
                             )
                         }
+                        if (isAnnotated) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(3.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFE11D48)),
+                            )
+                        }
                     }
                     Text(
                         text = "${pageIdx + 1}",
@@ -2036,6 +2199,150 @@ private fun PdfThumbnailStrip(
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PdfPageGridDialog(
+    docKey: String,
+    renderer: PdfRenderer,
+    pageCount: Int,
+    currentPage: Int,
+    bookmarkedPages: Set<Int>,
+    annotatedPages: Set<Int>,
+    colorFilter: ColorFilter?,
+    onSelectPage: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 2.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column {
+                            Text(
+                                text = "كل الصفحات ($pageCount)",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "اضغط على أي صفحة للانتقال المباشر",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Filled.Close, contentDescription = "إغلاق شبكة الصفحات")
+                        }
+                    }
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    gridItems((0 until pageCount).toList(), key = { "grid_$it" }) { pageIdx ->
+                        val isSelected = pageIdx == currentPage
+                        val isBookmarked = pageIdx in bookmarkedPages
+                        val isAnnotated = pageIdx in annotatedPages
+                        var thumb by remember(docKey, renderer, pageIdx) {
+                            mutableStateOf(PdfThumbCache.get(docKey, pageIdx, 220))
+                        }
+                        LaunchedEffect(docKey, renderer, pageIdx) {
+                            if (thumb == null) {
+                                thumb = renderPdfThumbnailCached(docKey, renderer, pageIdx, 220)
+                            }
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .background(MaterialTheme.colorScheme.surface)
+                                .clickable { onSelectPage(pageIdx) }
+                                .padding(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(132.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb!!.asImageBitmap(),
+                                        contentDescription = "صفحة ${pageIdx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        colorFilter = colorFilter,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                }
+                                if (isBookmarked) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bookmark,
+                                        contentDescription = "صفحة محفوظة",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .size(16.dp),
+                                    )
+                                }
+                                if (isAnnotated) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFFE11D48),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(4.dp)
+                                            .size(9.dp),
+                                    ) {}
+                                }
+                            }
+                            Text(
+                                text = "صفحة ${pageIdx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
                 }
             }
         }

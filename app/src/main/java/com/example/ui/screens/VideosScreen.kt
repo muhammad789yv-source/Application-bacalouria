@@ -75,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -86,6 +87,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Restore
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Size
 import com.example.data.BaccalaureateDefaults
 import com.example.data.FileBlobRepository
 import com.example.data.LibraryDefaults
@@ -664,11 +668,6 @@ private fun StudyVideoCard(
     onRequestDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val thumbUrl = remember(video.thumbnailUrl, video.youtubeId, video.videoUrl) {
-        video.thumbnailUrl?.takeIf { it.startsWith("http") }
-            ?: video.youtubeId?.takeIf { it.isNotBlank() }?.let { YouTubeUrlHelper.thumbnailUrl(it) }
-            ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)?.let { YouTubeUrlHelper.thumbnailUrl(it) }
-    }
     val subjectColor = BaccalaureateDefaults.subjectColor(video.subject)
 
     Card(
@@ -693,9 +692,9 @@ private fun StudyVideoCard(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!thumbUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = thumbUrl,
+                if (hasThumbnailCandidate(video)) {
+                    StudyVideoThumbnailImage(
+                        video = video,
                         contentDescription = video.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -703,7 +702,7 @@ private fun StudyVideoCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.24f)),
+                            .background(Color.Black.copy(alpha = 0.22f)),
                     )
                 }
 
@@ -1039,16 +1038,47 @@ private fun AddStudyVideoDialog(
                 )
 
                 when (modeTab) {
-                    0 -> OutlinedTextField(
-                        value = videoUrl,
-                        onValueChange = { videoUrl = it },
-                        label = { Text("رابط يوتيوب") },
-                        placeholder = { Text("https://youtu.be/...") },
-                        leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
-                        singleLine = true,
-                        enabled = !isUploading,
-                        modifier = Modifier.fillMaxWidth().testTag("add_video_url_input"),
-                    )
+                    0 -> {
+                        OutlinedTextField(
+                            value = videoUrl,
+                            onValueChange = { videoUrl = it },
+                            label = { Text("رابط يوتيوب") },
+                            placeholder = { Text("https://youtu.be/...") },
+                            leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                            singleLine = true,
+                            enabled = !isUploading,
+                            modifier = Modifier.fillMaxWidth().testTag("add_video_url_input"),
+                        )
+                        val previewYtId = remember(videoUrl) { YouTubeUrlHelper.extractVideoId(videoUrl) }
+                        if (!previewYtId.isNullOrBlank()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "معاينة الصورة عالية الدقة (HD)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(16f / 9f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                ) {
+                                    StudyVideoThumbnailImage(
+                                        video = StudyVideo(
+                                            youtubeId = previewYtId,
+                                            videoUrl = videoUrl,
+                                            sourceType = "YOUTUBE",
+                                        ),
+                                        contentDescription = "معاينة صورة الفيديو",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     1 -> OutlinedTextField(
                         value = videoUrl,
                         onValueChange = { videoUrl = it },
@@ -1198,6 +1228,84 @@ private fun AddStudyVideoDialog(
                 Text("إلغاء")
             }
         },
+    )
+}
+
+private fun resolveYouTubeIdForThumbnail(video: StudyVideo): String? =
+    video.youtubeId?.takeIf { YouTubeUrlHelper.isValidVideoId(it) }
+        ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)
+        ?: YouTubeUrlHelper.extractVideoIdFromThumbnailUrl(video.thumbnailUrl)
+
+fun hasThumbnailCandidate(video: StudyVideo): Boolean =
+    !resolveYouTubeIdForThumbnail(video).isNullOrBlank() ||
+        (!video.thumbnailUrl.isNullOrBlank() && video.thumbnailUrl.startsWith("https://"))
+
+/**
+ * Renders crisp HD 16:9 video thumbnails with automatic fallback:
+ * maxresdefault (1280x720) -> sddefault (640x480) -> hqdefault (480x360),
+ * rejecting YouTube's tiny 120x90 placeholder and cleanly cropping 4:3 letterbox bars.
+ */
+@Composable
+fun StudyVideoThumbnailImage(
+    video: StudyVideo,
+    contentDescription: String,
+    contentScale: ContentScale = ContentScale.Crop,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val candidates = remember(video.youtubeId, video.videoUrl, video.thumbnailUrl) {
+        val ytId = resolveYouTubeIdForThumbnail(video)
+        buildList {
+            if (!ytId.isNullOrBlank()) {
+                addAll(YouTubeUrlHelper.thumbnailFallbackUrls(ytId))
+            }
+            val custom = video.thumbnailUrl?.takeIf {
+                it.startsWith("https://") && !it.contains("img.youtube.com/vi/")
+            }
+            if (!custom.isNullOrBlank()) add(0, custom)
+        }.distinct()
+    }
+
+    if (candidates.isEmpty()) return
+
+    var candidateIndex by remember(candidates) { mutableIntStateOf(0) }
+    val currentUrl = candidates[candidateIndex.coerceIn(0, candidates.lastIndex)]
+    val isLetterboxed4x3 = currentUrl.endsWith("/hqdefault.jpg") || currentUrl.endsWith("/sddefault.jpg")
+
+    val request = remember(context, currentUrl) {
+        ImageRequest.Builder(context)
+            .data(currentUrl)
+            .size(Size.ORIGINAL)
+            .precision(Precision.INEXACT)
+            .crossfade(true)
+            .allowHardware(true)
+            .build()
+    }
+
+    AsyncImage(
+        model = request,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        onSuccess = { result ->
+            // YouTube returns a 120x90 grey placeholder when maxresdefault does not exist.
+            val width = result.result.drawable.intrinsicWidth
+            if (width in 1..200 && candidateIndex < candidates.lastIndex) {
+                candidateIndex++
+            }
+        },
+        onError = {
+            if (candidateIndex < candidates.lastIndex) {
+                candidateIndex++
+            }
+        },
+        modifier = modifier
+            .clip(RoundedCornerShape(0.dp))
+            .graphicsLayer {
+                if (isLetterboxed4x3) {
+                    scaleX = 1.35f
+                    scaleY = 1.35f
+                }
+            },
     )
 }
 

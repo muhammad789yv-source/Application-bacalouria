@@ -133,20 +133,20 @@ fun TwoStepLockScreen(
         }
     }
 
-    val onDigitPress: (String) -> Unit = { digit ->
-        if (cooldownSec <= 0 && enteredPin.length < 6) {
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            enteredPin += digit
-            errorMessage = null
-        }
-    }
+    val expectedLength = secState.pinLength
+    val maxDigits = if (expectedLength in 4..6) expectedLength else 6
+    val minSubmitDigits = if (expectedLength in 4..6) expectedLength else 4
 
-    val onSubmitPin: () -> Unit = {
+    val tryVerifyPin: (String) -> Unit = { candidate ->
         if (cooldownSec > 0) {
             errorMessage = "حاول مجدداً بعد $cooldownSec ثانية."
-        } else if (enteredPin.length < 4) {
-            errorMessage = "أدخل 4 إلى 6 أرقام على الأقل."
-        } else if (security.verifyPin(enteredPin)) {
+        } else if (candidate.length < minSubmitDigits) {
+            errorMessage = if (expectedLength in 4..6) {
+                "أدخل $expectedLength أرقام."
+            } else {
+                "أدخل رمز PIN (4 إلى 6 أرقام)."
+            }
+        } else if (security.verifyPin(candidate)) {
             onUnlocked()
         } else {
             enteredPin = ""
@@ -159,6 +159,20 @@ fun TwoStepLockScreen(
             }
         }
     }
+
+    val onDigitPress: (String) -> Unit = { digit ->
+        if (cooldownSec <= 0 && enteredPin.length < maxDigits) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            val next = enteredPin + digit
+            enteredPin = next
+            errorMessage = null
+            if (expectedLength in 4..6 && next.length == expectedLength) {
+                tryVerifyPin(next)
+            }
+        }
+    }
+
+    val onSubmitPin: () -> Unit = { tryVerifyPin(enteredPin) }
 
     Box(
         modifier = Modifier
@@ -230,13 +244,13 @@ fun TwoStepLockScreen(
             }
 
             if (secState.hasPin) {
-                // Masked PIN indicator dots
+                // Masked PIN indicator dots (shows exact 6 or 4 slots matching user's PIN)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(vertical = 4.dp),
                 ) {
-                    val slots = maxOf(4, enteredPin.length)
+                    val slots = if (expectedLength in 4..6) expectedLength else 6
                     repeat(slots) { idx ->
                         val filled = idx < enteredPin.length
                         Surface(
@@ -273,9 +287,15 @@ fun TwoStepLockScreen(
                     )
                 } else {
                     Text(
-                        text = "الخطوة 2: أدخل رمز PIN الخاص بالتطبيق",
+                        text = when (expectedLength) {
+                            6 -> "الخطوة 2: أدخل رمز PIN المكون من 6 أرقام"
+                            5 -> "الخطوة 2: أدخل رمز PIN المكون من 5 أرقام"
+                            4 -> "الخطوة 2: أدخل رمز PIN المكون من 4 أرقام"
+                            else -> "الخطوة 2: أدخل رمز PIN (4 أو 6 أرقام)"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.86f),
+                        textAlign = TextAlign.Center,
                     )
                 }
 
@@ -343,7 +363,7 @@ fun TwoStepLockScreen(
                         }
                         Button(
                             onClick = onSubmitPin,
-                            enabled = cooldownSec <= 0 && enteredPin.length >= 4,
+                            enabled = cooldownSec <= 0 && enteredPin.length >= minSubmitDigits,
                             shape = CircleShape,
                             modifier = Modifier
                                 .size(68.dp)

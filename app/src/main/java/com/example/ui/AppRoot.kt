@@ -1010,6 +1010,10 @@ fun AppRoot(
                     mainViewModel.setUserModeratorRole(uid, email, name, makeMod)
                 },
                 onDeleteUserRecord = { uid -> mainViewModel.deleteUserAccountRecord(uid) },
+                onResetUserTwoStep = { uid -> mainViewModel.resetUserTwoStepSecurity(uid) },
+                onSetUserTwoStepPin = { uid, salt, hash, len, updatedAt ->
+                    mainViewModel.setUserTwoStepPinByOwner(uid, salt, hash, len, updatedAt)
+                },
                 onUpdateReportStatus = { id, status -> communityViewModel.updateReportStatus(id, status) },
                 onDeleteReport = { id -> communityViewModel.deleteReport(id) },
                 onDeleteReportedContent = { report ->

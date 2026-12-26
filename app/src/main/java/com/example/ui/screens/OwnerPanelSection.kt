@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
@@ -25,7 +26,9 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
@@ -33,6 +36,10 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.example.utils.AppSecurityManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -118,6 +125,8 @@ fun OwnerPanelSection(
     onUpdateUserNote: (userId: String, note: String) -> Unit,
     onSetUserModerator: (userId: String, email: String?, name: String, makeModerator: Boolean) -> Unit,
     onDeleteUserRecord: (userId: String) -> Unit,
+    onResetUserTwoStep: (userId: String) -> Unit = {},
+    onSetUserTwoStepPin: (userId: String, saltB64: String, hashB64: String, pinLength: Int, updatedAtMs: Long) -> Unit = { _, _, _, _, _ -> },
     onUpdateReportStatus: (reportId: String, status: String) -> Unit,
     onDeleteReport: (reportId: String) -> Unit,
     onDeleteReportedContent: (ForumReport) -> Unit,
@@ -471,6 +480,8 @@ fun OwnerPanelSection(
                         onUpdateNote = onUpdateUserNote,
                         onSetModerator = onSetUserModerator,
                         onDeleteUser = onDeleteUserRecord,
+                        onResetUserTwoStep = onResetUserTwoStep,
+                        onSetUserTwoStepPin = onSetUserTwoStepPin,
                     )
 
                     2 -> OwnerReportsManager(
@@ -534,11 +545,15 @@ private fun OwnerUsersManager(
     onUpdateNote: (String, String) -> Unit,
     onSetModerator: (String, String?, String, Boolean) -> Unit,
     onDeleteUser: (String) -> Unit,
+    onResetUserTwoStep: (String) -> Unit,
+    onSetUserTwoStepPin: (String, String, String, Int, Long) -> Unit,
 ) {
+    val context = LocalContext.current
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("ALL") }
     var noteTarget by remember { mutableStateOf<UserProfile?>(null) }
     var deleteTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var securityTarget by remember { mutableStateOf<UserProfile?>(null) }
 
     when (allUsersState) {
         UiState.Loading -> Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -711,6 +726,18 @@ private fun OwnerUsersManager(
                                         }
                                         if (isPrimaryOwner) {
                                             item {
+                                                OutlinedButton(
+                                                    onClick = { securityTarget = user },
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("owner_user_security_${user.userId}"),
+                                                ) {
+                                                    Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("رمز الحماية", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                            item {
                                                 IconButton(onClick = { deleteTarget = user }) {
                                                     Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف سجل الحساب", tint = MaterialTheme.colorScheme.error)
                                                 }
@@ -769,6 +796,131 @@ private fun OwnerUsersManager(
             },
             dismissButton = {
                 TextButton(onClick = { deleteTarget = null }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    securityTarget?.let { user ->
+        var selectedLen by remember(user.userId) { mutableIntStateOf(6) }
+        var pinInput by remember(user.userId) { mutableStateOf("") }
+        var pinConfirm by remember(user.userId) { mutableStateOf("") }
+        var pinError by remember(user.userId) { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { securityTarget = null },
+            title = { Text("إدارة حماية: ${user.displayName}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "تسجيل الدخول الأساسي يتم عبر حساب Google، ولا يمكن لأي تطبيق تغيير كلمة مرور Google نفسها. يمكنك هنا كمالك تصفير أو تعيين رمز الحماية بخطوتين (PIN) الخاص بالتطبيق لهذا المستخدم عن بُعد.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            onResetUserTwoStep(user.userId)
+                            securityTarget = null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("owner_reset_user_two_step_button"),
+                    ) {
+                        Icon(Icons.Filled.LockReset, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("إيقاف القفل وتصفير الرمز عن بُعد")
+                    }
+
+                    HorizontalDivider()
+
+                    Text(
+                        text = "أو تعيين رمز حماية جديد مشفّر:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(6 to "6 أرقام", 4 to "4 أرقام").forEach { (len, label) ->
+                            FilterChip(
+                                selected = selectedLen == len,
+                                onClick = {
+                                    selectedLen = len
+                                    if (pinInput.length > len) pinInput = pinInput.take(len)
+                                    if (pinConfirm.length > len) pinConfirm = pinConfirm.take(len)
+                                    pinError = null
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = {
+                            if (it.length <= selectedLen) {
+                                pinInput = it.filter { c -> c.isDigit() }
+                                pinError = null
+                            }
+                        },
+                        label = { Text("الرمز الجديد ($selectedLen أرقام)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_new_user_pin_input"),
+                    )
+                    OutlinedTextField(
+                        value = pinConfirm,
+                        onValueChange = {
+                            if (it.length <= selectedLen) {
+                                pinConfirm = it.filter { c -> c.isDigit() }
+                                pinError = null
+                            }
+                        },
+                        label = { Text("تأكيد الرمز ($selectedLen أرقام)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_confirm_user_pin_input"),
+                    )
+                    pinError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when {
+                            pinInput.length != selectedLen -> pinError = "أدخل $selectedLen أرقام بالضبط."
+                            pinInput != pinConfirm -> pinError = "الرمزان غير متطابقين."
+                            else -> {
+                                val payload = AppSecurityManager.get(context).createOwnerPinPayload(pinInput)
+                                if (payload != null) {
+                                    onSetUserTwoStepPin(
+                                        user.userId,
+                                        payload.saltB64,
+                                        payload.hashB64,
+                                        payload.pinLength,
+                                        payload.updatedAtMs,
+                                    )
+                                    securityTarget = null
+                                } else {
+                                    pinError = "تعذر تشفير الرمز، حاول مرة أخرى."
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("owner_save_user_pin_button"),
+                ) { Text("تعيين الرمز") }
+            },
+            dismissButton = {
+                TextButton(onClick = { securityTarget = null }) { Text("إغلاق") }
             },
         )
     }

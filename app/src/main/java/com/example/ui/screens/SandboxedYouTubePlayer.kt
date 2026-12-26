@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,11 +52,30 @@ import com.example.data.YouTubeUrlHelper
 import com.example.utils.SafeUrl
 
 /**
- * Controller handle allowing Compose controls (speed, loop, skip, bookmark jump, pause)
- * to drive the YouTube IFrame Player API safely without untrusted string interpolation.
+ * Controller handle allowing the app's own unified Compose video controls
+ * (play/pause, seekbar, ±10s, mute, speed, loop) to drive the YouTube IFrame Player API
+ * without displaying YouTube's built-in control chrome.
  */
 class YouTubePlayerController {
     internal var webView: WebView? = null
+
+    fun play() {
+        webView?.post {
+            webView?.evaluateJavascript("if(window.ytPlay){window.ytPlay();}", null)
+        }
+    }
+
+    fun pause() {
+        webView?.post {
+            webView?.evaluateJavascript("if(window.ytPause){window.ytPause();}", null)
+        }
+    }
+
+    fun setMuted(muted: Boolean) {
+        webView?.post {
+            webView?.evaluateJavascript("if(window.ytSetMuted){window.ytSetMuted($muted);}", null)
+        }
+    }
 
     fun seekToSeconds(seconds: Double) {
         val safe = seconds.coerceAtLeast(0.0)
@@ -84,17 +102,11 @@ class YouTubePlayerController {
             webView?.evaluateJavascript("if(window.ytSetLoop){window.ytSetLoop($enabled);}", null)
         }
     }
-
-    fun pause() {
-        webView?.post {
-            webView?.evaluateJavascript("if(window.ytPause){window.ytPause();}", null)
-        }
-    }
 }
 
 private class YouTubeBridge(
     private val onReadyCallback: () -> Unit,
-    private val onProgressCallback: (Long, Long) -> Unit,
+    private val onProgressCallback: (Long, Long, Float) -> Unit,
     private val onStateCallback: (Int) -> Unit,
     private val onErrorCallback: (Int) -> Unit,
 ) {
@@ -104,9 +116,10 @@ private class YouTubeBridge(
     }
 
     @JavascriptInterface
-    fun onProgress(currentSec: Double, durationSec: Double) {
+    fun onProgress(currentSec: Double, durationSec: Double, loadedFraction: Double) {
         if (currentSec.isFinite() && durationSec.isFinite() && currentSec >= 0.0 && durationSec >= 0.0) {
-            onProgressCallback((currentSec * 1000.0).toLong(), (durationSec * 1000.0).toLong())
+            val safeBuf = if (loadedFraction.isFinite()) loadedFraction.toFloat().coerceIn(0f, 1f) else 0f
+            onProgressCallback((currentSec * 1000.0).toLong(), (durationSec * 1000.0).toLong(), safeBuf)
         }
     }
 
@@ -122,12 +135,14 @@ private class YouTubeBridge(
 }
 
 /**
- * Hardened YouTube IFrame Player API wrapper that resolves Error 153 ("Video player configuration error")
- * by serving the embed inside an HTTPS app-package base URL with a strict-origin-when-cross-origin
- * Referer policy and matching `origin` parameter.
+ * Chromeless YouTube IFrame Player API engine driven strictly by our app's own Compose controls.
  *
- * Also supports automatic fallback from `youtube-nocookie.com` to `youtube.com`, resume playback,
- * speed/loop control, and safe link isolation.
+ * Security & Compliance:
+ * - Never scrapes or extracts raw YouTube streams.
+ * - Uses `controls: 0, fs: 0, modestbranding: 1, rel: 0, iv_load_policy: 3, disablekb: 1, playsinline: 1`
+ *   plus `pointer-events: none` on the iframe so YouTube's built-in HUD never steals touches.
+ * - Resolves Error 153 with HTTPS package origin + `strict-origin-when-cross-origin` Referer
+ *   and automatic `youtube-nocookie.com` -> `youtube.com` fallback.
  */
 @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
 @Composable
@@ -136,8 +151,11 @@ fun SandboxedYouTubePlayer(
     startSeconds: Int,
     playbackSpeed: Float,
     loopEnabled: Boolean,
+    isMuted: Boolean,
     controller: YouTubePlayerController,
-    onProgressUpdate: (positionMs: Long, durationMs: Long) -> Unit,
+    onProgressUpdate: (positionMs: Long, durationMs: Long, bufferedFraction: Float) -> Unit,
+    onPlaybackStateChanged: (isPlaying: Boolean, isBuffering: Boolean) -> Unit,
+    onHasErrorChanged: (Boolean) -> Unit,
     onVideoEnded: () -> Unit,
     onOpenExternal: () -> Unit,
     modifier: Modifier = Modifier,
@@ -148,6 +166,7 @@ fun SandboxedYouTubePlayer(
     }
 
     if (safeVideoId == null) {
+        LaunchedEffect(Unit) { onHasErrorChanged(true) }
         Box(
             modifier = modifier.background(Color.Black),
             contentAlignment = Alignment.Center,
@@ -161,7 +180,6 @@ fun SandboxedYouTubePlayer(
         return
     }
 
-    // Automatic host fallback (nocookie -> standard youtube.com) solves regional/embed Error 153/150 edge cases
     var useStandardHost by remember(safeVideoId) { mutableStateOf(false) }
     var retryNonce by remember(safeVideoId) { mutableIntStateOf(0) }
     var isReady by remember(safeVideoId, useStandardHost, retryNonce) { mutableStateOf(false) }
@@ -170,7 +188,10 @@ fun SandboxedYouTubePlayer(
     var customView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    // App package origin strictly matches HTTPS format required by YouTube Error 153 policy
+    LaunchedEffect(fatalErrorCode) {
+        onHasErrorChanged(fatalErrorCode != null)
+    }
+
     val safeOrigin = remember(context) {
         val pkg = context.packageName.lowercase().filter { it.isLetterOrDigit() || it == '.' || it == '-' }
             .ifBlank { "baccalaureate.app" }
@@ -195,6 +216,8 @@ fun SandboxedYouTubePlayer(
               height: 100%;
               background: #000;
               overflow: hidden;
+              user-select: none;
+              -webkit-user-select: none;
             }
             #player, iframe {
               position: fixed;
@@ -202,6 +225,7 @@ fun SandboxedYouTubePlayer(
               width: 100% !important;
               height: 100% !important;
               border: 0;
+              pointer-events: none;
             }
           </style>
         </head>
@@ -219,14 +243,28 @@ fun SandboxedYouTubePlayer(
                   if (ytPlayer && typeof ytPlayer.getCurrentTime === 'function') {
                     var t = ytPlayer.getCurrentTime() || 0;
                     var d = ytPlayer.getDuration() || 0;
+                    var b = (typeof ytPlayer.getVideoLoadedFraction === 'function')
+                      ? (ytPlayer.getVideoLoadedFraction() || 0) : 0;
                     if (window.AndroidYT && isFinite(t) && isFinite(d)) {
-                      window.AndroidYT.onProgress(t, d);
+                      window.AndroidYT.onProgress(t, d, isFinite(b) ? b : 0);
                     }
                   }
                 } catch (e) {}
-              }, 1000);
+              }, 350);
             }
 
+            window.ytPlay = function() {
+              try { if (ytPlayer) ytPlayer.playVideo(); } catch (e) {}
+            };
+            window.ytPause = function() {
+              try { if (ytPlayer) ytPlayer.pauseVideo(); } catch (e) {}
+            };
+            window.ytSetMuted = function(muted) {
+              try {
+                if (!ytPlayer) return;
+                if (muted) ytPlayer.mute(); else ytPlayer.unMute();
+              } catch (e) {}
+            };
             window.ytSeekTo = function(sec) {
               try { if (ytPlayer) ytPlayer.seekTo(sec, true); } catch (e) {}
             };
@@ -247,9 +285,6 @@ fun SandboxedYouTubePlayer(
             window.ytSetLoop = function(enabled) {
               loopOn = !!enabled;
             };
-            window.ytPause = function() {
-              try { if (ytPlayer) ytPlayer.pauseVideo(); } catch (e) {}
-            };
 
             function onYouTubeIframeAPIReady() {
               try {
@@ -261,24 +296,29 @@ fun SandboxedYouTubePlayer(
                   playerVars: {
                     autoplay: 1,
                     playsinline: 1,
+                    controls: 0,
                     rel: 0,
                     modestbranding: 1,
-                    fs: 1,
+                    iv_load_policy: 3,
+                    cc_load_policy: 0,
+                    disablekb: 1,
+                    fs: 0,
                     start: $startParam,
                     origin: '$safeOrigin',
                     widget_referrer: '$safeOrigin',
                     enablejsapi: 1
                   },
                   events: {
-                    onReady: function(event) {
+                    onReady: function() {
                       try {
                         var iframe = ytPlayer.getIframe();
                         if (iframe) {
                           iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-                          iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share');
-                          iframe.setAttribute('allowfullscreen', 'true');
+                          iframe.setAttribute('allow', 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture');
                         }
                         ytPlayer.setPlaybackRate(${playbackSpeed.coerceIn(0.5f, 2.0f)});
+                        if (${if (isMuted) "true" else "false"}) ytPlayer.mute(); else ytPlayer.unMute();
+                        ytPlayer.playVideo();
                       } catch (e) {}
                       if (window.AndroidYT) window.AndroidYT.onReady();
                       startPolling();
@@ -300,7 +340,6 @@ fun SandboxedYouTubePlayer(
               }
             }
 
-            // Load YouTube IFrame API asynchronously
             var tag = document.createElement('script');
             tag.src = 'https://www.youtube.com/iframe_api';
             tag.onerror = function() {
@@ -321,6 +360,8 @@ fun SandboxedYouTubePlayer(
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             setBackgroundColor(android.graphics.Color.BLACK)
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -347,23 +388,35 @@ fun SandboxedYouTubePlayer(
                         post {
                             isReady = true
                             fatalErrorCode = null
+                            onPlaybackStateChanged(true, false)
                         }
                     },
-                    onProgressCallback = { posMs, durMs ->
-                        post { onProgressUpdate(posMs, durMs) }
+                    onProgressCallback = { posMs, durMs, buffered ->
+                        post { onProgressUpdate(posMs, durMs, buffered) }
                     },
                     onStateCallback = { state ->
-                        if (state == 0 && !loopEnabled) {
-                            post { onVideoEnded() }
+                        post {
+                            when (state) {
+                                1 -> onPlaybackStateChanged(true, false) // PLAYING
+                                2 -> onPlaybackStateChanged(false, false) // PAUSED
+                                3 -> onPlaybackStateChanged(true, true) // BUFFERING
+                                0 -> { // ENDED
+                                    if (!loopEnabled) {
+                                        onPlaybackStateChanged(false, false)
+                                        onVideoEnded()
+                                    }
+                                }
+                                -1, 5 -> onPlaybackStateChanged(false, false) // UNSTARTED / CUED
+                            }
                         }
                     },
                     onErrorCallback = { code ->
                         post {
-                            // Auto-fallback from youtube-nocookie to standard youtube.com once for Error 153 / 150
                             if (!useStandardHost && (code == 153 || code == 150 || code == 101)) {
                                 useStandardHost = true
                             } else {
                                 fatalErrorCode = code
+                                onPlaybackStateChanged(false, false)
                             }
                         }
                     },
@@ -392,7 +445,10 @@ fun SandboxedYouTubePlayer(
                     error: WebResourceError?,
                 ) {
                     if (request?.isForMainFrame == true) {
-                        post { fatalErrorCode = -2 }
+                        post {
+                            fatalErrorCode = -2
+                            onPlaybackStateChanged(false, false)
+                        }
                     }
                 }
             }
@@ -430,6 +486,10 @@ fun SandboxedYouTubePlayer(
         if (isReady) controller.setLoop(loopEnabled)
     }
 
+    LaunchedEffect(isMuted, isReady) {
+        if (isReady) controller.setMuted(isMuted)
+    }
+
     DisposableEffect(webView) {
         onDispose {
             if (controller.webView === webView) controller.webView = null
@@ -456,35 +516,24 @@ fun SandboxedYouTubePlayer(
             )
         }
 
-        if (!isReady && fatalErrorCode == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.65f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator(color = Color.White)
-            }
-        }
-
         fatalErrorCode?.let { errCode ->
             val errTitle = when (errCode) {
-                153 -> "خطأ تهيئة مشغل يوتيوب (153)"
-                101, 150 -> "صاحب القناة منع التضمين داخل التطبيقات"
+                153 -> "خطأ تهيئة تشغيل الفيديو (153)"
+                101, 150 -> "المصدر منع التشغيل المضمّن داخل التطبيق"
                 100 -> "الفيديو غير متاح أو تم حذفه"
-                -2 -> "تعذر الاتصال بخوادم يوتيوب"
+                -2 -> "تعذر الاتصال بمصدر الفيديو"
                 else -> "تعذر تشغيل الفيديو داخل المشغل (رمز $errCode)"
             }
             val errBody = when (errCode) {
-                153 -> "جرّب إعادة التحميل أو افتح الدرس مباشرة في تطبيق يوتيوب للمتابعة من نفس الدقيقة."
-                101, 150 -> "هذا الدرس يعمل مباشرة في تطبيق يوتيوب الرسمي بضغطة واحدة."
+                153 -> "جرّب إعادة المحاولة أو افتح الدرس مؤقتاً في المتصدر الخارجي للمتابعة من نفس الدقيقة."
+                101, 150 -> "يمكنك فتح هذا الدرس مباشرة خارج التطبيق بضغطة واحدة."
                 -2 -> "تأكد من اتصالك بالإنترنت ثم أعد المحاولة."
-                else -> "يمكنك إعادة المحاولة أو فتح الفيديو في يوتيوب."
+                else -> "يمكنك إعادة المحاولة أو فتح الرابط الخارجي."
             }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color(0xE6080D1A))
+                    .background(Color(0xF0080D1A))
                     .padding(20.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -527,7 +576,7 @@ fun SandboxedYouTubePlayer(
                         Button(onClick = onOpenExternal) {
                             Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("فتح في يوتيوب")
+                            Text("فتح الرابط")
                         }
                     }
                 }

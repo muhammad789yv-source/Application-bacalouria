@@ -76,6 +76,7 @@ fun TwoStepSettingsCard(
     val deviceLockAvailable = remember(context) { security.isDeviceCredentialAvailable(context) }
 
     var showPinDialog by remember { mutableStateOf(false) }
+    var selectedPinLength by remember { mutableStateOf(6) }
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf<String?>(null) }
@@ -165,6 +166,46 @@ fun TwoStepSettingsCard(
                 )
             }
 
+            if (secState.pausedForUserChoice) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "تم إيقاف التحقق بخطوتين مؤقتاً بعد الإصلاح",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Text(
+                            text = "تم إصلاح عرض عدد أرقام الرمز (6 أو 4 أرقام). يمكنك الآن ترك القفل متوقفاً أو إعادة تفعيله باختيارك.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { security.dismissPausedBanner() }) {
+                                Text("إبقاء متوقفاً")
+                            }
+                            TextButton(onClick = {
+                                selectedPinLength = if (secState.pinLength == 4) 4 else 6
+                                newPin = ""
+                                confirmPin = ""
+                                pinError = null
+                                showPinDialog = true
+                            }) {
+                                Text("إعادة التعيين والتفعيل", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Step 1 Badge + Activity Log
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -208,30 +249,50 @@ fun TwoStepSettingsCard(
             HorizontalDivider()
 
             // Step 2: PIN
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Filled.Pin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("رمز PIN للتطبيق (4–6 أرقام)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = if (secState.hasPin) "محمي بتشفير PBKDF2-SHA256 مع حظر تصاعدي للمحاولات" else "غير مُعيّن بعد",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        newPin = ""
-                        confirmPin = ""
-                        pinError = null
-                        showPinDialog = true
-                    },
-                    modifier = Modifier.testTag("two_step_set_pin_button"),
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(if (secState.hasPin) "تغيير" else "تعيين")
+                    Icon(Icons.Filled.Pin, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        val pinTitle = when (secState.pinLength) {
+                            6 -> "رمز PIN للتطبيق (6 أرقام)"
+                            5 -> "رمز PIN للتطبيق (5 أرقام)"
+                            4 -> "رمز PIN للتطبيق (4 أرقام)"
+                            else -> "رمز PIN للتطبيق (4 أو 6 أرقام)"
+                        }
+                        Text(pinTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (secState.hasPin) "محمي بتشفير PBKDF2-SHA256 مع حظر تصاعدي للمحاولات" else "غير مُعيّن بعد — اختياري تماماً",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            selectedPinLength = if (secState.pinLength == 4) 4 else 6
+                            newPin = ""
+                            confirmPin = ""
+                            pinError = null
+                            showPinDialog = true
+                        },
+                        modifier = Modifier.testTag("two_step_set_pin_button"),
+                    ) {
+                        Text(if (secState.hasPin) "تغيير" else "تعيين")
+                    }
+                }
+                if (secState.hasPin) {
+                    TextButton(
+                        onClick = {
+                            security.clearPinAndDisable()
+                            onNotify("تم حذف رمز الحماية وإيقاف التحقق بخطوتين.")
+                        },
+                        modifier = Modifier.align(Alignment.End),
+                    ) {
+                        Text("إلغاء وحذف الرمز نهائياً", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
 
@@ -383,10 +444,34 @@ fun TwoStepSettingsCard(
             title = { Text(if (secState.hasPin) "تغيير رمز PIN" else "تعيين رمز PIN") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "اختر طول رمز الحماية:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(6 to "6 أرقام (موصى به)", 4 to "4 أرقام").forEach { (len, label) ->
+                            FilterChip(
+                                selected = selectedPinLength == len,
+                                onClick = {
+                                    selectedPinLength = len
+                                    if (newPin.length > len) newPin = newPin.take(len)
+                                    if (confirmPin.length > len) confirmPin = confirmPin.take(len)
+                                    pinError = null
+                                },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = newPin,
-                        onValueChange = { if (it.length <= 6) newPin = it.filter { c -> c.isDigit() } },
-                        label = { Text("الرمز الجديد (4–6 أرقام)") },
+                        onValueChange = {
+                            if (it.length <= selectedPinLength) {
+                                newPin = it.filter { c -> c.isDigit() }
+                                pinError = null
+                            }
+                        },
+                        label = { Text("الرمز الجديد ($selectedPinLength أرقام)") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
@@ -394,8 +479,13 @@ fun TwoStepSettingsCard(
                     )
                     OutlinedTextField(
                         value = confirmPin,
-                        onValueChange = { if (it.length <= 6) confirmPin = it.filter { c -> c.isDigit() } },
-                        label = { Text("تأكيد الرمز") },
+                        onValueChange = {
+                            if (it.length <= selectedPinLength) {
+                                confirmPin = it.filter { c -> c.isDigit() }
+                                pinError = null
+                            }
+                        },
+                        label = { Text("تأكيد الرمز ($selectedPinLength أرقام)") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
@@ -410,13 +500,13 @@ fun TwoStepSettingsCard(
                 Button(
                     onClick = {
                         when {
-                            newPin.length !in 4..6 -> pinError = "يجب أن يكون الرمز من 4 إلى 6 أرقام."
+                            newPin.length != selectedPinLength -> pinError = "يجب أن يتكون الرمز من $selectedPinLength أرقام بالضبط."
                             newPin != confirmPin -> pinError = "الرمزان غير متطابقين."
                             else -> {
                                 security.setPin(newPin)
                                 security.setEnabled(true)
                                 showPinDialog = false
-                                onNotify("تم حفظ رمز PIN وتفعيل التحقق بخطوتين.")
+                                onNotify("تم حفظ رمز PIN ($selectedPinLength أرقام) وتفعيل التحقق بخطوتين.")
                             }
                         }
                     },

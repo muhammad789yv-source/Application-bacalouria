@@ -34,9 +34,11 @@ import com.example.utils.AppSecurityManager
 import com.example.utils.StudyNotificationManager
 import com.example.utils.ThemeModePreference
 import com.example.utils.configureAppCheck
+import android.widget.Toast
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.firestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -171,6 +173,34 @@ private fun AppContent(
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    // Listen to own profile doc so owner remote PIN reset/replacement works even on the lock screen
+    val activeUid = currentUser?.uid
+    DisposableEffect(activeUid) {
+        if (activeUid.isNullOrBlank()) {
+            return@DisposableEffect onDispose {}
+        }
+        val reg = Firebase.firestore.collection("users").document(activeUid)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists()) return@addSnapshotListener
+                val resetAt = snap.getLong("securityResetAtMs") ?: 0L
+                val salt = snap.getString("ownerPinSalt")
+                val hash = snap.getString("ownerPinHash")
+                val len = snap.getLong("ownerPinLength") ?: 0L
+                val updatedAt = snap.getLong("ownerPinUpdatedAtMs") ?: 0L
+                val msg = security.applyOwnerSecuritySync(
+                    securityResetAtMs = resetAt,
+                    ownerPinSalt = salt,
+                    ownerPinHash = hash,
+                    ownerPinLength = len,
+                    ownerPinUpdatedAtMs = updatedAt,
+                )
+                if (!msg.isNullOrBlank()) {
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        onDispose { reg.remove() }
     }
 
     // Real lifecycle lock & notification evaluation on background / foreground transitions

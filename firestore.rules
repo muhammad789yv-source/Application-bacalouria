@@ -86,6 +86,11 @@ service cloud.firestore {
         (!('accountStatus' in data) || data.accountStatus in ['ACTIVE', 'MUTED', 'BANNED']) &&
         (!('role' in data) || data.role in ['STUDENT', 'MODERATOR', 'OWNER']) &&
         (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+        (!('securityResetAtMs' in data) || (data.securityResetAtMs is int && data.securityResetAtMs >= 0)) &&
+        (!('ownerPinSalt' in data) || (data.ownerPinSalt is string && data.ownerPinSalt.size() <= 64)) &&
+        (!('ownerPinHash' in data) || (data.ownerPinHash is string && data.ownerPinHash.size() <= 128)) &&
+        (!('ownerPinLength' in data) || (data.ownerPinLength is int && data.ownerPinLength >= 4 && data.ownerPinLength <= 6)) &&
+        (!('ownerPinUpdatedAtMs' in data) || (data.ownerPinUpdatedAtMs is int && data.ownerPinUpdatedAtMs >= 0)) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -400,9 +405,9 @@ service cloud.firestore {
           // Admin / Owner can moderate account status and admin notes
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'updatedAt'])) ||
-          // Primary owner can additionally assign/revoke roles
+          // Primary owner can additionally assign/revoke roles and manage remote app security PIN reset/hash
           (isPrimaryOwner() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'role', 'adminNote', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'role', 'adminNote', 'securityResetAtMs', 'ownerPinSalt', 'ownerPinHash', 'ownerPinLength', 'ownerPinUpdatedAtMs', 'updatedAt']))
         );
 
       allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(userId);

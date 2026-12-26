@@ -13,9 +13,17 @@ import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
+data class OwnerPinPayload(
+    val saltB64: String,
+    val hashB64: String,
+    val pinLength: Int,
+    val updatedAtMs: Long,
+)
+
 data class TwoStepSecurityState(
     val enabled: Boolean = false,
     val hasPin: Boolean = false,
+    val pinLength: Int = 0, // 4, 6, or 0 for legacy PIN whose exact length was not stored
     val deviceLockEnabled: Boolean = false,
     val relockOnBackground: Boolean = false,
     val autoLockTimeoutSeconds: Int = 0, // 0 = immediate
@@ -26,13 +34,14 @@ data class TwoStepSecurityState(
     val lastUnlockTimeMs: Long = 0L,
     val lastUnlockMethod: String = "",
     val usesStrongKdf: Boolean = true,
+    val pausedForUserChoice: Boolean = false,
 )
 
 /**
  * Hardened local Step-2 security manager layered on top of Google Sign-In (Step 1).
  * Uses PBKDF2WithHmacSHA256 (65,536 iterations, 128-bit random salt, constant-time verify),
- * escalating brute-force lockouts, configurable background auto-lock timeout, and one-time
- * hashed recovery codes with transparent migration from legacy SHA-256 hashes.
+ * explicit PIN length tracking (4 or 6 digits), escalating brute-force lockouts,
+ * one-time hashed recovery codes, and owner-authorized remote PIN reset/replacement.
  */
 class AppSecurityManager private constructor(context: Context) {
 
@@ -47,11 +56,33 @@ class AppSecurityManager private constructor(context: Context) {
     @Volatile
     private var suppressNextBgNote: Boolean = false
 
+    init {
+        runOneTimePauseMigrationIfNeeded()
+    }
+
     private val _state = MutableStateFlow(readState())
     val state: StateFlow<TwoStepSecurityState> = _state.asStateFlow()
 
     private val _isLocked = MutableStateFlow(computeShouldLockInitially())
     val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
+
+    /**
+     * One-time safe pause so users affected by the old 4-dot display bug are never locked out
+     * and can freely choose whether to re-enable 2-step verification with 4 or 6 digits.
+     */
+    private fun runOneTimePauseMigrationIfNeeded() {
+        if (prefs.getBoolean(KEY_PAUSED_MIGRATION_V2, false)) return
+        val hadActiveLock = prefs.getBoolean(KEY_ENABLED, false)
+        val editor = prefs.edit().putBoolean(KEY_PAUSED_MIGRATION_V2, true)
+        if (hadActiveLock) {
+            editor.putBoolean(KEY_ENABLED, false)
+            editor.putBoolean(KEY_PAUSED_BANNER, true)
+            editor.putInt(KEY_FAILED_ATTEMPTS, 0)
+            editor.putInt(KEY_LOCKOUT_TIER, 0)
+            editor.putLong(KEY_LOCKED_UNTIL, 0L)
+        }
+        editor.apply()
+    }
 
     private fun computeShouldLockInitially(): Boolean {
         val st = readState()
@@ -61,9 +92,12 @@ class AppSecurityManager private constructor(context: Context) {
     private fun readState(): TwoStepSecurityState {
         val codesSet = prefs.getStringSet(KEY_BACKUP_HASHES, emptySet()).orEmpty()
         val pinAlgo = prefs.getString(KEY_PIN_ALGO, ALGO_SHA256)
+        val hasPin = !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
+        val storedLen = prefs.getInt(KEY_PIN_LENGTH, 0).let { if (it in 4..6) it else 0 }
         return TwoStepSecurityState(
             enabled = prefs.getBoolean(KEY_ENABLED, false),
-            hasPin = !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank(),
+            hasPin = hasPin,
+            pinLength = if (hasPin) storedLen else 0,
             deviceLockEnabled = prefs.getBoolean(KEY_DEVICE_LOCK, false),
             relockOnBackground = prefs.getBoolean(KEY_RELOCK_BG, false),
             autoLockTimeoutSeconds = prefs.getInt(KEY_AUTO_LOCK_SEC, 0),
@@ -73,7 +107,8 @@ class AppSecurityManager private constructor(context: Context) {
             lockedUntilMillis = prefs.getLong(KEY_LOCKED_UNTIL, 0L),
             lastUnlockTimeMs = prefs.getLong(KEY_LAST_UNLOCK_MS, 0L),
             lastUnlockMethod = prefs.getString(KEY_LAST_UNLOCK_METHOD, "").orEmpty(),
-            usesStrongKdf = pinAlgo == ALGO_PBKDF2 || prefs.getString(KEY_PIN_HASH, null).isNullOrBlank(),
+            usesStrongKdf = pinAlgo == ALGO_PBKDF2 || !hasPin,
+            pausedForUserChoice = prefs.getBoolean(KEY_PAUSED_BANNER, false),
         )
     }
 
@@ -115,6 +150,11 @@ class AppSecurityManager private constructor(context: Context) {
         return km?.isDeviceSecure == true
     }
 
+    fun dismissPausedBanner() {
+        prefs.edit().putBoolean(KEY_PAUSED_BANNER, false).apply()
+        publish()
+    }
+
     fun setPin(rawPin: String): Boolean {
         val clean = rawPin.filter { it.isDigit() }
         if (clean.length !in 4..6) return false
@@ -124,6 +164,8 @@ class AppSecurityManager private constructor(context: Context) {
             .putString(KEY_PIN_SALT, salt)
             .putString(KEY_PIN_HASH, hash)
             .putString(KEY_PIN_ALGO, ALGO_PBKDF2)
+            .putInt(KEY_PIN_LENGTH, clean.length)
+            .putBoolean(KEY_PAUSED_BANNER, false)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .putInt(KEY_LOCKOUT_TIER, 0)
             .putLong(KEY_LOCKED_UNTIL, 0L)
@@ -132,13 +174,88 @@ class AppSecurityManager private constructor(context: Context) {
         return true
     }
 
+    /** Hashes a new 4–6 digit PIN using PBKDF2WithHmacSHA256 for owner-authorized sync. */
+    fun createOwnerPinPayload(rawPin: String): OwnerPinPayload? {
+        val clean = rawPin.filter { it.isDigit() }
+        if (clean.length !in 4..6) return null
+        val salt = generateSalt()
+        val hash = hashPbkdf2(clean, salt)
+        return OwnerPinPayload(
+            saltB64 = salt,
+            hashB64 = hash,
+            pinLength = clean.length,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * Applies remote owner security actions (reset/disable OR owner-set temporary PIN).
+     * Works safely even if the device is currently on TwoStepLockScreen.
+     */
+    fun applyOwnerSecuritySync(
+        securityResetAtMs: Long,
+        ownerPinSalt: String?,
+        ownerPinHash: String?,
+        ownerPinLength: Long,
+        ownerPinUpdatedAtMs: Long,
+    ): String? {
+        var feedback: String? = null
+        val lastResetApplied = prefs.getLong(KEY_LAST_OWNER_RESET_MS, 0L)
+        if (securityResetAtMs > 0L && securityResetAtMs > lastResetApplied) {
+            prefs.edit()
+                .putLong(KEY_LAST_OWNER_RESET_MS, securityResetAtMs)
+                .putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_DEVICE_LOCK, false)
+                .putBoolean(KEY_PAUSED_BANNER, false)
+                .remove(KEY_PIN_SALT)
+                .remove(KEY_PIN_HASH)
+                .remove(KEY_PIN_ALGO)
+                .remove(KEY_PIN_LENGTH)
+                .putInt(KEY_FAILED_ATTEMPTS, 0)
+                .putInt(KEY_LOCKOUT_TIER, 0)
+                .putLong(KEY_LOCKED_UNTIL, 0L)
+                .apply()
+            _isLocked.value = false
+            feedback = "تم تصفير رمز الحماية وفك القفل بواسطة مالك التطبيق."
+        }
+
+        val lastOwnerPinApplied = prefs.getLong(KEY_LAST_OWNER_PIN_MS, 0L)
+        val validLength = ownerPinLength.toInt()
+        if (ownerPinUpdatedAtMs > 0L &&
+            ownerPinUpdatedAtMs > lastOwnerPinApplied &&
+            ownerPinUpdatedAtMs >= securityResetAtMs &&
+            !ownerPinSalt.isNullOrBlank() &&
+            !ownerPinHash.isNullOrBlank() &&
+            validLength in 4..6
+        ) {
+            prefs.edit()
+                .putLong(KEY_LAST_OWNER_PIN_MS, ownerPinUpdatedAtMs)
+                .putString(KEY_PIN_SALT, ownerPinSalt)
+                .putString(KEY_PIN_HASH, ownerPinHash)
+                .putString(KEY_PIN_ALGO, ALGO_PBKDF2)
+                .putInt(KEY_PIN_LENGTH, validLength)
+                .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_PAUSED_BANNER, false)
+                .putInt(KEY_FAILED_ATTEMPTS, 0)
+                .putInt(KEY_LOCKOUT_TIER, 0)
+                .putLong(KEY_LOCKED_UNTIL, 0L)
+                .apply()
+            feedback = "تم تعيين رمز حماية جديد ($validLength أرقام) من قِبل مالك التطبيق."
+        }
+
+        if (feedback != null) publish()
+        return feedback
+    }
+
     fun clearPinAndDisable() {
         prefs.edit()
             .putBoolean(KEY_ENABLED, false)
             .putBoolean(KEY_DEVICE_LOCK, false)
+            .putBoolean(KEY_PAUSED_BANNER, false)
             .remove(KEY_PIN_SALT)
             .remove(KEY_PIN_HASH)
             .remove(KEY_PIN_ALGO)
+            .remove(KEY_PIN_LENGTH)
             .remove(KEY_BACKUP_SALT)
             .remove(KEY_BACKUP_HASHES)
             .remove(KEY_BACKUP_ALGO)
@@ -153,7 +270,9 @@ class AppSecurityManager private constructor(context: Context) {
     fun setEnabled(enabled: Boolean): Boolean {
         val st = readState()
         if (enabled && !st.hasPin && !st.deviceLockEnabled) return false
-        val editor = prefs.edit().putBoolean(KEY_ENABLED, enabled)
+        val editor = prefs.edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .putBoolean(KEY_PAUSED_BANNER, false)
         if (enabled && !prefs.contains(KEY_RELOCK_BG)) {
             editor.putBoolean(KEY_RELOCK_BG, true)
         }
@@ -196,7 +315,6 @@ class AppSecurityManager private constructor(context: Context) {
         publish()
     }
 
-    /** Records monotonic time when app enters background (tamper-resistant against clock edits). */
     fun noteEnteredBackground() {
         if (suppressNextBgNote) {
             suppressNextBgNote = false
@@ -205,7 +323,6 @@ class AppSecurityManager private constructor(context: Context) {
         backgroundEnteredElapsedMs = SystemClock.elapsedRealtime()
     }
 
-    /** Returns true if app should re-lock when returning from background. */
     fun shouldRelockOnForeground(): Boolean {
         val st = readState()
         if (!st.enabled || (!st.hasPin && !st.deviceLockEnabled)) return false
@@ -280,16 +397,16 @@ class AppSecurityManager private constructor(context: Context) {
 
         val actual = if (algo == ALGO_PBKDF2) hashPbkdf2(clean, salt) else hashLegacySha256(clean, salt)
         return if (constantTimeEquals(actual, expected)) {
-            // Seamless upgrade from legacy SHA-256 to PBKDF2 on successful unlock
+            // Upgrade legacy SHA-256 hash and store exact verified PIN length for future unlocks
+            val editor = prefs.edit().putInt(KEY_PIN_LENGTH, clean.length)
             if (algo != ALGO_PBKDF2) {
                 val upgradedSalt = generateSalt()
                 val upgradedHash = hashPbkdf2(clean, upgradedSalt)
-                prefs.edit()
-                    .putString(KEY_PIN_SALT, upgradedSalt)
-                    .putString(KEY_PIN_HASH, upgradedHash)
-                    .putString(KEY_PIN_ALGO, ALGO_PBKDF2)
-                    .apply()
+                editor.putString(KEY_PIN_SALT, upgradedSalt)
+                editor.putString(KEY_PIN_HASH, upgradedHash)
+                editor.putString(KEY_PIN_ALGO, ALGO_PBKDF2)
             }
+            editor.apply()
             recordUnlock("رمز PIN")
             true
         } else {
@@ -302,10 +419,6 @@ class AppSecurityManager private constructor(context: Context) {
         recordUnlock("البصمة / قفل الجهاز")
     }
 
-    /**
-     * Generates 6 fresh random recovery codes (e.g. A4K9-M2P7) and stores only PBKDF2 salted hashes.
-     * Returns the plaintext list once so the user can save or copy them.
-     */
     fun generateBackupCodes(): List<String> {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val plainCodes = List(6) {
@@ -363,6 +476,7 @@ class AppSecurityManager private constructor(context: Context) {
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_PIN_ALGO = "pin_algo"
+        private const val KEY_PIN_LENGTH = "pin_length"
         private const val KEY_DEVICE_LOCK = "device_lock_enabled"
         private const val KEY_RELOCK_BG = "relock_on_background"
         private const val KEY_AUTO_LOCK_SEC = "auto_lock_timeout_sec"
@@ -374,6 +488,10 @@ class AppSecurityManager private constructor(context: Context) {
         private const val KEY_LOCKED_UNTIL = "locked_until"
         private const val KEY_LAST_UNLOCK_MS = "last_unlock_ms"
         private const val KEY_LAST_UNLOCK_METHOD = "last_unlock_method"
+        private const val KEY_PAUSED_MIGRATION_V2 = "paused_migration_v2"
+        private const val KEY_PAUSED_BANNER = "paused_banner_v2"
+        private const val KEY_LAST_OWNER_RESET_MS = "last_owner_reset_ms"
+        private const val KEY_LAST_OWNER_PIN_MS = "last_owner_pin_ms"
 
         private const val ALGO_SHA256 = "SHA256"
         private const val ALGO_PBKDF2 = "PBKDF2_HMAC_SHA256"
