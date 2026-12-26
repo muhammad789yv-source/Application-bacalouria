@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -198,6 +199,13 @@ fun VideosScreen(
     // null = قايمة الكورسات، وإلا اسم المادة اللي فاتحة جواها الوحدات والدروس.
     var selectedCourse by remember { mutableStateOf<String?>(null) }
     var selectedCourseId by remember { mutableStateOf<String?>(null) }
+    // تصميم شاشة الكورس: قسم ظاهر (الوحدات / عن الكورس) ووحدة مفتوحة.
+    var courseSection by remember { mutableStateOf(0) }
+    var expandedUnitKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(selectedCourseId) {
+        courseSection = 0
+        expandedUnitKey = units.firstOrNull { it.courseId == selectedCourseId }?.id
+    }
     var showUnitsAdmin by remember { mutableStateOf(false) }
     var savingEdit by remember { mutableStateOf(false) }
     // عشان القوايم تتحدّث أول ما يضيف مادة جديدة من شيت التعديل.
@@ -683,53 +691,84 @@ fun VideosScreen(
                             } else {
                                 val courseUnits = units.filter { it.courseId == activeCourse.id }.sortedBy { it.order }
                                 val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
-                                item(key = "course_header") {
-                                    CourseHeaderBar(
-                                        subject = activeCourse.title,
+                                item(key = "course_hero") {
+                                    CourseHeroBanner(
+                                        title = activeCourse.title,
+                                        subtitle = activeCourse.subject,
+                                        description = activeCourse.description,
                                         unitCount = courseUnits.size,
                                         lessonCount = courseVideos.size,
+                                        coverUrl = activeCourse.coverUrl,
+                                        coverData = activeCourse.coverData,
+                                        coverKey = activeCourse.id,
                                         onBack = { selectedCourseId = null },
                                     )
                                 }
-                                if (activeCourse.description.isNotBlank()) {
-                                    item(key = "course_description") {
-                                        Text(
-                                            text = activeCourse.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                        )
-                                    }
+                                item(key = "course_instructor") {
+                                    InstructorCard(
+                                        name = "فريق بكلوريا",
+                                        bio = "متابعة الكورس والرد على أسئلة الطلاب",
+                                    )
                                 }
-                                groupVideosByUnit(courseVideos, courseUnits).forEach { (unit, lessons) ->
-                                    item(key = "unit_${unit?.id ?: "loose"}") {
-                                        UnitSectionHeader(
-                                            title = unit?.title ?: "دروس من غير وحدة",
-                                            count = lessons.size,
-                                        )
-                                    }
-                                    items(lessons, key = { it.id }) { video ->
-                                        StudyVideoCard(
-                                            video = video.copy(
-                                                thumbnailUrl = catalogCovers[video.id]
-                                                    ?.takeIf { it.isNotBlank() }
-                                                    ?: video.thumbnailUrl,
-                                            ),
-                                            isLiked = currentUserId in video.likedBy,
-                                            canManage = isAdmin || video.createdBy == currentUserId,
-                                            watchProgress = progressMap[video.id],
-                                            onPlay = { activeVideo = video },
-                                            onToggleLike = { onToggleLike(video) },
-                                            onShare = {
-                                                shareStudyVideo(context, video).onFailure {
-                                                    onNotify("تعذر فتح نافذة المشاركة.")
-                                                }
-                                            },
-                                            onTogglePublished = { onTogglePublished(video) },
-                                            onEdit = { editingVideo = video },
-                                            onRequestDelete = { pendingDeleteVideo = video },
+                                item(key = "course_nav") {
+                                    CourseSectionNav(
+                                        selected = courseSection,
+                                        onSelect = { courseSection = it },
+                                    )
+                                }
+                                if (courseSection == 1) {
+                                    item(key = "course_about") {
+                                        Column(
                                             modifier = Modifier.padding(horizontal = 16.dp),
-                                        )
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = activeCourse.description.ifBlank { "مفيش وصف للكورس لحد دلوقتي." },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            Text(
+                                                text = "المادة: ${activeCourse.subject.ifBlank { "عام" }}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                text = "${courseUnits.size} وحدة • ${courseVideos.size} درس",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    groupVideosByUnit(courseVideos, courseUnits).forEach { (unit, lessons) ->
+                                        val unitKey = unit?.id ?: "loose"
+                                        val expanded = expandedUnitKey == unitKey
+                                        item(key = "unit_$unitKey") {
+                                            UnitAccordionHeader(
+                                                title = unit?.title ?: "دروس من غير وحدة",
+                                                count = lessons.size,
+                                                expanded = expanded,
+                                                onClick = {
+                                                    expandedUnitKey = if (expanded) null else unitKey
+                                                },
+                                            )
+                                        }
+                                        if (expanded) {
+                                            itemsIndexed(lessons, key = { _, video -> video.id }) { index, video ->
+                                                val progress = progressMap[video.id]
+                                                LessonListRow(
+                                                    index = index + 1,
+                                                    title = video.title,
+                                                    durationLabel = video.durationLabel,
+                                                    progressLabel = if (progress != null && progress.canResume) {
+                                                        "وقفت عند ${formatVideoTime(progress.positionMs)}"
+                                                    } else {
+                                                        ""
+                                                    },
+                                                    onClick = { activeVideo = video },
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
