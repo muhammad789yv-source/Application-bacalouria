@@ -836,6 +836,9 @@ data class StudyVideo(
     val likedBy: List<String> = emptyList(),
     val createdBy: String = "",
     val createdByName: String = "",
+    /** الوحدة اللي الدرس جواها (video_units)، وترتيبه جوه الوحدة. */
+    val unitId: String? = null,
+    val order: Int = 0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )

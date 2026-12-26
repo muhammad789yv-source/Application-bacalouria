@@ -95,6 +95,8 @@ import com.example.data.BaccalaureateDefaults
 import com.example.data.FileBlobRepository
 import com.example.data.LibraryDefaults
 import com.example.data.StudyVideo
+import com.example.data.VideoUnit
+import com.example.data.groupVideosByUnit
 import com.example.data.UiState
 import com.example.data.YouTubeUrlHelper
 import com.example.ui.theme.HeroGradientEnd
@@ -149,6 +151,7 @@ fun VideosScreen(
     onTogglePublished: (StudyVideo) -> Unit,
     onDeleteVideo: (StudyVideo) -> Unit,
     catalogCovers: Map<String, String> = emptyMap(),
+    units: List<VideoUnit> = emptyList(),
     onUpdateVideo: (
         StudyVideo,
         VideoAdminApi.VideoEdit,
@@ -171,6 +174,8 @@ fun VideosScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var pendingDeleteVideo by remember { mutableStateOf<StudyVideo?>(null) }
     var editingVideo by remember { mutableStateOf<StudyVideo?>(null) }
+    // null = قايمة الكورسات، وإلا اسم المادة اللي فاتحة جواها الوحدات والدروس.
+    var selectedCourse by remember { mutableStateOf<String?>(null) }
     var savingEdit by remember { mutableStateOf(false) }
     // عشان القوايم تتحدّث أول ما يضيف مادة جديدة من شيت التعديل.
     var subjectsVersion by remember { mutableIntStateOf(0) }
@@ -584,7 +589,41 @@ fun VideosScreen(
                             }
                         }
                     } else {
-                        items(filtered, key = { it.id }) { video ->
+                        val course = selectedCourse
+                        if (course == null) {
+                            // قايمة الكورسات: كارت لكل مادة مع غلاف أول فيديو عنده غلاف.
+                            val bySubject = filtered.groupBy { it.subject.ifBlank { "عام" } }
+                            items(bySubject.entries.toList(), key = { it.key }) { entry ->
+                                CourseCard(
+                                    subject = entry.key,
+                                    lessonCount = entry.value.size,
+                                    coverUrl = entry.value.firstNotNullOfOrNull { v ->
+                                        catalogCovers[v.id]?.takeIf { it.isNotBlank() }
+                                            ?: v.thumbnailUrl?.takeIf { it.isNotBlank() }
+                                    },
+                                    onClick = { selectedCourse = entry.key },
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                )
+                            }
+                        } else {
+                            val courseVideos = filtered.filter { it.subject.ifBlank { "عام" } == course }
+                            val courseUnits = units.filter { it.subject == course }
+                            item(key = "course_header") {
+                                CourseHeaderBar(
+                                    subject = course,
+                                    unitCount = courseUnits.size,
+                                    lessonCount = courseVideos.size,
+                                    onBack = { selectedCourse = null },
+                                )
+                            }
+                            groupVideosByUnit(courseVideos, courseUnits).forEach { (unit, lessons) ->
+                                item(key = "unit_${unit?.id ?: "loose"}") {
+                                    UnitSectionHeader(
+                                        title = unit?.title ?: "دروس من غير وحدة",
+                                        count = lessons.size,
+                                    )
+                                }
+                                items(lessons, key = { it.id }) { video ->
                             StudyVideoCard(
                                 // غلاف الكتالوج (cu) بياخد الأولوية لو موجود.
                                 video = video.copy(
@@ -607,6 +646,8 @@ fun VideosScreen(
                                 onRequestDelete = { pendingDeleteVideo = video },
                                 modifier = Modifier.padding(horizontal = 16.dp),
                             )
+                                }
+                            }
                         }
                     }
                 }

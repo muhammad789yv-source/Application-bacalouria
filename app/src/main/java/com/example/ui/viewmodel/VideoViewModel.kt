@@ -7,7 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
 import com.example.data.BookCoverCatalog
+import com.google.firebase.Firebase
+import com.google.firebase.firestore.firestore
 import com.example.data.VideoAdminApi
+import com.example.data.VideoCourseRepository
+import com.example.data.VideoUnit
 import com.example.utils.CoverImageEncoder
 import com.example.data.UiState
 import com.example.data.VideoRepository
@@ -46,9 +50,23 @@ class VideoViewModel(
     private val _catalogCovers = MutableStateFlow<Map<String, String>>(emptyMap())
     val catalogCovers: StateFlow<Map<String, String>> = _catalogCovers.asStateFlow()
 
+    private val _units = MutableStateFlow<List<VideoUnit>>(emptyList())
+    val units: StateFlow<List<VideoUnit>> = _units.asStateFlow()
+    private var unitsJob: Job? = null
+
     init {
         startObserving(isAdmin = false)
         refreshCatalogCovers()
+        observeUnits()
+    }
+
+    private fun observeUnits() {
+        unitsJob?.cancel()
+        unitsJob = viewModelScope.launch {
+            runCatching {
+                VideoCourseRepository.create(Firebase.firestore).observeUnits().collect { list -> _units.value = list }
+            }
+        }
     }
 
     fun refreshCatalogCovers() {
