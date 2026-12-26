@@ -370,7 +370,7 @@ fun LibraryScreen(
             val tabItems = remember(allBooks.size, savedIds.size, localPdfs.size) {
                 listOf(
                     Triple(0, "المكتبة (${allBooks.size})", Icons.Filled.LibraryBooks),
-                    Triple(1, "محفوظاتي (${savedIds.size})", Icons.Filled.Bookmark),
+                    Triple(1, "المحفوظة من المكتبة (${savedIds.size})", Icons.Filled.Bookmark),
                     Triple(2, "جهازي (${localPdfs.size})", Icons.Filled.FolderOpen),
                     Triple(3, "مكتبة بوتي", Icons.Filled.Send),
                 )

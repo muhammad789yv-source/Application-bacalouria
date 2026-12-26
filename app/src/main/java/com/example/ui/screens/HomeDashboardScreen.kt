@@ -117,6 +117,7 @@ fun HomeDashboardScreen(
     onGoToLibrary: () -> Unit = {},
     onGoToVideos: () -> Unit = {},
     onGoToWhiteboard: () -> Unit = {},
+    onGoToSavedItems: () -> Unit = {},
     onGoToAiTutor: () -> Unit,
     onGoToFocus: () -> Unit,
     onGoToControlPanel: () -> Unit,
@@ -690,6 +691,9 @@ fun HomeDashboardScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+
+                    // محفوظاتي: ملاحظات وصور وتسجيلات صوتية محفوظة على الجهاز
+                    SavedItemsHomeCard(onClick = onGoToSavedItems)
 
                     // Featured Interactive Teacher Whiteboard Card
                     Surface(

@@ -104,6 +104,7 @@ import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NotificationsScreen
+import com.example.ui.screens.SavedItemsScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UserProfileScreen
@@ -439,6 +440,7 @@ fun AppRoot(
     }
     var showChallenges by remember { mutableStateOf(false) }
     var showWhiteboard by remember { mutableStateOf(false) }
+    var showSavedItems by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
@@ -454,6 +456,18 @@ fun AppRoot(
     if (showWhiteboard) {
         WhiteboardScreen(
             onBack = { showWhiteboard = false },
+            onNotify = { msg ->
+                mainViewModel.showMessage(msg)
+                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
+        return
+    }
+
+    // «محفوظاتي»: ملاحظات وصور وتسجيلات على الجهاز — شاشة كاملة فوق التطبيق.
+    if (showSavedItems) {
+        SavedItemsScreen(
+            onBack = { showSavedItems = false },
             onNotify = { msg ->
                 mainViewModel.showMessage(msg)
                 android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
@@ -631,6 +645,7 @@ fun AppRoot(
                 onGoToLibrary = { currentTab = AppTab.LIBRARY },
                 onGoToVideos = { currentTab = AppTab.VIDEOS },
                 onGoToWhiteboard = { showWhiteboard = true },
+                onGoToSavedItems = { showSavedItems = true },
                 onGoToAiTutor = { currentTab = AppTab.AI },
                 onGoToFocus = { currentTab = AppTab.FOCUS },
                 onGoToControlPanel = { currentTab = AppTab.CONTROL },
