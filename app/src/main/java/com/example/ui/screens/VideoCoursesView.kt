@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.BaccalaureateDefaults
+import com.example.ui.components.StableCoverImage
 
 /**
  * شكل الكورسات للطالب: مادة ← وحدات ← دروس.
@@ -54,6 +55,7 @@ fun CourseCard(
     modifier: Modifier = Modifier,
     subtitle: String = "",
     coverData: String = "",
+    coverKey: String = "",
 ) {
     val accent = BaccalaureateDefaults.subjectColor(subject)
     Card(
@@ -80,39 +82,21 @@ fun CourseCard(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                val coverBitmap = if (coverData.isNotBlank()) {
-                    androidx.compose.runtime.remember(coverData) {
-                        runCatching {
-                            val bytes = android.util.Base64.decode(coverData, android.util.Base64.DEFAULT)
-                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                ?.asImageBitmap()
-                        }.getOrNull()
-                    }
-                } else {
-                    null
-                }
-                if (coverBitmap != null) {
-                    androidx.compose.foundation.Image(
-                        bitmap = coverBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else if (!coverUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = coverUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.PlayCircle,
-                        contentDescription = null,
-                        tint = androidx.compose.ui.graphics.Color.White,
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
+                StableCoverImage(
+                    coverKey = coverKey.ifBlank { subject },
+                    coverUrl = coverUrl.orEmpty(),
+                    coverData = coverData,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    fallback = {
+                        Icon(
+                            imageVector = Icons.Filled.PlayCircle,
+                            contentDescription = null,
+                            tint = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.size(30.dp),
+                        )
+                    },
+                )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(

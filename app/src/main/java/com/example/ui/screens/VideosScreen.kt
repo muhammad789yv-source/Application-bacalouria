@@ -111,6 +111,7 @@ import com.example.utils.CoverImageEncoder
 import com.example.utils.VideoProgressStore
 import com.example.utils.VideoSubjectsStore
 import com.example.data.VideoAdminApi
+import com.example.ui.components.StableCoverImage
 import com.example.utils.VideoWatchProgress
 import com.example.utils.formatVideoTime
 
@@ -673,6 +674,7 @@ fun VideosScreen(
                                         lessonCount = courseVideos.size,
                                         coverUrl = item.coverUrl.takeIf { it.isNotBlank() },
                                         coverData = item.coverData,
+                                        coverKey = item.id,
                                         subtitle = item.subject,
                                         onClick = { selectedCourseId = item.id },
                                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -1646,26 +1648,21 @@ private fun LastWatchedCard(
                     .background(Brush.linearGradient(listOf(HeroGradientStart, HeroGradientEnd)), coverShape),
                 contentAlignment = Alignment.Center,
             ) {
-                when {
-                    coverBitmap != null -> androidx.compose.foundation.Image(
-                        bitmap = coverBitmap,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    coverModel.isNotBlank() -> AsyncImage(
-                        model = coverModel,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    else -> Icon(
-                        imageVector = Icons.Filled.PlayCircle,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
+                StableCoverImage(
+                    coverKey = entry.videoId,
+                    coverUrl = entry.coverUrl.ifBlank { courseCoverUrl },
+                    coverData = courseCoverData,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    fallback = {
+                        Icon(
+                            imageVector = Icons.Filled.PlayCircle,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    },
+                )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(

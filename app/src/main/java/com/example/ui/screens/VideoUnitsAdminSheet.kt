@@ -70,6 +70,7 @@ import coil.compose.AsyncImage
 import com.example.data.StudyVideo
 import com.example.data.VideoCourse
 import com.example.data.VideoUnit
+import com.example.ui.components.StableCoverImage
 import com.example.utils.CoverImageEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -369,36 +370,20 @@ fun VideoUnitsAdminSheet(
                                             .clip(RoundedCornerShape(12.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        val cover = item.coverData
-                                        if (cover.isNotBlank()) {
-                                            val bmp = remember(item.id, cover) {
-                                                runCatching {
-                                                    val bytes = android.util.Base64.decode(cover, android.util.Base64.DEFAULT)
-                                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                                }.getOrNull()
-                                            }
-                                            if (bmp != null) {
-                                                androidx.compose.foundation.Image(
-                                                    bitmap = bmp,
-                                                    contentDescription = null,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.size(52.dp),
-                                                )
-                                            }
-                                        } else if (item.coverUrl.isNotBlank()) {
-                                            AsyncImage(
-                                                model = item.coverUrl,
-                                                contentDescription = null,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.size(52.dp),
-                                            )
-                                        } else {
-                                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
-                                                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                                    Text("ك", fontWeight = FontWeight.Bold)
+                                        StableCoverImage(
+                                            coverKey = item.id,
+                                            coverUrl = item.coverUrl,
+                                            coverData = item.coverData,
+                                            contentDescription = null,
+                                            modifier = Modifier.fillMaxSize(),
+                                            fallback = {
+                                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
+                                                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                                        Text("ك", fontWeight = FontWeight.Bold)
+                                                    }
                                                 }
-                                            }
-                                        }
+                                            },
+                                        )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         if (editingId == item.id) {
