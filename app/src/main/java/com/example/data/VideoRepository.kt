@@ -195,6 +195,22 @@ class VideoRepository(
         Result.failure(e)
     }
 
+    /** ينقل درس لوحدة (أو يشيله منها) ويحدد ترتيبه جواها. */
+    suspend fun setLessonPlacement(videoId: String, unitId: String?, order: Int): Result<Unit> = try {
+        val payload = mapOf(
+            "unitId" to if (unitId.isNullOrBlank()) FieldValue.delete() else unitId,
+            "order" to order,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        videosCollection.document(videoId).update(payload).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "study_videos")
+        Result.failure(e)
+    }
+
     suspend fun toggleLike(videoId: String, currentlyLiked: Boolean): Result<Unit> = try {
         val uid = requireUid()
         val updateOp = if (currentlyLiked) FieldValue.arrayRemove(uid) else FieldValue.arrayUnion(uid)

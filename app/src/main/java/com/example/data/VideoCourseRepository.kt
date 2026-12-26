@@ -4,7 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.tasks.await
 
 /**
  * وحدة جوه كورس المادة: «الوحدة الأولى — التفاضل» مثلًا.
@@ -47,6 +49,46 @@ class VideoCourseRepository(private val db: FirebaseFirestore) {
             trySend(units)
         }
         awaitClose { registration.remove() }
+    }
+
+    // ---------- الكتابة (لوحة التحكم) ----------
+
+    suspend fun createUnit(subject: String, title: String, order: Int): Result<String> = runCatching {
+        val doc = unitsCollection.document()
+        doc.set(
+            mapOf(
+                "subject" to subject.trim(),
+                "title" to title.trim(),
+                "order" to order,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
+        doc.id
+    }
+
+    suspend fun updateUnit(unitId: String, title: String? = null, order: Int? = null): Result<Unit> = runCatching {
+        val payload = buildMap<String, Any> {
+            if (title != null) put("title", title.trim())
+            if (order != null) put("order", order)
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+        unitsCollection.document(unitId).update(payload).await()
+        Unit
+    }
+
+    suspend fun deleteUnit(unitId: String): Result<Unit> = runCatching {
+        unitsCollection.document(unitId).delete().await()
+        Unit
+    }
+
+    /** ترتيب جديد لمجموعة وحدات مرة واحدة (بيستخدم بعد السحب/التحريك). */
+    suspend fun applyUnitOrder(ordered: List<VideoUnit>): Result<Unit> = runCatching {
+        ordered.forEachIndexed { index, unit ->
+            unitsCollection.document(unit.id).update(
+                mapOf("order" to index, "updatedAt" to FieldValue.serverTimestamp()),
+            ).await()
+        }
+        Unit
     }
 
     companion object {

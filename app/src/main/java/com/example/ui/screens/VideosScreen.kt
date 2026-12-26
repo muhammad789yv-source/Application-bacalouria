@@ -152,6 +152,12 @@ fun VideosScreen(
     onDeleteVideo: (StudyVideo) -> Unit,
     catalogCovers: Map<String, String> = emptyMap(),
     units: List<VideoUnit> = emptyList(),
+    onAddUnit: (subject: String, title: String) -> Unit = { _, _ -> },
+    onRenameUnit: (VideoUnit, String) -> Unit = { _, _ -> },
+    onDeleteUnit: (VideoUnit) -> Unit = {},
+    onMoveUnit: (VideoUnit, Boolean) -> Unit = { _, _ -> },
+    onMoveLesson: (StudyVideo, Boolean) -> Unit = { _, _ -> },
+    onMoveLessonToUnit: (StudyVideo, String?) -> Unit = { _, _ -> },
     onUpdateVideo: (
         StudyVideo,
         VideoAdminApi.VideoEdit,
@@ -176,6 +182,7 @@ fun VideosScreen(
     var editingVideo by remember { mutableStateOf<StudyVideo?>(null) }
     // null = قايمة الكورسات، وإلا اسم المادة اللي فاتحة جواها الوحدات والدروس.
     var selectedCourse by remember { mutableStateOf<String?>(null) }
+    var showUnitsAdmin by remember { mutableStateOf(false) }
     var savingEdit by remember { mutableStateOf(false) }
     // عشان القوايم تتحدّث أول ما يضيف مادة جديدة من شيت التعديل.
     var subjectsVersion by remember { mutableIntStateOf(0) }
@@ -259,6 +266,17 @@ fun VideosScreen(
                                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("إضافة فيديو")
+                            }
+                            // إدارة الوحدات والدروس — للأدمن بس.
+                            if (isAdmin) {
+                                OutlinedButton(
+                                    onClick = { showUnitsAdmin = true },
+                                    modifier = Modifier.testTag("manage_units_button"),
+                                ) {
+                                    Icon(Icons.Filled.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("الوحدات")
+                                }
                             }
                             val totalCount = (videosState as? UiState.Success)?.data?.size ?: 0
                             Surface(
@@ -718,6 +736,23 @@ fun VideosScreen(
                     }
                 }
             },
+        )
+    }
+
+    // إدارة الوحدات والدروس (لوحة التحكم)
+    if (showUnitsAdmin) {
+        VideoUnitsAdminSheet(
+            subjects = allSubjects,
+            initialSubject = selectedCourse ?: allSubjects.firstOrNull().orEmpty(),
+            units = units,
+            videos = (videosState as? UiState.Success)?.data.orEmpty(),
+            onAddUnit = onAddUnit,
+            onRenameUnit = onRenameUnit,
+            onDeleteUnit = onDeleteUnit,
+            onMoveUnit = onMoveUnit,
+            onMoveLesson = onMoveLesson,
+            onMoveLessonToUnit = onMoveLessonToUnit,
+            onDismiss = { showUnitsAdmin = false },
         )
     }
 

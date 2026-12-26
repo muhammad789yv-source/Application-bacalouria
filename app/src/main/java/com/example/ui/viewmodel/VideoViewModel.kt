@@ -295,6 +295,97 @@ class VideoViewModel(
         }
     }
 
+    // ---------- إدارة الوحدات والدروس (لوحة التحكم) ----------
+
+    private val courseRepository: VideoCourseRepository by lazy {
+        VideoCourseRepository.create(Firebase.firestore)
+    }
+
+    private fun currentVideos(): List<StudyVideo> =
+        (_videosState.value as? UiState.Success)?.data.orEmpty()
+
+    fun addUnit(subject: String, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) {
+            onNotify("اكتب اسم الوحدة الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val nextOrder = (_units.value.filter { it.subject == subject }.maxOfOrNull { it.order } ?: -1) + 1
+            courseRepository.createUnit(subject, clean, nextOrder)
+                .onSuccess { onNotify("اتضافت الوحدة «$clean».") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر إضافة الوحدة.") }
+        }
+    }
+
+    fun renameUnit(unit: VideoUnit, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            courseRepository.updateUnit(unit.id, title = clean)
+                .onSuccess { onNotify("اتغيّر اسم الوحدة.") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر تعديل الوحدة.") }
+        }
+    }
+
+    fun deleteUnit(unit: VideoUnit) {
+        viewModelScope.launch {
+            // دروس الوحدة بترجع «من غير وحدة» بدل ما تضيع.
+            currentVideos().filter { it.unitId == unit.id }.forEachIndexed { index, video ->
+                repository.setLessonPlacement(video.id, null, index)
+            }
+            courseRepository.deleteUnit(unit.id)
+                .onSuccess { onNotify("اتحذفت الوحدة، ودروسها رجعت لقايمة «من غير وحدة».") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر حذف الوحدة.") }
+        }
+    }
+
+    /** ترتيب الوحدات: بيبدّل مكان الوحدة مع اللي قبلها/بعدها جوه نفس المادة. */
+    fun moveUnit(unit: VideoUnit, up: Boolean) {
+        val siblings = _units.value.filter { it.subject == unit.subject }.sortedBy { it.order }
+        val index = siblings.indexOfFirst { it.id == unit.id }
+        val target = if (up) index - 1 else index + 1
+        if (index < 0 || target !in siblings.indices) return
+        val reordered = siblings.toMutableList().apply {
+            val item = removeAt(index)
+            add(target, item)
+        }
+        viewModelScope.launch {
+            courseRepository.applyUnitOrder(reordered)
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر ترتيب الوحدات.") }
+        }
+    }
+
+    /** ترتيب الدروس جوه وحدتها. */
+    fun moveLesson(video: StudyVideo, up: Boolean) {
+        val siblings = currentVideos()
+            .filter { it.unitId.orEmpty() == video.unitId.orEmpty() }
+            .sortedWith(compareBy({ it.order }, { it.title }))
+        val index = siblings.indexOfFirst { it.id == video.id }
+        val target = if (up) index - 1 else index + 1
+        if (index < 0 || target !in siblings.indices) return
+        val reordered = siblings.toMutableList().apply {
+            val item = removeAt(index)
+            add(target, item)
+        }
+        viewModelScope.launch {
+            reordered.forEachIndexed { position, lesson ->
+                repository.setLessonPlacement(lesson.id, lesson.unitId, position)
+            }
+        }
+    }
+
+    /** نقل درس لوحدة تانية (أو لوحدة فاضية = من غير وحدة). */
+    fun moveLessonToUnit(video: StudyVideo, targetUnitId: String?) {
+        val nextOrder = currentVideos()
+            .count { it.unitId.orEmpty() == targetUnitId.orEmpty() }
+        viewModelScope.launch {
+            repository.setLessonPlacement(video.id, targetUnitId, nextOrder)
+                .onSuccess { onNotify("اتنقل الدرس.") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر نقل الدرس.") }
+        }
+    }
+
     fun toggleLike(video: StudyVideo) {
         val liked = currentUserId in video.likedBy
         viewModelScope.launch {

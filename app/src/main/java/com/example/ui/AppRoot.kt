@@ -767,6 +767,12 @@ fun AppRoot(
                     onDeleteVideo = { videoViewModel.deleteVideo(it) },
                     catalogCovers = catalogCovers,
                     units = videoUnits,
+                    onAddUnit = { subject, title -> videoViewModel.addUnit(subject, title) },
+                    onRenameUnit = { unit, title -> videoViewModel.renameUnit(unit, title) },
+                    onDeleteUnit = { unit -> videoViewModel.deleteUnit(unit) },
+                    onMoveUnit = { unit, up -> videoViewModel.moveUnit(unit, up) },
+                    onMoveLesson = { video, up -> videoViewModel.moveLesson(video, up) },
+                    onMoveLessonToUnit = { video, unitId -> videoViewModel.moveLessonToUnit(video, unitId) },
                     onUpdateVideo = { video, edit, cover, removeCover, onComplete ->
                         videoViewModel.updateVideoDetails(video, edit, cover, removeCover, onComplete)
                     },
