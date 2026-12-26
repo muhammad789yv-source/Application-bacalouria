@@ -577,18 +577,31 @@ class VideoViewModel(
         onComplete: (Boolean, String?) -> Unit = { _, _ -> },
     ) {
         viewModelScope.launch {
-            // الغلاف الأول: لو رفعه فشل، بنقول للمستخدم ومش بنحفظ باقي التعديلات نص-نص.
+            // الغلاف بيترفع الأول، لكن فشل رفعه (مثلًا السيرفر مش عارف الفيديو)
+            // مش بيمنع حفظ باقي التعديلات — بنكمل ونقول للمستخدم إن الغلاف ماتحفظش.
+            var coverNote: String? = null
+            var effectiveEdit = edit
             if (cover != null) {
                 VideoAdminApi.uploadCover(repository, video.id, cover)
+                    .onSuccess { newUrl ->
+                        effectiveEdit = edit.copy(thumbnailUrl = newUrl)
+                    }
                     .onFailure { error ->
-                        onComplete(false, userMessage(error, "تعذر رفع الغلاف، جرّب تاني.", "درس"))
-                        return@launch
+                        val reason = error.localizedMessage
+                            ?.takeIf { it.isNotBlank() }
+                            ?: "خطأ غير معروف"
+                        coverNote = "الغلاف ماتحفظش ($reason)، بس باقي التعديلات اتحفظت."
                     }
             } else if (removeCover) {
+                effectiveEdit = edit.copy(thumbnailUrl = null)
                 VideoAdminApi.clearCover(repository, video.id)
+                    .onFailure { coverNote = "الغلاف اتمسح من التطبيق، ومزامنة الموقع فشلت." }
             }
-            VideoAdminApi.updateVideo(repository, video, edit)
-                .onSuccess { result -> onComplete(true, result.note) }
+            VideoAdminApi.updateVideo(repository, video, effectiveEdit)
+                .onSuccess { result ->
+                    val notes = listOfNotNull(coverNote, result.note)
+                    onComplete(true, notes.takeIf { it.isNotEmpty() }?.joinToString(" "))
+                }
                 .onFailure { error ->
                     onComplete(false, userMessage(error, "تعذر حفظ التعديلات، جرّب تاني.", "درس"))
                 }

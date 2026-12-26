@@ -205,6 +205,12 @@ fun VideosScreen(
         courseSection = 0
         expandedUnitKey = units.firstOrNull { it.courseId == selectedCourseId }?.id
     }
+    // لو الوحدات لسه ما وصلتش وقت فتح الكورس، نفتح أول وحدة أول ما توصل.
+    LaunchedEffect(selectedCourseId, units.size) {
+        if (selectedCourseId != null && expandedUnitKey == null) {
+            expandedUnitKey = units.firstOrNull { it.courseId == selectedCourseId }?.id
+        }
+    }
     var showUnitsAdmin by remember { mutableStateOf(false) }
     var savingEdit by remember { mutableStateOf(false) }
     // عشان القوايم تتحدّث أول ما يضيف مادة جديدة من شيت التعديل.
@@ -213,14 +219,14 @@ fun VideosScreen(
     // آخر درس فتحه الطالب: محفوظ على مستند المستخدم في Firestore (users/{uid}).
     var lastWatched by remember { mutableStateOf<LastWatched?>(null) }
     LaunchedEffect(currentUserId) {
-        lastWatched = if (currentUserId.isBlank()) null else LastWatchedStore.load()
+        lastWatched = if (currentUserId.isBlank()) null else LastWatchedStore.load(context)
     }
     // كل ما درس يتفتح بنسجّله: الفيديو + الوحدة + الكورس + التاريخ.
     LaunchedEffect(activeVideo?.id) {
         val opened = activeVideo ?: return@LaunchedEffect
         val courseId = units.firstOrNull { it.id == opened.unitId }?.courseId.orEmpty()
         val cover = opened.thumbnailUrl?.takeIf { it.startsWith("http") }.orEmpty()
-        LastWatchedStore.save(opened, courseId, cover)
+        LastWatchedStore.save(context, opened, courseId, cover)
         lastWatched = LastWatched(
             videoId = opened.id,
             title = opened.title,
@@ -664,6 +670,16 @@ fun VideosScreen(
                         if (courses.isNotEmpty()) {
                             val activeCourse = courses.firstOrNull { it.id == selectedCourseId }
                             if (activeCourse == null) {
+                                val courseUnitIds = units
+                                    .filter { u -> courses.any { it.id == u.courseId } }
+                                    .map { it.id }
+                                    .toSet()
+                                // أي فيديو مش مربوط بوحدة تابعة لكورس لازم يظهر برضه،
+                                // وإلا قايمة الكورسات تخفي كل الفيديوهات القديمة أو الحرّة.
+                                val unlinkedVideos = filtered.filter { v ->
+                                    val unitId = v.unitId.orEmpty()
+                                    unitId.isBlank() || unitId !in courseUnitIds
+                                }
                                 items(courses, key = { it.id }) { item ->
                                     val courseUnits = units.filter { it.courseId == item.id }
                                     val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
@@ -677,6 +693,48 @@ fun VideosScreen(
                                         onClick = { selectedCourseId = item.id },
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
+                                }
+                                if (unlinkedVideos.isNotEmpty()) {
+                                    item(key = "unlinked_videos_header") {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "دروس أخرى",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                            Text(
+                                                text = "${unlinkedVideos.size} درس مش تابع لكورس",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    items(unlinkedVideos, key = { "unlinked_${it.id}" }) { video ->
+                                        StudyVideoCard(
+                                            video = video.copy(
+                                                thumbnailUrl = catalogCovers[video.id]
+                                                    ?.takeIf { it.isNotBlank() }
+                                                    ?: video.thumbnailUrl,
+                                            ),
+                                            isLiked = currentUserId in video.likedBy,
+                                            canManage = isAdmin || video.createdBy == currentUserId,
+                                            watchProgress = progressMap[video.id],
+                                            onPlay = { activeVideo = video },
+                                            onToggleLike = { onToggleLike(video) },
+                                            onShare = {
+                                                shareStudyVideo(context, video).onFailure {
+                                                    onNotify("تعذر فتح نافذة المشاركة.")
+                                                }
+                                            },
+                                            onTogglePublished = { onTogglePublished(video) },
+                                            onEdit = { editingVideo = video },
+                                            onRequestDelete = { pendingDeleteVideo = video },
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                        )
+                                    }
                                 }
                             } else {
                                 val courseUnits = units.filter { it.courseId == activeCourse.id }.sortedBy { it.order }

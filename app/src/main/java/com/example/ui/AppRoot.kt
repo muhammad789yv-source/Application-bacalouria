@@ -727,6 +727,7 @@ fun AppRoot(
             AppTab.VIDEOS -> {
                 LaunchedEffect(isAdmin) {
                     videoViewModel.updateAdminStatus(isAdmin)
+                    if (isAdmin) videoViewModel.ensureDefaultCourses()
                 }
                 VideosScreen(
                     videosState = videosState,

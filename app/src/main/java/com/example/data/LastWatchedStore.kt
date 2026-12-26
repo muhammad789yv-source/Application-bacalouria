@@ -1,5 +1,7 @@
 package com.example.data
 
+import android.content.Context
+import com.example.R
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -31,14 +33,21 @@ object LastWatchedStore {
     private fun uidOrNull(): String? =
         FirebaseAuth.getInstance().currentUser?.uid?.takeIf { it.isNotBlank() }
 
-    private fun userDoc(uid: String) =
-        FirebaseFirestore.getInstance().collection(USERS).document(uid)
+    /**
+     * نفس قاعدة Firestore اللي باقي التطبيق بيستخدمها: القاعدة المسماة في
+     * firebase_applet_config، مش (default) الغلط اللي كانت القراءة والكتابة بتروح
+     * عليها وتفشل في صمت.
+     */
+    private fun userDoc(context: Context, uid: String) =
+        FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+            .collection(USERS)
+            .document(uid)
 
     /** بيرجّع null لو مفيش حاجة محفوظة، أو لو مفيش مستخدم مسجّل، أو لو القراءة فشلت. */
-    suspend fun load(): LastWatched? {
+    suspend fun load(context: Context): LastWatched? {
         val uid = uidOrNull() ?: return null
         return try {
-            val snapshot = userDoc(uid).get().await()
+            val snapshot = userDoc(context.applicationContext, uid).get().await()
             val raw = snapshot.get(FIELD) as? Map<*, *> ?: return null
             val videoId = (raw["videoId"] as? String).orEmpty()
             if (videoId.isBlank()) return null
@@ -58,7 +67,7 @@ object LastWatchedStore {
     }
 
     /** بيتنادى أول ما درس يتفتح. الفشل هنا مش بيوقف المشاهدة. */
-    suspend fun save(video: StudyVideo, courseId: String, coverUrl: String) {
+    suspend fun save(context: Context, video: StudyVideo, courseId: String, coverUrl: String) {
         val uid = uidOrNull() ?: return
         if (video.id.isBlank()) return
         val payload = mapOf(
@@ -70,7 +79,7 @@ object LastWatchedStore {
             "updatedAtMs" to System.currentTimeMillis(),
         )
         try {
-            userDoc(uid)
+            userDoc(context.applicationContext, uid)
                 .set(mapOf(FIELD to payload), SetOptions.merge())
                 .await()
         } catch (e: CancellationException) {
