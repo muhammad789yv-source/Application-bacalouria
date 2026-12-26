@@ -27,6 +27,8 @@ jobs:
       - name: Work out the next version code
         id: vc
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
           PREV=""
@@ -37,9 +39,23 @@ jobs:
           if [ "$NEXT" -lt 30 ]; then NEXT=30; fi
           RUN=${{ github.run_number }}
           if [ "$RUN" -gt "$NEXT" ]; then NEXT=$RUN; fi
+          # The published release is the real ceiling. A build whose versionCode is
+          # not higher than what is already published can never trigger the in-app
+          # update prompt and cannot install as an upgrade, so always stay above it.
+          PUBLISHED=0
+          REL_JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/releases/latest" 2>/dev/null || true)"
+          if [ -n "${REL_JSON:-}" ]; then
+            PUBLISHED="$(printf '%s' "$REL_JSON" | jq -r '.body // ""' 2>/dev/null \
+              | grep -oE 'versionCode[[:space:]]*:[[:space:]]*[0-9]+' \
+              | grep -oE '[0-9]+' | head -1 || true)"
+          fi
+          if [ -z "${PUBLISHED:-}" ]; then PUBLISHED=0; fi
+          if [ "$PUBLISHED" -ge "$NEXT" ]; then NEXT=$((PUBLISHED + 1)); fi
           echo "$NEXT" > version_code.txt
           echo "code=$NEXT" >> "$GITHUB_OUTPUT"
-          echo "versionCode will be $NEXT (file had $PREV, run number $RUN)"
+          echo "versionCode will be $NEXT (file had $PREV, run number $RUN, published $PUBLISHED)"
 
       - name: Commit the new version code
         shell: bash
