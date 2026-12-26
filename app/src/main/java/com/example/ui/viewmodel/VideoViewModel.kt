@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
+import com.example.data.VideoAdminApi
 import com.example.data.UiState
 import com.example.data.VideoRepository
 import com.example.data.YouTubeUrlHelper
@@ -228,6 +229,24 @@ class VideoViewModel(
                 onNotify(err.localizedMessage ?: "تم رفع الملف لكن تعذر حفظ بيانات الفيديو.")
                 onComplete(false)
             }
+        }
+    }
+
+    /**
+     * تعديل بيانات فيديو موجود (الاسم/الرابط/الغلاف) عن طريق VideoAdminApi،
+     * فالكتابة كلها في ملف واحد لو السيرفر اتغيّر بعدين.
+     */
+    fun updateVideoDetails(
+        video: StudyVideo,
+        edit: VideoAdminApi.VideoEdit,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
+        viewModelScope.launch {
+            VideoAdminApi.updateVideo(repository, video, edit)
+                .onSuccess { result -> onComplete(true, result.note) }
+                .onFailure { error ->
+                    onComplete(false, error.localizedMessage ?: "تعذر حفظ التعديلات، جرّب تاني.")
+                }
         }
     }
 

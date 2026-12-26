@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FilterList
@@ -100,6 +101,8 @@ import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientMid
 import com.example.ui.theme.HeroGradientStart
 import com.example.utils.VideoProgressStore
+import com.example.utils.VideoSubjectsStore
+import com.example.data.VideoAdminApi
 import com.example.utils.VideoWatchProgress
 import com.example.utils.formatVideoTime
 
@@ -144,6 +147,8 @@ fun VideosScreen(
     onRecordView: (String) -> Unit,
     onTogglePublished: (StudyVideo) -> Unit,
     onDeleteVideo: (StudyVideo) -> Unit,
+    onUpdateVideo: (StudyVideo, VideoAdminApi.VideoEdit, (Boolean, String?) -> Unit) -> Unit =
+        { _, _, _ -> },
     onNotify: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -158,8 +163,13 @@ fun VideosScreen(
     var activeVideo by remember { mutableStateOf<StudyVideo?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var pendingDeleteVideo by remember { mutableStateOf<StudyVideo?>(null) }
+    var editingVideo by remember { mutableStateOf<StudyVideo?>(null) }
+    var savingEdit by remember { mutableStateOf(false) }
+    // عشان القوايم تتحدّث أول ما يضيف مادة جديدة من شيت التعديل.
+    var subjectsVersion by remember { mutableIntStateOf(0) }
 
-    val subjectOptions = remember { listOf("الكل") + BaccalaureateDefaults.subjects }
+    val allSubjects = remember(subjectsVersion) { VideoSubjectsStore.subjects(context) }
+    val subjectOptions = remember(subjectsVersion) { listOf("الكل") + allSubjects }
     val gradeOptions = remember { listOf("الكل") + LibraryDefaults.grades }
     val termOptions = remember { listOf("الكل") + LibraryDefaults.terms }
 
@@ -581,6 +591,7 @@ fun VideosScreen(
                                     }
                                 },
                                 onTogglePublished = { onTogglePublished(video) },
+                                onEdit = { editingVideo = video },
                                 onRequestDelete = { pendingDeleteVideo = video },
                                 modifier = Modifier.padding(horizontal = 16.dp),
                             )
@@ -630,6 +641,33 @@ fun VideosScreen(
         )
     }
 
+    // شيت تعديل بيانات الفيديو (الاسم/الرابط/الغلاف) + إضافة مادة جديدة
+    editingVideo?.let { target ->
+        EditVideoDialog(
+            video = target,
+            subjectOptions = allSubjects,
+            isSaving = savingEdit,
+            onAddSubject = { name ->
+                VideoSubjectsStore.addSubject(context, name)
+                subjectsVersion += 1
+                onNotify("اتضافت مادة «$name».")
+            },
+            onDismiss = { if (!savingEdit) editingVideo = null },
+            onSave = { edit ->
+                savingEdit = true
+                onUpdateVideo(target, edit) { ok, message ->
+                    savingEdit = false
+                    if (ok) {
+                        editingVideo = null
+                        onNotify(message ?: "اتحدّثت بيانات الفيديو.")
+                    } else {
+                        onNotify(message ?: "تعذر حفظ التعديلات، جرّب تاني.")
+                    }
+                }
+            },
+        )
+    }
+
     // Delete Confirmation Dialog
     pendingDeleteVideo?.let { target ->
         AlertDialog(
@@ -666,6 +704,7 @@ private fun StudyVideoCard(
     onShare: () -> Unit,
     onTogglePublished: () -> Unit,
     onRequestDelete: () -> Unit,
+    onEdit: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val subjectColor = BaccalaureateDefaults.subjectColor(video.subject)
@@ -920,6 +959,14 @@ private fun StudyVideoCard(
                                     imageVector = if (video.published) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                     contentDescription = if (video.published) "إخفاء الفيديو" else "إظهار الفيديو",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(onClick = onEdit) {
+                                Icon(
+                                    Icons.Filled.Edit,
+                                    contentDescription = "تعديل بيانات الفيديو",
+                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
