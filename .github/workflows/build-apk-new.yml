@@ -21,6 +21,33 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # The other tool's uploads have deleted google-services.json twice (runs #82 and
+      # #87), and without it the google-services plugin generates no resources, so
+      # AuthScreen.kt cannot resolve R.string.default_web_client_id and the compile dies.
+      # Put it back from a repository secret when it is missing. If the secret is not
+      # set we warn and carry on, exactly as before.
+      - name: Restore google-services.json when it is missing
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -uo pipefail
+          if [ -f app/google-services.json ]; then
+            echo "app/google-services.json already present."
+            exit 0
+          fi
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::warning::app/google-services.json is missing and the GOOGLE_SERVICES_JSON_BASE64 secret is not set; continuing without it."
+            exit 0
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\n\r ' | base64 -d > app/google-services.json || true
+          if [ ! -s app/google-services.json ]; then
+            echo "::warning::The GOOGLE_SERVICES_JSON_BASE64 secret did not decode to anything; continuing without it."
+            rm -f app/google-services.json
+            exit 0
+          fi
+          echo "Restored app/google-services.json from the GOOGLE_SERVICES_JSON_BASE64 secret."
+
       # The build number used to come from the run counter. When the workflow file was
       # replaced, the counter started again and the new APK could not install over the
       # old one. The version code now comes from a file in the repo and only ever grows.
@@ -286,7 +313,7 @@ jobs:
           if [ -f "$GITHUB_WORKSPACE/app/google-services.json" ]; then
             echo "Found app/google-services.json"
           else
-            echo "::warning::app/google-services.json is missing."
+            echo "::warning::app/google-services.json is missing. AuthScreen.kt needs R.string.default_web_client_id, which the google-services plugin only generates from this file, so the Kotlin compile will fail (that is what broke runs #82 and #87). Set the GOOGLE_SERVICES_JSON_BASE64 secret or upload the file to the repository root."
           fi
 
       - name: Setup Gradle cache
