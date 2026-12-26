@@ -1,0 +1,735 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.FileBlobRepository
+import com.example.data.StudyVideo
+import com.example.data.BookCoverCatalog
+import com.example.data.VideoCourse
+import com.example.data.CourseRepository
+import com.google.firebase.Firebase
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.firestore
+import com.example.data.VideoAdminApi
+import com.example.data.VideoCourseRepository
+import com.example.data.VideoUnit
+import com.example.utils.CoverImageEncoder
+import com.example.data.UiState
+import com.example.data.VideoRepository
+import com.example.data.YouTubeUrlHelper
+import com.example.utils.SafeUrl
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+class VideoViewModel(
+    private val repository: VideoRepository,
+    val blobRepository: FileBlobRepository,
+    private val currentUserId: String,
+    private val onNotify: (String) -> Unit,
+    /**
+     * نفس قاعدة Firestore اللي باقي التطبيق بيستخدمها (قاعدة بالاسم من
+     * firebase_applet_config، مش (default)). الكورسات والوحدات كانت بتتكتب على
+     * القاعدة الافتراضية اللي مش موجودة أصلًا في المشروع، فكانت كل عملية بتفضل
+     * معلّقة لحد الـtimeout.
+     */
+    private val db: FirebaseFirestore = Firebase.firestore,
+) : ViewModel() {
+
+    /**
+     * آخر رسالة اتعرضت. الشيتات اللي بتفتح فوق الشاشة (Dialog) بتغطي الـsnackbar،
+     * فبنعرض الرسالة جوه الشيت نفسه من الحالة دي عشان الأدمن يشوف سبب الفشل فورًا.
+     */
+    private val _lastMessage = MutableStateFlow<String?>(null)
+    val lastMessage: StateFlow<String?> = _lastMessage.asStateFlow()
+
+    private fun notify(text: String) {
+        _lastMessage.value = text
+        onNotify(text)
+    }
+
+    /**
+     * أي عملية كتابة لازم يكون لها نهاية: نجاح، خطأ، أو مهلة.
+     */
+    private suspend fun <T> guarded(scope: String, block: suspend () -> Result<T>): Result<T> =
+        try {
+            withTimeout(20_000) { block() }
+        } catch (e: TimeoutCancellationException) {
+            Result.failure(IllegalStateException("$scope: العملية خدت وقت طويل (TIMEOUT) — جرّب تاني."))
+        }
+
+    /** رسالة مفهومة للطالب بدل نص الخطأ الإنجليزي من السيرفر. */
+    private fun userMessage(error: Throwable, fallback: String, scope: String = ""): String {
+        val raw = error.localizedMessage.orEmpty()
+        val code = (error as? com.google.firebase.firestore.FirebaseFirestoreException)?.code?.name
+            ?: Regex("^([A-Z_]{3,})").find(raw)?.groupValues?.getOrNull(1)
+        val label = if (scope.isBlank()) "" else "$scope: "
+        return when {
+            code == "PERMISSION_DENIED" || raw.contains("Missing or insufficient permissions", true) ->
+                label + "مش مسموح بالحفظ (PERMISSION_DENIED) — قواعد Firestore محتاجة تتحدّث."
+            code == "INVALID_ARGUMENT" ->
+                label + "البيانات مرفوضة (INVALID_ARGUMENT) — غالبًا الغلاف كبير أو حقل مش صح."
+            code == "UNAVAILABLE" || code == "DEADLINE_EXCEEDED" ||
+                raw.contains("network", true) || raw.contains("timeout", true) ->
+                label + "النت مش شغال دلوقتي (UNAVAILABLE) — اتأكد و جرّب تاني."
+            code == "RESOURCE_EXHAUSTED" ->
+                label + "حد الاستخدام اتعدّى (RESOURCE_EXHAUSTED) — جرّب بعد شوية."
+            code == "NOT_FOUND" -> label + "الحاجة دي مش موجودة على السيرفر (NOT_FOUND)."
+            code == "ALREADY_EXISTS" -> label + "الحاجة دي موجودة بالفعل (ALREADY_EXISTS)."
+            code == "FAILED_PRECONDITION" ->
+                label + "السيرفر رافض العملية دلوقتي (FAILED_PRECONDITION) — جرّب تاني."
+            raw.isNotBlank() -> label + raw
+            else -> label + fallback
+        }
+    }
+
+
+    private val _videosState = MutableStateFlow<UiState<List<StudyVideo>>>(UiState.Loading)
+    val videosState: StateFlow<UiState<List<StudyVideo>>> = _videosState.asStateFlow()
+
+    private val _isUploading = MutableStateFlow(false)
+    val isUploading: StateFlow<Boolean> = _isUploading.asStateFlow()
+
+    private val _uploadProgress = MutableStateFlow<Float?>(null)
+    val uploadProgress: StateFlow<Float?> = _uploadProgress.asStateFlow()
+
+    private val _uploadStatusLabel = MutableStateFlow("")
+    val uploadStatusLabel: StateFlow<String> = _uploadStatusLabel.asStateFlow()
+
+    private var currentIsAdmin = false
+    private var observeJob: Job? = null
+
+    // أغلفة الكتالوج (cu) للفيديوهات اللي جوه books — بتتقرأ من السيرفر وبتتحدّث لوحدها.
+    private val _catalogCovers = MutableStateFlow<Map<String, String>>(emptyMap())
+    val catalogCovers: StateFlow<Map<String, String>> = _catalogCovers.asStateFlow()
+
+    private val courseRepository: CourseRepository by lazy { CourseRepository.create(db) }
+    private val _courses = MutableStateFlow<List<VideoCourse>>(emptyList())
+    val courses: StateFlow<List<VideoCourse>> = _courses.asStateFlow()
+    private var coursesJob: Job? = null
+
+    private val _units = MutableStateFlow<List<VideoUnit>>(emptyList())
+    val units: StateFlow<List<VideoUnit>> = _units.asStateFlow()
+    private var unitsJob: Job? = null
+
+    init {
+        startObserving(isAdmin = false)
+        refreshCatalogCovers()
+        observeUnits()
+        observeCourses()
+    }
+
+    private fun observeCourses() {
+        coursesJob?.cancel()
+        coursesJob = viewModelScope.launch {
+            runCatching {
+                courseRepository.observeCourses().collect { list -> _courses.value = list }
+            }
+        }
+    }
+
+    // ---------- الكورسات (اسم وغلاف مستقل لكل كورس) ----------
+
+    fun addCourse(
+        title: String,
+        subject: String,
+        coverData: String? = null,
+        description: String? = null,
+        teacherName: String? = null,
+        teacherBio: String? = null,
+    ) {
+        val clean = title.trim()
+        if (clean.isEmpty()) {
+            notify("اكتب اسم الكورس الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val nextOrder = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1
+            val result = try {
+                withTimeout(20_000) {
+                    courseRepository.createCourse(
+                        clean,
+                        subject,
+                        nextOrder,
+                        coverData = coverData,
+                        description = description,
+                        teacherName = teacherName,
+                        teacherBio = teacherBio,
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                notify("كورس: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
+                return@launch
+            }
+            result
+                .onSuccess { newId ->
+                    _courses.value = (_courses.value + VideoCourse(
+                        id = newId,
+                        title = clean,
+                        subject = subject,
+                        description = description.orEmpty(),
+                        teacherName = teacherName.orEmpty(),
+                        teacherBio = teacherBio.orEmpty(),
+                        order = nextOrder,
+                    )).distinctBy { it.id }.sortedWith(compareBy({ it.order }, { it.title }))
+                    notify("اتعمل كورس «$clean».")
+                }
+                .onFailure { notify(userMessage(it, "تعذر إنشاء الكورس.", "كورس")) }
+        }
+    }
+
+    fun renameCourse(
+        course: VideoCourse,
+        title: String,
+        description: String? = null,
+        teacherName: String? = null,
+        teacherBio: String? = null,
+    ) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            courseRepository.updateCourse(
+                course.id,
+                title = clean,
+                description = description,
+                teacherName = teacherName,
+                teacherBio = teacherBio,
+            )
+                .onFailure { notify(userMessage(it, "تعذر تعديل الكورس.", "كورس")) }
+        }
+    }
+
+    fun setCourseCover(course: VideoCourse, coverData: String?) {
+        viewModelScope.launch {
+            guarded("كورس") { courseRepository.updateCourse(course.id, coverData = coverData.orEmpty()) }
+                .onSuccess { notify("اتغيّر غلاف الكورس.") }
+                .onFailure { notify(userMessage(it, "تعذر تغيير الغلاف.", "كورس")) }
+        }
+    }
+
+    fun moveCourse(course: VideoCourse, up: Boolean) {
+        val ordered = _courses.value.sortedWith(compareBy({ it.order }, { it.title }))
+        val index = ordered.indexOfFirst { it.id == course.id }
+        val target = if (up) index - 1 else index + 1
+        if (index < 0 || target !in ordered.indices) return
+        val reordered = ordered.toMutableList().apply { add(target, removeAt(index)) }
+        viewModelScope.launch {
+            guarded("كورس") { courseRepository.applyCourseOrder(reordered) }
+                .onSuccess { notify("كورس: اترتب.") }
+                .onFailure { notify(userMessage(it, "تعذر ترتيب الكورسات.", "كورس")) }
+        }
+    }
+
+    fun deleteCourse(course: VideoCourse) {
+        viewModelScope.launch {
+            // وحدات الكورس بتفك الارتباط بدل ما تضيع، ودروسها تفضل زي ما هي.
+            _units.value.filter { it.courseId == course.id }.forEach { unit ->
+                courseRepositoryRunner.setUnitCourse(unit.id, "")
+            }
+            guarded("كورس") { courseRepository.deleteCourse(course.id) }
+                .onSuccess { notify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
+                .onFailure { notify(userMessage(it, "تعذر حذف الكورس.", "كورس")) }
+        }
+    }
+
+    /**
+     * إضافة درس جديد جوه وحدة: بيعمل الفيديو الأول (يوتيوب أو رابط مباشر)،
+     * وبعدين بيربطه بالوحدة ويحطله ترتيب في آخر الوحدة.
+     */
+    fun addLessonToUnit(
+        course: VideoCourse,
+        unit: VideoUnit,
+        title: String,
+        rawUrl: String,
+        durationLabel: String,
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.length < 2) {
+            notify("درس: اكتب اسم الدرس (حرفين على الأقل).")
+            return
+        }
+        val url = rawUrl.trim()
+        if (url.isBlank()) {
+            notify("درس: حط رابط الفيديو الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val youtubeId = YouTubeUrlHelper.extractVideoId(url)
+            val sourceType = if (!youtubeId.isNullOrBlank()) "YOUTUBE" else "DIRECT_URL"
+            val created = try {
+                withTimeout(30_000) {
+                    repository.createOrUpdateVideo(
+                        title = cleanTitle,
+                        subject = course.subject.ifBlank { "عام" },
+                        grade = "تانية بكالوريا",
+                        term = "الترم الأول",
+                        description = "",
+                        sourceType = sourceType,
+                        videoUrl = url,
+                        videoBlobId = null,
+                        youtubeId = youtubeId,
+                        thumbnailUrl = youtubeId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" },
+                        fileSizeLabel = null,
+                        durationLabel = durationLabel.trim(),
+                        published = true,
+                        createdByName = "المدرس",
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                notify("درس: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
+                return@launch
+            }
+            created.onFailure {
+                notify(userMessage(it, "تعذر إضافة الدرس.", "درس"))
+                return@launch
+            }
+            val videoId = created.getOrNull()
+            if (videoId.isNullOrBlank()) {
+                notify("درس: السيرفر مرحّش رقم الفيديو، جرّب تاني.")
+                return@launch
+            }
+            val order = currentVideos().count { it.unitId.orEmpty() == unit.id }
+            repository.setLessonPlacement(videoId, unit.id, order)
+                .onSuccess { notify("درس: اتضاف «$cleanTitle» جوه ${unit.title}.") }
+                .onFailure { notify(userMessage(it, "الدرس اتعمل بس مش اتنقل للوحدة.", "درس")) }
+        }
+    }
+
+    /** إضافة وحدة جوه كورس معيّن. */
+    fun addUnitToCourse(course: VideoCourse, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) {
+            notify("اكتب اسم الوحدة الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val nextOrder = (_units.value.filter { it.courseId == course.id }.maxOfOrNull { it.order } ?: -1) + 1
+            val result = try {
+                // مهلة واضحة: لو السيرفر ما ردّش، تظهر رسالة بدل ما الزرار يفضل ساكت.
+                withTimeout(20_000) {
+                    courseRepositoryRunner.createUnit(course.subject, clean, nextOrder, courseId = course.id)
+                }
+            } catch (e: TimeoutCancellationException) {
+                notify("وحدة: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
+                return@launch
+            }
+            result
+                .onSuccess { newId ->
+                    // تحديث فوري للقايمة: الوحدة تظهر حتى لو الـlistener اتأخر.
+                    _units.value = (_units.value + VideoUnit(
+                        id = newId,
+                        courseId = course.id,
+                        subject = course.subject,
+                        title = clean,
+                        order = nextOrder,
+                    )).distinctBy { it.id }.sortedWith(compareBy({ it.order }, { it.title }))
+                    notify("اتضافت الوحدة «$clean».")
+                }
+                .onFailure { notify(userMessage(it, "تعذر إضافة الوحدة.", "وحدة")) }
+        }
+    }
+
+    /**
+     * تحويل الوحدات القديمة (اللي كانت مربوطة بالمادة) لكورس افتراضي بنفس اسم المادة.
+     * بتتنفّذ مرة واحدة عمليًا: لو فيه كورس للمادة خلاص بنستخدمه، وإلا بنعمل واحد.
+     */
+    fun ensureDefaultCourses() {
+        viewModelScope.launch {
+            val orphanUnits = _units.value.filter { it.courseId.isBlank() }
+            if (orphanUnits.isEmpty()) return@launch
+            orphanUnits.groupBy { it.subject.ifBlank { "عام" } }.forEach { (subject, units) ->
+                val existing = _courses.value.firstOrNull { it.subject == subject }
+                val courseId = existing?.id ?: runCatching {
+                    courseRepository.createCourse(
+                        title = subject,
+                        subject = subject,
+                        order = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1,
+                    ).getOrNull()
+                }.getOrNull() ?: return@forEach
+                units.forEachIndexed { index, unit ->
+                    courseRepositoryRunner.setUnitCourse(unit.id, courseId, index)
+                }
+            }
+        }
+    }
+
+    private fun observeUnits() {
+        unitsJob?.cancel()
+        unitsJob = viewModelScope.launch {
+            runCatching {
+                courseRepositoryRunner.observeUnits().collect { list -> _units.value = list }
+            }
+        }
+    }
+
+    fun refreshCatalogCovers() {
+        viewModelScope.launch {
+            val covers = BookCoverCatalog.covers()
+            if (covers.isNotEmpty()) _catalogCovers.value = covers
+        }
+    }
+
+    fun updateAdminStatus(isAdmin: Boolean) {
+        if (isAdmin != currentIsAdmin) {
+            currentIsAdmin = isAdmin
+            startObserving(isAdmin)
+        }
+    }
+
+    fun retryVideos() {
+        startObserving(currentIsAdmin)
+        refreshCatalogCovers()
+    }
+
+    private fun startObserving(isAdmin: Boolean) {
+        observeJob?.cancel()
+        _videosState.value = UiState.Loading
+        observeJob = viewModelScope.launch {
+            repository.observeVideos(isAdmin = isAdmin, currentUserId = currentUserId)
+                .catch { e ->
+                    _videosState.value = UiState.Error(
+                        userMessage(e, "تعذر تحميل قائمة الفيديوهات حالياً.", "درس"),
+                    )
+                }
+                .collect { list ->
+                    _videosState.value = UiState.Success(list)
+                }
+        }
+    }
+
+    fun addYouTubeOrDirectVideo(
+        title: String,
+        subject: String,
+        grade: String,
+        term: String,
+        description: String,
+        sourceType: String,
+        rawUrl: String,
+        durationLabel: String,
+        createdByName: String,
+        onComplete: (Boolean) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val cleaned = rawUrl.trim()
+            if (sourceType == "YOUTUBE") {
+                val ytId = YouTubeUrlHelper.extractVideoId(cleaned)
+                if (ytId.isNullOrBlank()) {
+                    notify("رابط يوتيوب غير صالح. تأكد من نسخ الرابط كامل مثل youtube.com/watch?v=...")
+                    onComplete(false)
+                    return@launch
+                }
+                _isUploading.value = true
+                _uploadStatusLabel.value = "جاري حفظ الفيديو..."
+                val result = repository.createOrUpdateVideo(
+                    title = title,
+                    subject = subject,
+                    grade = grade,
+                    term = term,
+                    description = description,
+                    sourceType = "YOUTUBE",
+                    videoUrl = YouTubeUrlHelper.watchUrl(ytId),
+                    videoBlobId = null,
+                    youtubeId = ytId,
+                    thumbnailUrl = YouTubeUrlHelper.thumbnailUrl(ytId),
+                    fileSizeLabel = null,
+                    durationLabel = durationLabel,
+                    published = true,
+                    createdByName = createdByName,
+                )
+                _isUploading.value = false
+                _uploadStatusLabel.value = ""
+                result.onSuccess {
+                    notify("تم إضافة فيديو يوتيوب بنجاح.")
+                    onComplete(true)
+                }.onFailure { err ->
+                    notify(userMessage(err, "تعذر حفظ الفيديو.", "درس"))
+                    onComplete(false)
+                }
+            } else {
+                if (!SafeUrl.isSafeHttpUrl(cleaned)) {
+                    notify("يرجى إدخال رابط فيديو مباشر يبدأ بـ https:// أو http://")
+                    onComplete(false)
+                    return@launch
+                }
+                _isUploading.value = true
+                _uploadStatusLabel.value = "جاري حفظ رابط الفيديو..."
+                val result = repository.createOrUpdateVideo(
+                    title = title,
+                    subject = subject,
+                    grade = grade,
+                    term = term,
+                    description = description,
+                    sourceType = "DIRECT_URL",
+                    videoUrl = cleaned,
+                    videoBlobId = null,
+                    youtubeId = null,
+                    thumbnailUrl = null,
+                    fileSizeLabel = null,
+                    durationLabel = durationLabel,
+                    published = true,
+                    createdByName = createdByName,
+                )
+                _isUploading.value = false
+                _uploadStatusLabel.value = ""
+                result.onSuccess {
+                    notify("تم إضافة رابط الفيديو بنجاح.")
+                    onComplete(true)
+                }.onFailure { err ->
+                    notify(userMessage(err, "تعذر حفظ الفيديو.", "درس"))
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    fun uploadLocalVideo(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        mimeType: String,
+        title: String,
+        subject: String,
+        grade: String,
+        term: String,
+        description: String,
+        durationLabel: String,
+        createdByName: String,
+        onComplete: (Boolean) -> Unit,
+    ) {
+        viewModelScope.launch {
+            _isUploading.value = true
+            _uploadProgress.value = 0f
+            _uploadStatusLabel.value = "جاري تجهيز ورفع الفيديو..."
+
+            val uploadResult = blobRepository.uploadUri(
+                context = context,
+                uri = uri,
+                kind = "VIDEO",
+                displayName = displayName,
+                mime = mimeType.ifBlank { "video/mp4" },
+                onProgress = { done, total ->
+                    if (total > 0) {
+                        _uploadProgress.value = done.toFloat() / total.toFloat()
+                        _uploadStatusLabel.value = "جاري رفع الفيديو... ($done / $total)"
+                    }
+                },
+            )
+
+            uploadResult.onFailure { err ->
+                _isUploading.value = false
+                _uploadProgress.value = null
+                _uploadStatusLabel.value = ""
+                notify(userMessage(err, "فشل رفع الفيديو. تأكد أن الحجم أقل من 50 ميجابايت أو استخدم رابط يوتيوب.", "درس"))
+                onComplete(false)
+                return@launch
+            }
+
+            val blob = uploadResult.getOrNull()!!
+            _uploadStatusLabel.value = "جاري حفظ بيانات الفيديو..."
+            val saveResult = repository.createOrUpdateVideo(
+                title = title,
+                subject = subject,
+                grade = grade,
+                term = term,
+                description = description,
+                sourceType = "UPLOADED",
+                videoUrl = "",
+                videoBlobId = blob.blobId,
+                youtubeId = null,
+                thumbnailUrl = null,
+                fileSizeLabel = FileBlobRepository.formatBytes(blob.sizeBytes),
+                durationLabel = durationLabel,
+                published = true,
+                createdByName = createdByName,
+            )
+
+            _isUploading.value = false
+            _uploadProgress.value = null
+            _uploadStatusLabel.value = ""
+
+            saveResult.onSuccess {
+                notify("تم رفع الفيديو ومشاركته مع الطلاب بنجاح.")
+                onComplete(true)
+            }.onFailure { err ->
+                runCatching { blobRepository.deleteBlob(blob.blobId) }
+                notify(userMessage(err, "تم رفع الملف لكن تعذر حفظ بيانات الفيديو.", "درس"))
+                onComplete(false)
+            }
+        }
+    }
+
+    /**
+     * تعديل بيانات فيديو موجود (الاسم/الرابط/الغلاف) عن طريق VideoAdminApi،
+     * فالكتابة كلها في ملف واحد لو السيرفر اتغيّر بعدين.
+     */
+    fun updateVideoDetails(
+        video: StudyVideo,
+        edit: VideoAdminApi.VideoEdit,
+        cover: CoverImageEncoder.EncodedCover? = null,
+        removeCover: Boolean = false,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
+        viewModelScope.launch {
+            // الغلاف الأول: لو رفعه فشل، بنقول للمستخدم ومش بنحفظ باقي التعديلات نص-نص.
+            if (cover != null) {
+                VideoAdminApi.uploadCover(repository, video.id, cover)
+                    .onFailure { error ->
+                        onComplete(false, userMessage(error, "تعذر رفع الغلاف، جرّب تاني.", "درس"))
+                        return@launch
+                    }
+            } else if (removeCover) {
+                VideoAdminApi.clearCover(repository, video.id)
+            }
+            VideoAdminApi.updateVideo(repository, video, edit)
+                .onSuccess { result -> onComplete(true, result.note) }
+                .onFailure { error ->
+                    onComplete(false, userMessage(error, "تعذر حفظ التعديلات، جرّب تاني.", "درس"))
+                }
+        }
+    }
+
+    // ---------- إدارة الوحدات والدروس (لوحة التحكم) ----------
+
+    private val courseRepositoryRunner: VideoCourseRepository by lazy {
+        VideoCourseRepository.create(db)
+    }
+
+    private fun currentVideos(): List<StudyVideo> =
+        (_videosState.value as? UiState.Success)?.data.orEmpty()
+
+    fun addUnit(subject: String, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) {
+            notify("اكتب اسم الوحدة الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val nextOrder = (_units.value.filter { it.subject == subject }.maxOfOrNull { it.order } ?: -1) + 1
+            courseRepositoryRunner.createUnit(subject, clean, nextOrder)
+                .onSuccess { notify("اتضافت الوحدة «$clean».") }
+                .onFailure { notify(userMessage(it, "تعذر إضافة الوحدة.", "وحدة")) }
+        }
+    }
+
+    fun renameUnit(unit: VideoUnit, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            guarded("وحدة") { courseRepositoryRunner.updateUnit(unit.id, title = clean) }
+                .onSuccess { notify("اتغيّر اسم الوحدة.") }
+                .onFailure { notify(userMessage(it, "تعذر تعديل الوحدة.", "وحدة")) }
+        }
+    }
+
+    fun deleteUnit(unit: VideoUnit) {
+        viewModelScope.launch {
+            // دروس الوحدة بترجع «من غير وحدة» بدل ما تضيع.
+            currentVideos().filter { it.unitId == unit.id }.forEachIndexed { index, video ->
+                repository.setLessonPlacement(video.id, null, index)
+            }
+            guarded("وحدة") { courseRepositoryRunner.deleteUnit(unit.id) }
+                .onSuccess { notify("اتحذفت الوحدة، ودروسها رجعت لقايمة «من غير وحدة».") }
+                .onFailure { notify(userMessage(it, "تعذر حذف الوحدة.", "وحدة")) }
+        }
+    }
+
+    /** ترتيب الوحدات: بيبدّل مكان الوحدة مع اللي قبلها/بعدها جوه نفس المادة. */
+    fun moveUnit(unit: VideoUnit, up: Boolean) {
+        val siblings = _units.value.filter { it.subject == unit.subject }.sortedBy { it.order }
+        val index = siblings.indexOfFirst { it.id == unit.id }
+        val target = if (up) index - 1 else index + 1
+        if (index < 0 || target !in siblings.indices) return
+        val reordered = siblings.toMutableList().apply {
+            val item = removeAt(index)
+            add(target, item)
+        }
+        viewModelScope.launch {
+            guarded("وحدة") { courseRepositoryRunner.applyUnitOrder(reordered) }
+                .onFailure { notify(userMessage(it, "تعذر ترتيب الوحدات.", "وحدة")) }
+        }
+    }
+
+    /** ترتيب الدروس جوه وحدتها. */
+    fun moveLesson(video: StudyVideo, up: Boolean) {
+        val siblings = currentVideos()
+            .filter { it.unitId.orEmpty() == video.unitId.orEmpty() }
+            .sortedWith(compareBy({ it.order }, { it.title }))
+        val index = siblings.indexOfFirst { it.id == video.id }
+        val target = if (up) index - 1 else index + 1
+        if (index < 0 || target !in siblings.indices) return
+        val reordered = siblings.toMutableList().apply {
+            val item = removeAt(index)
+            add(target, item)
+        }
+        viewModelScope.launch {
+            var reported = false
+            reordered.forEachIndexed { position, lesson ->
+                repository.setLessonPlacement(lesson.id, lesson.unitId, position)
+                    .onFailure { error ->
+                        if (!reported) {
+                            reported = true
+                            notify(userMessage(error, "تعذر ترتيب الدروس.", "درس"))
+                        }
+                    }
+            }
+        }
+    }
+
+    /** نقل درس لوحدة تانية (أو لوحدة فاضية = من غير وحدة). */
+    fun moveLessonToUnit(video: StudyVideo, targetUnitId: String?) {
+        val nextOrder = currentVideos()
+            .count { it.unitId.orEmpty() == targetUnitId.orEmpty() }
+        viewModelScope.launch {
+            guarded("درس") { repository.setLessonPlacement(video.id, targetUnitId, nextOrder) }
+                .onSuccess { notify("اتنقل الدرس.") }
+                .onFailure { notify(userMessage(it, "تعذر نقل الدرس.", "درس")) }
+        }
+    }
+
+    fun toggleLike(video: StudyVideo) {
+        val liked = currentUserId in video.likedBy
+        viewModelScope.launch {
+            repository.toggleLike(video.id, liked).onFailure { err ->
+                notify(userMessage(err, "تعذر تحديث الإعجاب.", "درس"))
+            }
+        }
+    }
+
+    fun recordView(videoId: String) {
+        if (videoId.isBlank()) return
+        viewModelScope.launch {
+            repository.incrementViews(videoId)
+        }
+    }
+
+    fun togglePublished(video: StudyVideo) {
+        viewModelScope.launch {
+            repository.togglePublished(video.id, !video.published)
+                .onSuccess {
+                    notify(if (!video.published) "تم إظهار الفيديو للطلاب." else "تم إخفاء الفيديو مؤقتاً.")
+                }
+                .onFailure { err ->
+                    notify(userMessage(err, "تعذر تحديث حالة الفيديو.", "درس"))
+                }
+        }
+    }
+
+    fun deleteVideo(video: StudyVideo) {
+        viewModelScope.launch {
+            repository.deleteVideo(video.id, video.videoBlobId, blobRepository)
+                .onSuccess {
+                    notify("تم حذف الفيديو بنجاح.")
+                }
+                .onFailure { err ->
+                    notify(userMessage(err, "تعذر حذف الفيديو.", "درس"))
+                }
+        }
+    }
+}
