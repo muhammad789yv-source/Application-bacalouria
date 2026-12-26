@@ -563,7 +563,7 @@ fun VideoUnitsAdminSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 160.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (course == null) {

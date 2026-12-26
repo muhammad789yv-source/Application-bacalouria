@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -237,13 +240,18 @@ fun ControlPanelScreen(
         return
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // احترام مساحة النظام (شريط التنقل السفلي) عشان آخر عنصر مايتقطعش.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 740.dp)
                 .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // مدخل إدارة كورسات الفيديوهات: وحدات ودروس وترتيب.
