@@ -66,6 +66,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -93,6 +95,8 @@ import coil.size.Precision
 import coil.size.Size
 import com.example.data.BaccalaureateDefaults
 import com.example.data.FileBlobRepository
+import com.example.data.LastWatched
+import com.example.data.LastWatchedStore
 import com.example.data.LibraryDefaults
 import com.example.data.StudyVideo
 import com.example.data.VideoCourse
@@ -195,6 +199,27 @@ fun VideosScreen(
     var savingEdit by remember { mutableStateOf(false) }
     // عشان القوايم تتحدّث أول ما يضيف مادة جديدة من شيت التعديل.
     var subjectsVersion by remember { mutableIntStateOf(0) }
+
+    // آخر درس فتحه الطالب: محفوظ على مستند المستخدم في Firestore (users/{uid}).
+    var lastWatched by remember { mutableStateOf<LastWatched?>(null) }
+    LaunchedEffect(currentUserId) {
+        lastWatched = if (currentUserId.isBlank()) null else LastWatchedStore.load()
+    }
+    // كل ما درس يتفتح بنسجّله: الفيديو + الوحدة + الكورس + التاريخ.
+    LaunchedEffect(activeVideo?.id) {
+        val opened = activeVideo ?: return@LaunchedEffect
+        val courseId = units.firstOrNull { it.id == opened.unitId }?.courseId.orEmpty()
+        val cover = opened.thumbnailUrl?.takeIf { it.startsWith("http") }.orEmpty()
+        LastWatchedStore.save(opened, courseId, cover)
+        lastWatched = LastWatched(
+            videoId = opened.id,
+            title = opened.title,
+            unitId = opened.unitId.orEmpty(),
+            courseId = courseId,
+            coverUrl = cover,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+    }
 
     val allSubjects = remember(subjectsVersion) { VideoSubjectsStore.subjects(context) }
     val subjectOptions = remember(subjectsVersion) { listOf("الكل") + allSubjects }
@@ -513,6 +538,25 @@ fun VideosScreen(
                     } else {
                         emptyList()
                     }
+                    val resumeEntry = lastWatched?.takeIf {
+                        searchQuery.isBlank() && selectedSubject == "الكل" &&
+                            selectedGrade == "الكل" && selectedTerm == "الكل"
+                    }
+                    val resumeVideo = resumeEntry?.let { entry ->
+                        videosState.data.firstOrNull { it.id == entry.videoId }
+                    }
+                    if (resumeEntry != null && resumeVideo != null) {
+                        val resumeCourse = courses.firstOrNull { it.id == resumeEntry.courseId }
+                        item(key = "last_watched_card") {
+                            LastWatchedCard(
+                                entry = resumeEntry,
+                                positionMs = progressMap[resumeVideo.id]?.positionMs ?: 0L,
+                                courseCoverUrl = resumeCourse?.coverUrl.orEmpty(),
+                                courseCoverData = resumeCourse?.coverData.orEmpty(),
+                                onOpen = { activeVideo = resumeVideo },
+                            )
+                        }
+                    }
                     if (continueList.isNotEmpty()) {
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -830,6 +874,10 @@ fun VideosScreen(
             onDeleteCourse = onDeleteCourse,
             onMoveCourse = onMoveCourse,
             onSetCourseCover = onSetCourseCover,
+            onAddSubject = { name ->
+                VideoSubjectsStore.addSubject(context, name)
+                subjectsVersion++
+            },
             onAddUnit = onAddUnitToCourse,
             units = units,
             videos = (videosState as? UiState.Success)?.data.orEmpty(),
@@ -1544,4 +1592,107 @@ private fun resolveVideoDisplayName(context: Context, uri: Uri): String {
             }
     }
     return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "video.mp4"
+}
+
+/**
+ * كارت صغير فوق شاشة الفيديوهات: «كمّل من حيث ما وقفت».
+ *
+ * بيقرا آخر درس فتحه الطالب من مستند المستخدم (مش من الجهاز)، وبيوريه غلاف
+ * الكورس أو الدرس، ولو عنده تقدّم محفوظ على الجهاز بيقول وقف عند فين.
+ * لو مفيش درس مفتوح قبل كده الكارت مش بيظهر خالص.
+ */
+@Composable
+private fun LastWatchedCard(
+    entry: LastWatched,
+    positionMs: Long,
+    courseCoverUrl: String,
+    courseCoverData: String,
+    onOpen: () -> Unit,
+) {
+    val coverShape = RoundedCornerShape(14.dp)
+    val coverBitmap = if (courseCoverData.isNotBlank()) {
+        remember(courseCoverData) {
+            runCatching {
+                val bytes = android.util.Base64.decode(courseCoverData, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    } else {
+        null
+    }
+    val coverModel = entry.coverUrl.ifBlank { courseCoverUrl }
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.40f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(coverShape)
+                    .background(Brush.linearGradient(listOf(HeroGradientStart, HeroGradientEnd)), coverShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    coverBitmap != null -> androidx.compose.foundation.Image(
+                        bitmap = coverBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    coverModel.isNotBlank() -> AsyncImage(
+                        model = coverModel,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Filled.PlayCircle,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "كمّل من حيث ما وقفت",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = entry.title.ifBlank { "آخر درس" },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (positionMs > 0L) {
+                    Text(
+                        text = "وقفت عند ${formatVideoTime(positionMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Button(
+                onClick = onOpen,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("كمّل")
+            }
+        }
+    }
 }

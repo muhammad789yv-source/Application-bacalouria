@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import java.io.File
 
@@ -105,6 +106,9 @@ fun ImageZoomViewer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
+                    // فوق طبقة الزووم: من غير zIndex اللمسة بتوصل للـpointerInput
+                    // اللي تحت، فزرار X كان بيكبّر الصورة بدل ما يقفل.
+                    .zIndex(2f)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

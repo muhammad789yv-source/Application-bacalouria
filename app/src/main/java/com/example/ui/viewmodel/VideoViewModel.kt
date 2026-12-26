@@ -33,6 +33,23 @@ class VideoViewModel(
     private val onNotify: (String) -> Unit,
 ) : ViewModel() {
 
+    /** رسالة مفهومة للطالب بدل نص الخطأ الإنجليزي من السيرفر. */
+    private fun userMessage(error: Throwable, fallback: String): String {
+        val raw = error.localizedMessage.orEmpty()
+        return when {
+            raw.contains("PERMISSION_DENIED", true) ||
+                raw.contains("Missing or insufficient permissions", true) ->
+                "مش مسموح بالحفظ على السيرفر. قواعد Firestore محتاجة تتحدّث."
+            raw.contains("UNAVAILABLE", true) ||
+                raw.contains("network", true) ||
+                raw.contains("timeout", true) ->
+                "النت مش شغال دلوقتي. اتأكد و جرّب تاني."
+            raw.isBlank() -> fallback
+            else -> raw
+        }
+    }
+
+
     private val _videosState = MutableStateFlow<UiState<List<StudyVideo>>>(UiState.Loading)
     val videosState: StateFlow<UiState<List<StudyVideo>>> = _videosState.asStateFlow()
 
@@ -100,7 +117,7 @@ class VideoViewModel(
                 description = description,
             )
                 .onSuccess { onNotify("اتعمل كورس «$clean».") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر إنشاء الكورس.") }
+                .onFailure { onNotify(userMessage(it, "تعذر إنشاء الكورس.")) }
         }
     }
 
@@ -109,7 +126,7 @@ class VideoViewModel(
         if (clean.isEmpty()) return
         viewModelScope.launch {
             courseRepository.updateCourse(course.id, title = clean, description = description)
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر تعديل الكورس.") }
+                .onFailure { onNotify(userMessage(it, "تعذر تعديل الكورس.")) }
         }
     }
 
@@ -117,7 +134,7 @@ class VideoViewModel(
         viewModelScope.launch {
             courseRepository.updateCourse(course.id, coverData = coverData.orEmpty())
                 .onSuccess { onNotify("اتغيّر غلاف الكورس.") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر تغيير الغلاف.") }
+                .onFailure { onNotify(userMessage(it, "تعذر تغيير الغلاف.")) }
         }
     }
 
@@ -138,7 +155,7 @@ class VideoViewModel(
             }
             courseRepository.deleteCourse(course.id)
                 .onSuccess { onNotify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر حذف الكورس.") }
+                .onFailure { onNotify(userMessage(it, "تعذر حذف الكورس.")) }
         }
     }
 
@@ -153,7 +170,7 @@ class VideoViewModel(
             val nextOrder = (_units.value.filter { it.courseId == course.id }.maxOfOrNull { it.order } ?: -1) + 1
             courseRepositoryRunner.createUnit(course.subject, clean, nextOrder, courseId = course.id)
                 .onSuccess { onNotify("اتضافت الوحدة «$clean».") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر إضافة الوحدة.") }
+                .onFailure { onNotify(userMessage(it, "تعذر إضافة الوحدة.")) }
         }
     }
 
@@ -435,7 +452,7 @@ class VideoViewModel(
             val nextOrder = (_units.value.filter { it.subject == subject }.maxOfOrNull { it.order } ?: -1) + 1
             courseRepositoryRunner.createUnit(subject, clean, nextOrder)
                 .onSuccess { onNotify("اتضافت الوحدة «$clean».") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر إضافة الوحدة.") }
+                .onFailure { onNotify(userMessage(it, "تعذر إضافة الوحدة.")) }
         }
     }
 
@@ -445,7 +462,7 @@ class VideoViewModel(
         viewModelScope.launch {
             courseRepositoryRunner.updateUnit(unit.id, title = clean)
                 .onSuccess { onNotify("اتغيّر اسم الوحدة.") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر تعديل الوحدة.") }
+                .onFailure { onNotify(userMessage(it, "تعذر تعديل الوحدة.")) }
         }
     }
 
@@ -457,7 +474,7 @@ class VideoViewModel(
             }
             courseRepositoryRunner.deleteUnit(unit.id)
                 .onSuccess { onNotify("اتحذفت الوحدة، ودروسها رجعت لقايمة «من غير وحدة».") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر حذف الوحدة.") }
+                .onFailure { onNotify(userMessage(it, "تعذر حذف الوحدة.")) }
         }
     }
 
@@ -473,7 +490,7 @@ class VideoViewModel(
         }
         viewModelScope.launch {
             courseRepositoryRunner.applyUnitOrder(reordered)
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر ترتيب الوحدات.") }
+                .onFailure { onNotify(userMessage(it, "تعذر ترتيب الوحدات.")) }
         }
     }
 
@@ -490,8 +507,15 @@ class VideoViewModel(
             add(target, item)
         }
         viewModelScope.launch {
+            var reported = false
             reordered.forEachIndexed { position, lesson ->
                 repository.setLessonPlacement(lesson.id, lesson.unitId, position)
+                    .onFailure { error ->
+                        if (!reported) {
+                            reported = true
+                            onNotify(userMessage(error, "تعذر ترتيب الدروس."))
+                        }
+                    }
             }
         }
     }
@@ -503,7 +527,7 @@ class VideoViewModel(
         viewModelScope.launch {
             repository.setLessonPlacement(video.id, targetUnitId, nextOrder)
                 .onSuccess { onNotify("اتنقل الدرس.") }
-                .onFailure { onNotify(it.localizedMessage ?: "تعذر نقل الدرس.") }
+                .onFailure { onNotify(userMessage(it, "تعذر نقل الدرس.")) }
         }
     }
 

@@ -308,7 +308,7 @@ fun ForceUpdateScreen(
                             onUpdateResolved(targetInfo)
                         } else {
                             errorMessage = if (!reachable) {
-                                "تعذر الاتصال بخادم التحديثات. تحقق من الإنترنت وحاول مجدداً."
+                                "النت مش شغال دلوقتي. اتأكد و جرّب تاني."
                             } else {
                                 "التحديث لسه بيتجهّز. جرّب تاني بعد شوية."
                             }
@@ -346,7 +346,7 @@ fun ForceUpdateScreen(
                     progress = p
                 }
                 if (downloaded == null) {
-                    errorMessage = "انقطع تنزيل التحديث أو تعذر الوصول للملف. تأكد من استقرار الإنترنت وحاول مجدداً."
+                    errorMessage = "التنزيل وقف في النص. اتأكد إن النت شغال و جرّب تاني."
                     phase = UpdatePhase.ERROR
                     return@launch
                 }
@@ -357,7 +357,7 @@ fun ForceUpdateScreen(
                 }
                 if (!verified) {
                     withContext(Dispatchers.IO) { AppUpdater.clearCachedApk(context) }
-                    errorMessage = "ملف التحديث تالف أو غير مطابق للتطبيق وتم حذفه لحمايتك. أعد المحاولة."
+                    errorMessage = "التحديث نزل ناقص واتشال. جرّب تاني."
                     phase = UpdatePhase.ERROR
                     return@launch
                 }
@@ -702,7 +702,7 @@ fun ForceUpdateScreen(
                                     color = scheme.onSurface,
                                 )
                                 Text(
-                                    text = "لازم الملف يطابق التطبيق قبل التثبيت.",
+                                    text = "بنتأكد إن التحديث سليم قبل التثبيت.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = scheme.onSurfaceVariant,
                                 )
@@ -1007,7 +1007,7 @@ private fun UpdateStepsBar(phase: UpdatePhase) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StepChip(label = "1. التنزيل", completed = activeStep >= 2, current = activeStep == 1, modifier = Modifier.weight(1f))
-        StepChip(label = "2. التحقق", completed = activeStep >= 3, current = activeStep == 2, modifier = Modifier.weight(1f))
+        StepChip(label = "2. التأكيد", completed = activeStep >= 3, current = activeStep == 2, modifier = Modifier.weight(1f))
         StepChip(label = "3. التثبيت", completed = false, current = activeStep == 3, modifier = Modifier.weight(1f))
     }
 }
