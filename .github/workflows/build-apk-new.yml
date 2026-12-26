@@ -214,6 +214,7 @@ jobs:
           VideoCoursesView.kt|app/src/main/java/com/example/ui/screens/VideoCoursesView.kt
           VideoUnitsAdminSheet.kt|app/src/main/java/com/example/ui/screens/VideoUnitsAdminSheet.kt
           ControlPanelChrome.kt|app/src/main/java/com/example/ui/screens/ControlPanelChrome.kt
+          StableCoverImage.kt|app/src/main/java/com/example/ui/components/StableCoverImage.kt
           CoverImageEncoder.kt|app/src/main/java/com/example/utils/CoverImageEncoder.kt
           GradeHistoryStore.kt|app/src/main/java/com/example/utils/GradeHistoryStore.kt
           LocalAvatarStore.kt|app/src/main/java/com/example/utils/LocalAvatarStore.kt
