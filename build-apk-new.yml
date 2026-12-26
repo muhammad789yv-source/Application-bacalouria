@@ -1,0 +1,409 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-android-apk
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    env:
+      # Base64 of app/google-services.json, embedded so the build never depends on a
+      # repository secret. This file is client configuration that ships inside every APK
+      # anyway (project id, api key, app id), not a credential.
+      GOOGLE_SERVICES_JSON_BASE64: >-
+        ewogICJwcm9qZWN0X2luZm8iOiB7CiAgICAicHJvamVjdF9udW1iZXIiOiAiMTA3NTM2MTE0
+        MTE3IiwKICAgICJwcm9qZWN0X2lkIjogImdlbi1sYW5nLWNsaWVudC0wNDQ2MTMzMjUxIiwK
+        ICAgICJzdG9yYWdlX2J1Y2tldCI6ICJnZW4tbGFuZy1jbGllbnQtMDQ0NjEzMzI1MS5maXJl
+        YmFzZXN0b3JhZ2UuYXBwIgogIH0sCiAgImNsaWVudCI6IFsKICAgIHsKICAgICAgImNsaWVu
+        dF9pbmZvIjogewogICAgICAgICJtb2JpbGVzZGtfYXBwX2lkIjogIjE6MTA3NTM2MTE0MTE3
+        OmFuZHJvaWQ6MWU1OTQ2NzRjNjQyOWFlOGQwYWJhYyIsCiAgICAgICAgImFuZHJvaWRfY2xp
+        ZW50X2luZm8iOiB7CiAgICAgICAgICAicGFja2FnZV9uYW1lIjogImNvbS5haXN0dWRpby5i
+        YWNjYWxhdXJlYXRlLmhyYndxbSIKICAgICAgICB9CiAgICAgIH0sCiAgICAgICJvYXV0aF9j
+        bGllbnQiOiBbCiAgICAgICAgewogICAgICAgICAgImNsaWVudF9pZCI6ICIxMDc1MzYxMTQx
+        MTctNzRsc2R2bHV1a2lycGU0YzhlOXI2NGxsb3AwMzJrcmQuYXBwcy5nb29nbGV1c2VyY29u
+        dGVudC5jb20iLAogICAgICAgICAgImNsaWVudF90eXBlIjogMSwKICAgICAgICAgICJhbmRy
+        b2lkX2luZm8iOiB7CiAgICAgICAgICAgICJwYWNrYWdlX25hbWUiOiAiY29tLmFpc3R1ZGlv
+        LmJhY2NhbGF1cmVhdGUuaHJid3FtIiwKICAgICAgICAgICAgImNlcnRpZmljYXRlX2hhc2gi
+        OiAiZDc2NDQ5MWU5NDdiMmE4YjFmNGE1MWY3N2I2ZWY0YmRjMmI0Y2EyYyIKICAgICAgICAg
+        IH0KICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJjbGllbnRfaWQiOiAiMTA3NTM2
+        MTE0MTE3LTFqN2RrMWIwNWVwYzc4ajgycTU0dXZnZzdkYzBxczNoLmFwcHMuZ29vZ2xldXNl
+        cmNvbnRlbnQuY29tIiwKICAgICAgICAgICJjbGllbnRfdHlwZSI6IDMKICAgICAgICB9CiAg
+        ICAgIF0sCiAgICAgICJhcGlfa2V5IjogWwogICAgICAgIHsKICAgICAgICAgICJjdXJyZW50
+        X2tleSI6ICJBSXphU3lDblc4eUh1LWRfSG44SEtOQjNHMEVuTi1xZXdFVVBmbkUiCiAgICAg
+        ICAgfQogICAgICBdLAogICAgICAic2VydmljZXMiOiB7CiAgICAgICAgImFwcGludml0ZV9z
+        ZXJ2aWNlIjogewogICAgICAgICAgIm90aGVyX3BsYXRmb3JtX29hdXRoX2NsaWVudCI6IFsK
+        ICAgICAgICAgICAgewogICAgICAgICAgICAgICJjbGllbnRfaWQiOiAiMTA3NTM2MTE0MTE3
+        LTFqN2RrMWIwNWVwYzc4ajgycTU0dXZnZzdkYzBxczNoLmFwcHMuZ29vZ2xldXNlcmNvbnRl
+        bnQuY29tIiwKICAgICAgICAgICAgICAiY2xpZW50X3R5cGUiOiAzCiAgICAgICAgICAgIH0K
+        ICAgICAgICAgIF0KICAgICAgICB9CiAgICAgIH0KICAgIH0KICBdLAogICJjb25maWd1cmF0
+        aW9uX3ZlcnNpb24iOiAiMSIKfQ==
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The other tool's uploads keep deleting app/google-services.json (runs #82, #87 and
+      # again since). Without it the google-services plugin generates no resources, so
+      # AuthScreen.kt cannot resolve R.string.default_web_client_id and the Kotlin compile
+      # dies with exactly two errors, at lines 127 and 191.
+      # The value is embedded in this file (see the job env above) so nothing has to be
+      # configured by hand. This step warns and carries on if anything goes wrong, and it
+      # never leaves an empty file behind.
+      - name: Restore app/google-services.json when it is missing
+        shell: bash
+        run: |
+          set -uo pipefail
+          if [ -s app/google-services.json ] && grep -q '"project_info"' app/google-services.json; then
+            echo "app/google-services.json already present ($(wc -c < app/google-services.json) bytes)."
+            exit 0
+          fi
+          rm -f app/google-services.json
+          if ! printf '%s' "${GOOGLE_SERVICES_JSON_BASE64:-}" | tr -d '\n\r ' | base64 -d > app/google-services.json 2>/dev/null \
+             || [ ! -s app/google-services.json ] \
+             || ! grep -q '"project_info"' app/google-services.json; then
+            echo "::warning::Could not write app/google-services.json; continuing without it."
+            rm -f app/google-services.json
+            exit 0
+          fi
+          echo "Wrote app/google-services.json ($(wc -c < app/google-services.json) bytes)."
+
+      # The build number used to come from the run counter. When the workflow file was
+      # replaced, the counter started again and the new APK could not install over the
+      # old one. The version code now comes from a file in the repo and only ever grows.
+      - name: Work out the next version code
+        id: vc
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          PREV=""
+          if [ -f version_code.txt ]; then PREV="$(tr -dc '0-9' < version_code.txt || true)"; fi
+          if [ -z "$PREV" ]; then PREV=0; fi
+          NEXT=$((PREV + 1))
+          # 29 is the last build installed on the phone: never go below it.
+          if [ "$NEXT" -lt 30 ]; then NEXT=30; fi
+          RUN=${{ github.run_number }}
+          if [ "$RUN" -gt "$NEXT" ]; then NEXT=$RUN; fi
+          # The published release is the real ceiling. A build whose versionCode is
+          # not higher than what is already published can never trigger the in-app
+          # update prompt and cannot install as an upgrade, so always stay above it.
+          PUBLISHED=0
+          REL_JSON="$(curl -fsSL -H 'Accept: application/vnd.github+json' \
+            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+            "${{ github.api_url }}/repos/${{ github.repository }}/releases/latest" 2>/dev/null || true)"
+          if [ -n "${REL_JSON:-}" ]; then
+            PUBLISHED="$(printf '%s' "$REL_JSON" | jq -r '.body // ""' 2>/dev/null \
+              | grep -oE 'versionCode[[:space:]]*:[[:space:]]*[0-9]+' \
+              | grep -oE '[0-9]+' | head -1 || true)"
+          fi
+          if [ -z "${PUBLISHED:-}" ]; then PUBLISHED=0; fi
+          if [ "$PUBLISHED" -ge "$NEXT" ]; then NEXT=$((PUBLISHED + 1)); fi
+          echo "$NEXT" > version_code.txt
+          echo "code=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "versionCode will be $NEXT (file had $PREV, run number $RUN, published $PUBLISHED)"
+
+      - name: Commit the new version code
+        shell: bash
+        run: |
+          set -uo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version_code.txt
+          if git diff --cached --quiet -- version_code.txt; then
+            echo "Version code unchanged."
+            exit 0
+          fi
+          git commit -m "ci: version code [skip ci]"
+          git push || echo "::warning::Could not push version_code.txt. This run still uses it."
+
+      - name: Move uploaded files into their real folders
+        shell: bash
+        run: |
+          set -uo pipefail
+          changed=0
+
+          # Root file name at the repo root | where it really lives in the project.
+          # Add one line per new file; missing or identical root copies are skipped.
+          FILES="
+          AppUpdater.kt|app/src/main/java/com/example/update/AppUpdater.kt
+          LibraryRepository.kt|app/src/main/java/com/example/data/LibraryRepository.kt
+          LibraryScreen.kt|app/src/main/java/com/example/ui/screens/LibraryScreen.kt
+          BotCatalogueCache.kt|app/src/main/java/com/example/ui/screens/BotCatalogueCache.kt
+          LibraryBookComponents.kt|app/src/main/java/com/example/ui/screens/LibraryBookComponents.kt
+          OwnerLibraryTab.kt|app/src/main/java/com/example/ui/screens/OwnerLibraryTab.kt
+          PdfViewerDialog.kt|app/src/main/java/com/example/ui/screens/PdfViewerDialog.kt
+          PdfAiSheet.kt|app/src/main/java/com/example/ui/components/PdfAiSheet.kt
+          PdfAnnotationStore.kt|app/src/main/java/com/example/utils/PdfAnnotationStore.kt
+          PdfUtils.kt|app/src/main/java/com/example/utils/PdfUtils.kt
+          FileBlobRepository.kt|app/src/main/java/com/example/data/FileBlobRepository.kt
+          CommunityRepository.kt|app/src/main/java/com/example/data/CommunityRepository.kt
+          CommunityViewModel.kt|app/src/main/java/com/example/ui/viewmodel/CommunityViewModel.kt
+          ForumScreen.kt|app/src/main/java/com/example/ui/screens/ForumScreen.kt
+          ForumGroupChatTab.kt|app/src/main/java/com/example/ui/screens/ForumGroupChatTab.kt
+          ForumPostsTab.kt|app/src/main/java/com/example/ui/screens/ForumPostsTab.kt
+          ForumMediaComponents.kt|app/src/main/java/com/example/ui/components/ForumMediaComponents.kt
+          ForumMediaHelper.kt|app/src/main/java/com/example/utils/ForumMediaHelper.kt
+          AdminWebScreen.kt|app/src/main/java/com/example/ui/screens/AdminWebScreen.kt
+          MarkdownText.kt|app/src/main/java/com/example/ui/components/MarkdownText.kt
+          AiRepository.kt|app/src/main/java/com/example/data/AiRepository.kt
+          AiViewModel.kt|app/src/main/java/com/example/ui/viewmodel/AiViewModel.kt
+          AiTutorScreen.kt|app/src/main/java/com/example/ui/screens/AiTutorScreen.kt
+          ChatHistoryRepository.kt|app/src/main/java/com/example/data/ChatHistoryRepository.kt
+          AppRoot.kt|app/src/main/java/com/example/ui/AppRoot.kt
+          AuthScreen.kt|app/src/main/java/com/example/ui/auth/AuthScreen.kt
+          HomeDashboardScreen.kt|app/src/main/java/com/example/ui/screens/HomeDashboardScreen.kt
+          UserProfileScreen.kt|app/src/main/java/com/example/ui/screens/UserProfileScreen.kt
+          SettingsScreen.kt|app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+          NotificationsScreen.kt|app/src/main/java/com/example/ui/screens/NotificationsScreen.kt
+          ForceUpdateScreen.kt|app/src/main/java/com/example/ui/screens/ForceUpdateScreen.kt
+          ControlPanelScreen.kt|app/src/main/java/com/example/ui/screens/ControlPanelScreen.kt
+          AppPreferences.kt|app/src/main/java/com/example/utils/AppPreferences.kt
+          StudyNotificationManager.kt|app/src/main/java/com/example/utils/StudyNotificationManager.kt
+          SafeUrl.kt|app/src/main/java/com/example/utils/SafeUrl.kt
+          MainActivity.kt|app/src/main/java/com/example/MainActivity.kt
+          AndroidManifest.xml|app/src/main/AndroidManifest.xml
+          file_paths.xml|app/src/main/res/xml/file_paths.xml
+          backup_rules.xml|app/src/main/res/xml/backup_rules.xml
+          data_extraction_rules.xml|app/src/main/res/xml/data_extraction_rules.xml
+          strings.xml|app/src/main/res/values/strings.xml
+          google-services.json|app/google-services.json
+          VideoRepository.kt|app/src/main/java/com/example/data/VideoRepository.kt
+          VideoViewModel.kt|app/src/main/java/com/example/ui/viewmodel/VideoViewModel.kt
+          VideosScreen.kt|app/src/main/java/com/example/ui/screens/VideosScreen.kt
+          VideoPlayerDialog.kt|app/src/main/java/com/example/ui/screens/VideoPlayerDialog.kt
+          ChallengeRepository.kt|app/src/main/java/com/example/data/ChallengeRepository.kt
+          ChallengeViewModel.kt|app/src/main/java/com/example/ui/viewmodel/ChallengeViewModel.kt
+          ChallengesScreen.kt|app/src/main/java/com/example/ui/screens/ChallengesScreen.kt
+          CrashReporter.kt|app/src/main/java/com/example/utils/CrashReporter.kt
+          Models.kt|app/src/main/java/com/example/data/Models.kt
+          LibraryViewModel.kt|app/src/main/java/com/example/ui/viewmodel/LibraryViewModel.kt
+          libs.versions.toml|gradle/libs.versions.toml
+          AppSecurityManager.kt|app/src/main/java/com/example/utils/AppSecurityManager.kt
+          TwoStepLockScreen.kt|app/src/main/java/com/example/ui/auth/TwoStepLockScreen.kt
+          TwoStepSettingsCard.kt|app/src/main/java/com/example/ui/components/TwoStepSettingsCard.kt
+          WhiteboardModels.kt|app/src/main/java/com/example/ui/whiteboard/WhiteboardModels.kt
+          WhiteboardVideoRecorder.kt|app/src/main/java/com/example/ui/whiteboard/WhiteboardVideoRecorder.kt
+          WhiteboardScreen.kt|app/src/main/java/com/example/ui/whiteboard/WhiteboardScreen.kt
+          Color.kt|app/src/main/java/com/example/ui/theme/Color.kt
+          SandboxedYouTubePlayer.kt|app/src/main/java/com/example/ui/screens/SandboxedYouTubePlayer.kt
+          VideoProgressStore.kt|app/src/main/java/com/example/utils/VideoProgressStore.kt
+          SavedItemsStore.kt|app/src/main/java/com/example/utils/SavedItemsStore.kt
+          SavedNoteRecorder.kt|app/src/main/java/com/example/utils/SavedNoteRecorder.kt
+          SavedItemsScreen.kt|app/src/main/java/com/example/ui/screens/SavedItemsScreen.kt
+          LocalAvatarStore.kt|app/src/main/java/com/example/utils/LocalAvatarStore.kt
+          "
+
+          while IFS='|' read -r source destination; do
+            source="$(printf '%s' "$source" | tr -d '[:space:]')"
+            destination="$(printf '%s' "$destination" | tr -d '[:space:]')"
+            [ -z "$source" ] && continue
+            [ -z "$destination" ] && continue
+            [ -f "$source" ] || continue
+            if [ -f "$destination" ] && cmp -s "$source" "$destination"; then
+              continue
+            fi
+            mkdir -p "$(dirname "$destination")"
+            cp "$source" "$destination"
+            git rm -q --cached "$source" > /dev/null 2>&1 || true
+            rm -f "$source"
+            echo "Moved $source to $destination"
+            changed=1
+          done <<< "$FILES"
+
+          # The app module build file also has to put the project-level file back at the root.
+          if [ -f build.gradle.kts ] && grep -q "appVersionCode" build.gradle.kts; then
+            cp build.gradle.kts app/build.gradle.kts
+            printf '%s\n' \
+              '// Top-level build file where you can add configuration options common to all sub-projects/modules.' \
+              'plugins {' \
+              '  alias(libs.plugins.android.application) apply false' \
+              '  alias(libs.plugins.kotlin.compose) apply false' \
+              '  alias(libs.plugins.google.devtools.ksp) apply false' \
+              '  alias(libs.plugins.secrets) apply false' \
+              '  alias(libs.plugins.google.services) apply false' \
+              '}' > build.gradle.kts
+            echo "Moved build.gradle.kts into app/ and restored the project file"
+            changed=1
+          fi
+
+          echo "changed=$changed" >> "$GITHUB_ENV"
+
+      - name: Commit the moved files
+        if: env.changed == '1'
+        shell: bash
+        run: |
+          set -uo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing to commit."
+            exit 0
+          fi
+          git commit -m "ci: move uploaded files into their proper folders [skip ci]"
+          git push || echo "::warning::Could not push the moved files. This run still builds with them."
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Configure pre-installed Android SDK
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Using Android SDK at: $SDK_ROOT"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$(command -v sdkmanager 2>/dev/null || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -n "$SDKMANAGER" ]; then
+            echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platform-tools" > /dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-37.0" || "$SDKMANAGER" "platforms;android-37" || true
+          else
+            echo "sdkmanager not found; relying on pre-installed SDK components."
+            mkdir -p "$SDK_ROOT/licenses"
+          fi
+
+      - name: Restore project signing keystore (same app signature)
+        shell: bash
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/debug.keystore"
+          KEYSTORE_B64_FILE="$GITHUB_WORKSPACE/debug.keystore.base64"
+
+          decode_b64_to_keystore() {
+            local src_type="$1"
+            if [ "$src_type" = "secret" ]; then
+              printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
+            else
+              tr -d '\n\r ' < "$KEYSTORE_B64_FILE" | base64 -d > "$KEYSTORE_PATH"
+            fi
+          }
+
+          KEYSTORE_SOURCE=""
+          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            decode_b64_to_keystore "secret"
+            KEYSTORE_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
+          elif [ -f "$KEYSTORE_B64_FILE" ] && [ -s "$KEYSTORE_B64_FILE" ]; then
+            decode_b64_to_keystore "file"
+            KEYSTORE_SOURCE="Repository file (debug.keystore.base64)"
+          elif [ -f "$KEYSTORE_PATH" ] && [ -s "$KEYSTORE_PATH" ]; then
+            KEYSTORE_SOURCE="Repository file (debug.keystore)"
+          else
+            echo "::warning::Generating temporary debug keystore. Add DEBUG_KEYSTORE_BASE64 secret to keep the exact same signature across updates."
+            rm -f "$KEYSTORE_PATH"
+            keytool -genkeypair \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            KEYSTORE_SOURCE="Generated temporary debug keystore"
+          fi
+
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey > /tmp/keystore_info.txt 2>&1; then
+            echo "::error::debug.keystore validation failed for source: $KEYSTORE_SOURCE"
+            cat /tmp/keystore_info.txt
+            rm -f /tmp/keystore_info.txt
+            exit 1
+          fi
+
+          echo "Keystore ready from: $KEYSTORE_SOURCE"
+          grep -E "SHA1|SHA256|Alias|Entry" /tmp/keystore_info.txt || true
+          rm -f /tmp/keystore_info.txt
+
+      - name: Check Firebase configuration
+        shell: bash
+        run: |
+          set -uo pipefail
+          cd "$GITHUB_WORKSPACE"
+          if ! grep -q '"project_info"' app/google-services.json 2>/dev/null; then
+            # Something removed or damaged it after the early step; put it back before Gradle runs.
+            rm -f app/google-services.json
+            if ! printf '%s' "${GOOGLE_SERVICES_JSON_BASE64:-}" | tr -d '\n\r ' | base64 -d > app/google-services.json 2>/dev/null \
+               || [ ! -s app/google-services.json ] \
+               || ! grep -q '"project_info"' app/google-services.json; then
+              echo "::warning::app/google-services.json is missing and could not be written; the Kotlin compile will fail on R.string.default_web_client_id (that is what broke runs #82 and #87)."
+              rm -f app/google-services.json
+              exit 0
+            fi
+            echo "Rewrote app/google-services.json ($(wc -c < app/google-services.json) bytes)."
+          fi
+          echo "Found app/google-services.json ($(wc -c < app/google-services.json) bytes)."
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # The repository has no Gradle wrapper committed, so install Gradle here.
+          # Keep this in step with gradle/wrapper/gradle-wrapper.properties.
+          gradle-version: "9.3.1"
+
+      - name: Build signed APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace -PappVersionCode=${{ steps.vc.outputs.code }}
+
+      - name: Prepare fixed-name APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_SOURCE="$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            echo "::error::Expected APK not found at $APK_SOURCE"
+            exit 1
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$APK_SOURCE" "$GITHUB_WORKSPACE/dist/BaccalaureateTracker.apk"
+          ls -lh "$GITHUB_WORKSPACE/dist/BaccalaureateTracker.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BaccalaureateTracker-APK
+          path: dist/BaccalaureateTracker.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Update single latest release on GitHub
+        continue-on-error: true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "متراكم البكالوريا (أحدث نسخة)"
+          body: |
+            versionCode: ${{ steps.vc.outputs.code }}
+            أحدث نسخة مبنية تلقائياً من تطبيق **متراكم البكالوريا**.
+            ملاحظة: لتثبيت كل تحديث فوق نفس النسخة دون حذف البيانات يُفضّل إضافة المفتاح في GitHub Secret باسم `DEBUG_KEYSTORE_BASE64`.
+            برعاية وتطوير: محمد رمضان الحرباوي
+          files: dist/BaccalaureateTracker.apk
+          make_latest: "true"
