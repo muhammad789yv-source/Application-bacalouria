@@ -276,6 +276,7 @@ fun AppRoot(
         },
     )
     val videosState by videoViewModel.videosState.collectAsStateWithLifecycle()
+    val catalogCovers by videoViewModel.catalogCovers.collectAsStateWithLifecycle()
     val videoUploading by videoViewModel.isUploading.collectAsStateWithLifecycle()
     val videoUploadProgress by videoViewModel.uploadProgress.collectAsStateWithLifecycle()
     val videoUploadStatus by videoViewModel.uploadStatusLabel.collectAsStateWithLifecycle()
@@ -763,6 +764,7 @@ fun AppRoot(
                     onRecordView = { videoViewModel.recordView(it) },
                     onTogglePublished = { videoViewModel.togglePublished(it) },
                     onDeleteVideo = { videoViewModel.deleteVideo(it) },
+                    catalogCovers = catalogCovers,
                     onUpdateVideo = { video, edit, cover, removeCover, onComplete ->
                         videoViewModel.updateVideoDetails(video, edit, cover, removeCover, onComplete)
                     },

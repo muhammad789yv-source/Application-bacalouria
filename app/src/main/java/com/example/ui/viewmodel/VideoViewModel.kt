@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
+import com.example.data.BookCoverCatalog
 import com.example.data.VideoAdminApi
 import com.example.utils.CoverImageEncoder
 import com.example.data.UiState
@@ -41,8 +42,20 @@ class VideoViewModel(
     private var currentIsAdmin = false
     private var observeJob: Job? = null
 
+    // أغلفة الكتالوج (cu) للفيديوهات اللي جوه books — بتتقرأ من السيرفر وبتتحدّث لوحدها.
+    private val _catalogCovers = MutableStateFlow<Map<String, String>>(emptyMap())
+    val catalogCovers: StateFlow<Map<String, String>> = _catalogCovers.asStateFlow()
+
     init {
         startObserving(isAdmin = false)
+        refreshCatalogCovers()
+    }
+
+    fun refreshCatalogCovers() {
+        viewModelScope.launch {
+            val covers = BookCoverCatalog.covers()
+            if (covers.isNotEmpty()) _catalogCovers.value = covers
+        }
     }
 
     fun updateAdminStatus(isAdmin: Boolean) {
@@ -54,6 +67,7 @@ class VideoViewModel(
 
     fun retryVideos() {
         startObserving(currentIsAdmin)
+        refreshCatalogCovers()
     }
 
     private fun startObserving(isAdmin: Boolean) {

@@ -148,6 +148,7 @@ fun VideosScreen(
     onRecordView: (String) -> Unit,
     onTogglePublished: (StudyVideo) -> Unit,
     onDeleteVideo: (StudyVideo) -> Unit,
+    catalogCovers: Map<String, String> = emptyMap(),
     onUpdateVideo: (
         StudyVideo,
         VideoAdminApi.VideoEdit,
@@ -585,7 +586,12 @@ fun VideosScreen(
                     } else {
                         items(filtered, key = { it.id }) { video ->
                             StudyVideoCard(
-                                video = video,
+                                // غلاف الكتالوج (cu) بياخد الأولوية لو موجود.
+                                video = video.copy(
+                                    thumbnailUrl = catalogCovers[video.id]
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: video.thumbnailUrl,
+                                ),
                                 isLiked = currentUserId in video.likedBy,
                                 canManage = isAdmin || video.createdBy == currentUserId,
                                 watchProgress = progressMap[video.id],
