@@ -202,6 +202,8 @@ jobs:
           SavedItemsStore.kt|app/src/main/java/com/example/utils/SavedItemsStore.kt
           SavedNoteRecorder.kt|app/src/main/java/com/example/utils/SavedNoteRecorder.kt
           SavedItemsScreen.kt|app/src/main/java/com/example/ui/screens/SavedItemsScreen.kt
+          AiGradeAnswerTab.kt|app/src/main/java/com/example/ui/screens/AiGradeAnswerTab.kt
+          GradeHistoryStore.kt|app/src/main/java/com/example/utils/GradeHistoryStore.kt
           LocalAvatarStore.kt|app/src/main/java/com/example/utils/LocalAvatarStore.kt
           "
 
