@@ -168,17 +168,24 @@ fun ForumPostsTab(
     val canPost = isAdmin || currentStatus == AccountStatus.ACTIVE
 
     val sharePost: (ForumPost) -> Unit = { post ->
-        val shareText = buildString {
-            appendLine("[${post.subject}] ${post.title}")
-            appendLine(post.body)
-            appendLine()
-            append("— من منتدى تطبيق متراكم البكالوريا")
+        runCatching {
+            val shareText = buildString {
+                appendLine("[${post.subject}] ${post.title}")
+                appendLine(post.body)
+                appendLine()
+                append("— من منتدى تطبيق متراكم البكالوريا")
+            }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, shareText)
+            }
+            val chooser = Intent.createChooser(intent, "مشاركة السؤال").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(chooser)
+        }.onFailure {
+            onNotify("تعذر فتح نافذة المشاركة.")
         }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, shareText)
-        }
-        context.startActivity(Intent.createChooser(intent, "مشاركة السؤال"))
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -246,9 +253,39 @@ fun ForumPostsTab(
                         .padding(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ForumStatMiniPill("الأسئلة: ${posts.size}", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                    ForumStatMiniPill("محلولة: $solvedCount", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
-                    ForumStatMiniPill("مفتوحة: $openCount", MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f), MaterialTheme.colorScheme.tertiary, Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                selectedSubject = "الكل"
+                                sortOrder = PostSortOrder.NEWEST
+                            },
+                    ) {
+                        ForumStatMiniPill("الأسئلة: ${posts.size}", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary, Modifier.fillMaxWidth())
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                selectedSubject = "تم الحل"
+                                sortOrder = PostSortOrder.NEWEST
+                            },
+                    ) {
+                        ForumStatMiniPill("محلولة: $solvedCount", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.secondary, Modifier.fillMaxWidth())
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                selectedSubject = "الكل"
+                                sortOrder = PostSortOrder.UNSOLVED
+                            },
+                    ) {
+                        ForumStatMiniPill("مفتوحة: $openCount", MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f), MaterialTheme.colorScheme.tertiary, Modifier.fillMaxWidth())
+                    }
                 }
             }
 
@@ -287,10 +324,26 @@ fun ForumPostsTab(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "لا توجد أسئلة في هذا التصنيف بعد",
+                            text = if (searchQuery.isNotBlank() || selectedSubject != "الكل" || sortOrder != PostSortOrder.NEWEST) {
+                                "لا توجد أسئلة مطابقة لبحثك أو الفلاتر الحالية"
+                            } else {
+                                "لا توجد أسئلة في هذا التصنيف بعد"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
+                        if (searchQuery.isNotBlank() || selectedSubject != "الكل" || sortOrder != PostSortOrder.NEWEST) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            TextButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    selectedSubject = "الكل"
+                                    sortOrder = PostSortOrder.NEWEST
+                                },
+                            ) {
+                                Text("مسح الفلاتر وعرض الكل", fontWeight = FontWeight.Bold)
+                            }
+                        }
                         Text(
                             text = "كن أول من يطرح سؤالاً أو يشارك ملخصاً مفيداً!",
                             style = MaterialTheme.typography.bodySmall,

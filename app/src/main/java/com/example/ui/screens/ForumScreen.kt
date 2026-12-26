@@ -217,47 +217,75 @@ fun ForumScreen(
                 return@Column
             }
 
-            TabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = MaterialTheme.colorScheme.surface,
+            // Modern Frosted Pill Segmented Tab Bar
+            val totalPostsCount = (postsState as? UiState.Success)?.data?.size ?: 0
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
-                val totalPostsCount = (postsState as? UiState.Success)?.data?.size ?: 0
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text("المحادثة", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    icon = { Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = {
-                        Text(
-                            text = if (totalPostsCount > 0) "الأسئلة ($totalPostsCount)" else "الأسئلة",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    icon = { Icon(Icons.Filled.QuestionAnswer, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    text = {
-                        Text(
-                            text = if (pinnedPosts.isNotEmpty()) "المثبّت (${pinnedPosts.size})" else "المثبّت",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    icon = { Icon(Icons.Filled.PushPin, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                )
-                Tab(
-                    selected = false,
-                    onClick = onOpenCompetitions,
-                    text = { Text("المسابقات", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    icon = { Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val tabItems = listOf(
+                        Triple(0, "المحادثة", Icons.Filled.Forum),
+                        Triple(1, if (totalPostsCount > 0) "الأسئلة ($totalPostsCount)" else "الأسئلة", Icons.Filled.QuestionAnswer),
+                        Triple(2, if (pinnedPosts.isNotEmpty()) "المثبّت (${pinnedPosts.size})" else "المثبّت", Icons.Filled.PushPin),
+                    )
+                    tabItems.forEach { (idx, label, icon) ->
+                        val active = selectedTab == idx
+                        Surface(
+                            onClick = { selectedTab = idx },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.size(4.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenCompetitions,
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 9.dp, horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.EmojiEvents,
+                                contentDescription = "المسابقات",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {

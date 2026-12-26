@@ -100,7 +100,9 @@ import com.example.data.Flashcard
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
 import com.example.data.UiState
-import com.example.ui.components.formatArabicRichText
+import androidx.compose.foundation.text.selection.SelectionContainer
+import com.example.ui.components.MarkdownText
+import com.example.ui.components.cleanAiTextForCopyOrSpeech
 import com.example.ui.theme.PriorityHigh
 import com.example.ui.theme.PriorityHighBg
 import com.example.ui.theme.PriorityLow
@@ -545,12 +547,21 @@ private fun AiChatTab(
                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                     Text("يفكر الآن...", style = MaterialTheme.typography.bodySmall)
                                 }
+                            } else if (msg.isUser) {
+                                SelectionContainer {
+                                    Text(
+                                        text = msg.text,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                }
                             } else {
-                                Text(
-                                    text = if (msg.isUser) AnnotatedString(msg.text) else formatArabicRichText(msg.text),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (msg.isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                )
+                                SelectionContainer {
+                                    MarkdownText(
+                                        text = msg.text,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
                             }
 
                             if (!msg.isUser && !msg.isStreaming && msg.text.isNotBlank()) {
@@ -560,7 +571,7 @@ private fun AiChatTab(
                                 ) {
                                     IconButton(
                                         onClick = {
-                                            clipboard.setText(AnnotatedString(msg.text))
+                                            clipboard.setText(AnnotatedString(cleanAiTextForCopyOrSpeech(msg.text)))
                                             onCopied()
                                         },
                                     ) {
@@ -571,7 +582,7 @@ private fun AiChatTab(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    IconButton(onClick = { onSpeak(msg.text) }) {
+                                    IconButton(onClick = { onSpeak(cleanAiTextForCopyOrSpeech(msg.text)) }) {
                                         Icon(
                                             Icons.AutoMirrored.Filled.VolumeUp,
                                             contentDescription = "قراءة صوتية",
@@ -1080,22 +1091,23 @@ private fun AiSummaryTab(
                                 Row {
                                     IconButton(
                                         onClick = {
-                                            clipboard.setText(AnnotatedString(summaryState.data))
+                                            clipboard.setText(AnnotatedString(cleanAiTextForCopyOrSpeech(summaryState.data)))
                                             onCopied()
                                         },
                                     ) {
                                         Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ الملخص")
                                     }
-                                    IconButton(onClick = { onSpeak(summaryState.data) }) {
+                                    IconButton(onClick = { onSpeak(cleanAiTextForCopyOrSpeech(summaryState.data)) }) {
                                         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "قراءة صوتية", tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
-                            Text(
-                                text = formatArabicRichText(summaryState.data),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            SelectionContainer {
+                                MarkdownText(
+                                    text = summaryState.data,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }

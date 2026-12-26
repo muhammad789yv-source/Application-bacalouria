@@ -190,6 +190,7 @@ fun ForumGroupChatTab(
                             replyTarget = null
                             selectionMode = false
                             selectedIds = emptySet()
+                            lastScrolledRoom = null
                             audioPlayer.stop { playingAudioKey = it }
                             onSelectRoom(room.id)
                         }
@@ -628,6 +629,34 @@ fun ForumGroupChatTab(
                         }
                     }
                 } else {
+                    val quickPhrases = remember {
+                        listOf("أحسنت!", "شكراً لك", "فكرة ممتازة", "ممكن توضيح؟", "تم الحل")
+                    }
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(quickPhrases) { phrase ->
+                            Surface(
+                                onClick = {
+                                    draft = if (draft.isBlank()) phrase else "$draft $phrase"
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            ) {
+                                Text(
+                                    text = phrase,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
                     ForumAttachmentControls(
                         pendingAttachment = pendingAttachment,
                         onAttachmentReady = { pendingAttachment = it },

@@ -89,26 +89,33 @@ fun formatArabicRelativeTime(timestamp: Timestamp?): String {
  * into clean, readable Arabic AnnotatedString without adding heavy markdown libs.
  */
 fun formatArabicRichText(raw: String): AnnotatedString = buildAnnotatedString {
-    val lines = raw.replace("* ", "• ").lines()
+    val lines = normalizeAiMathAndSymbols(raw).replace("* ", "• ").lines()
     lines.forEachIndexed { lineIdx, line ->
-        val normalized = if (line.startsWith("- ")) "• " + line.removePrefix("- ") else line
+        val trimmedStart = line.trimStart()
+        val normalized = when {
+            trimmedStart.startsWith("### ") -> trimmedStart.removePrefix("### ")
+            trimmedStart.startsWith("## ") -> trimmedStart.removePrefix("## ")
+            trimmedStart.startsWith("# ") -> trimmedStart.removePrefix("# ")
+            trimmedStart.startsWith("- ") -> "• " + trimmedStart.removePrefix("- ")
+            else -> line
+        }
         var cursor = 0
         while (cursor < normalized.length) {
             val startBold = normalized.indexOf("**", cursor)
             if (startBold == -1) {
-                append(normalized.substring(cursor))
+                append(normalized.substring(cursor).replace("`", ""))
                 break
             }
             if (startBold > cursor) {
-                append(normalized.substring(cursor, startBold))
+                append(normalized.substring(cursor, startBold).replace("`", ""))
             }
             val endBold = normalized.indexOf("**", startBold + 2)
             if (endBold == -1) {
-                append(normalized.substring(startBold + 2))
+                append(normalized.substring(startBold + 2).replace("`", ""))
                 break
             }
             withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                append(normalized.substring(startBold + 2, endBold))
+                append(normalized.substring(startBold + 2, endBold).replace("`", ""))
             }
             cursor = endBold + 2
         }

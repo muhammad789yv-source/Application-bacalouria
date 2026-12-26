@@ -75,7 +75,26 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import android.graphics.Bitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.utils.LocalAvatarStore
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.BuildConfig
 import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
@@ -172,7 +191,76 @@ fun UserProfileScreen(
     }
     val statusEnum = profile?.accountStatusEnum ?: AccountStatus.ACTIVE
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val avatarKey = profile?.userId?.takeIf { it.isNotBlank() } ?: userEmail ?: "default_user"
+    val avatarRevision by LocalAvatarStore.revision.collectAsStateWithLifecycle()
+    var avatarBitmap by remember(avatarKey) { mutableStateOf<Bitmap?>(null) }
+    var showAvatarDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(avatarKey, avatarRevision) {
+        avatarBitmap = withContext(Dispatchers.IO) {
+            LocalAvatarStore.loadAvatarBitmap(context, avatarKey)
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val result = LocalAvatarStore.saveAvatarFromUri(context, avatarKey, uri)
+                result.onFailure {
+                    Toast.makeText(context, it.message ?: "تعذر حفظ الصورة", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val glassSurfaceColor = if (isDarkMode) {
+        Color(0xFF0F2038).copy(alpha = 0.62f)
+    } else {
+        Color.White.copy(alpha = 0.68f)
+    }
+    val glassBorderBrush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = if (isDarkMode) 0.28f else 0.78f),
+            Color(0xFF38BDF8).copy(alpha = if (isDarkMode) 0.20f else 0.30f),
+            Color.White.copy(alpha = if (isDarkMode) 0.08f else 0.36f),
+        ),
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = if (isDarkMode) {
+                        listOf(Color(0xFF061529), Color(0xFF0B2542), Color(0xFF071A2F))
+                    } else {
+                        listOf(Color(0xFFE0F2FE), Color(0xFFEDF6FF), Color(0xFFF0FDFA))
+                    },
+                ),
+            )
+            .drawBehind {
+                // Liquid glass floating aqua orbs behind translucent cards
+                drawCircle(
+                    color = Color(0xFF38BDF8).copy(alpha = if (isDarkMode) 0.16f else 0.26f),
+                    radius = size.width * 0.48f,
+                    center = Offset(size.width * 0.15f, size.height * 0.14f),
+                )
+                drawCircle(
+                    color = Color(0xFF14B8A6).copy(alpha = if (isDarkMode) 0.14f else 0.22f),
+                    radius = size.width * 0.44f,
+                    center = Offset(size.width * 0.90f, size.height * 0.42f),
+                )
+                drawCircle(
+                    color = Color(0xFF6366F1).copy(alpha = if (isDarkMode) 0.14f else 0.16f),
+                    radius = size.width * 0.42f,
+                    center = Offset(size.width * 0.20f, size.height * 0.78f),
+                )
+            },
+    ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -181,31 +269,35 @@ fun UserProfileScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Gradient Profile Hero + Overlapping Floating Stats Dock
+            // Liquid Glass Water Hero + Overlapping Frosted Stats Dock
             item {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
+                            .clip(RoundedCornerShape(bottomStart = 34.dp, bottomEnd = 34.dp))
                             .background(
                                 Brush.linearGradient(
-                                    colors = listOf(HeroGradientStart, HeroGradientMid, HeroGradientEnd),
+                                    colors = listOf(
+                                        Color(0xFF0C4A6E).copy(alpha = 0.88f),
+                                        Color(0xFF0369A1).copy(alpha = 0.82f),
+                                        Color(0xFF0F766E).copy(alpha = 0.80f),
+                                    ),
                                 ),
                             )
                             .drawBehind {
                                 drawCircle(
-                                    color = HeroAccentGlow.copy(alpha = 0.22f),
-                                    radius = size.width * 0.36f,
-                                    center = Offset(size.width * 0.14f, size.height * 0.22f),
+                                    color = Color(0xFF7DD3FC).copy(alpha = 0.28f),
+                                    radius = size.width * 0.40f,
+                                    center = Offset(size.width * 0.14f, size.height * 0.20f),
                                 )
                                 drawCircle(
-                                    color = Color.White.copy(alpha = 0.08f),
-                                    radius = size.width * 0.28f,
-                                    center = Offset(size.width * 0.88f, size.height * 0.82f),
+                                    color = Color(0xFF99F6E4).copy(alpha = 0.18f),
+                                    radius = size.width * 0.30f,
+                                    center = Offset(size.width * 0.88f, size.height * 0.80f),
                                 )
                             }
-                            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 46.dp),
+                            .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 48.dp),
                     ) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -216,17 +308,60 @@ fun UserProfileScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color.White.copy(alpha = 0.2f),
-                                    border = BorderStroke(2.5.dp, HeroGoldRing),
-                                    modifier = Modifier.size(72.dp),
+                                // Interactive Glass Avatar with Camera Badge (48dp touch target)
+                                Box(
+                                    modifier = Modifier
+                                        .size(82.dp)
+                                        .clickable { showAvatarDialog = true }
+                                        .testTag("profile_avatar_picker"),
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        AuthorAvatarCircle(
-                                            name = profile?.displayName ?: "طالب",
-                                            size = 62.dp,
-                                        )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.24f),
+                                        border = BorderStroke(
+                                            2.5.dp,
+                                            Brush.linearGradient(
+                                                listOf(Color.White.copy(alpha = 0.9f), HeroGoldRing, Color(0xFF7DD3FC)),
+                                            ),
+                                        ),
+                                        modifier = Modifier
+                                            .size(76.dp)
+                                            .align(Alignment.Center),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (avatarBitmap != null) {
+                                                Image(
+                                                    bitmap = avatarBitmap!!.asImageBitmap(),
+                                                    contentDescription = "صورة حسابك",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(CircleShape),
+                                                )
+                                            } else {
+                                                AuthorAvatarCircle(
+                                                    name = profile?.displayName ?: "طالب",
+                                                    size = 66.dp,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF0284C7),
+                                        border = BorderStroke(1.5.dp, Color.White),
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .align(Alignment.BottomEnd),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CameraAlt,
+                                                contentDescription = "تغيير صورة الحساب",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
                                     }
                                 }
                                 Column(
@@ -307,16 +442,16 @@ fun UserProfileScreen(
                         }
                     }
 
-                    // Overlapping 3-metric Floating Dock
+                    // Overlapping Frosted Liquid-Glass 3-metric Floating Dock
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
                             .offset(y = (-26).dp),
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = 6.dp,
-                        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(26.dp),
+                        color = glassSurfaceColor,
+                        shadowElevation = 4.dp,
+                        border = BorderStroke(1.dp, glassBorderBrush),
                     ) {
                         Row(
                             modifier = Modifier
@@ -471,9 +606,9 @@ fun UserProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = glassSurfaceColor),
+                    border = BorderStroke(1.dp, glassBorderBrush),
                 ) {
                     Row(
                         modifier = Modifier
@@ -555,9 +690,9 @@ fun UserProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = glassSurfaceColor),
+                    border = BorderStroke(1.dp, glassBorderBrush),
                 ) {
                     Column(modifier = Modifier.padding(vertical = 8.dp)) {
                         Text(
@@ -650,9 +785,9 @@ fun UserProfileScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = glassSurfaceColor),
+                    border = BorderStroke(1.dp, glassBorderBrush),
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -774,6 +909,78 @@ fun UserProfileScreen(
                 }
             }
         }
+    }
+
+    if (showAvatarDialog) {
+        AlertDialog(
+            onDismissRequest = { showAvatarDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.CameraAlt,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            },
+            title = { Text("صورة الحساب") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "اختر صورة شخصية من معرض صورك لتظهر داخل حسابك (تُحفظ بأمان على جهازك فقط بدون أذونات إضافية).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            showAvatarDialog = false
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("profile_pick_photo_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PhotoLibrary,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("اختيار صورة من المعرض")
+                    }
+                    if (avatarBitmap != null) {
+                        OutlinedButton(
+                            onClick = {
+                                showAvatarDialog = false
+                                LocalAvatarStore.clearAvatar(context, avatarKey)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("profile_remove_photo_button"),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("إزالة الصورة الحالية", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showAvatarDialog = false }) {
+                    Text("إلغاء")
+                }
+            },
+        )
     }
 
     if (showSignOutConfirm) {
