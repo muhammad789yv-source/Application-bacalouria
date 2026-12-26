@@ -401,7 +401,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt && (
           // Profile owner can edit their own study fields (never status/role/adminNote)
           (isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'preferredDarkMode', 'lastWatched', 'updatedAt'])) ||
           // Admin / Owner can moderate account status and admin notes
           (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'updatedAt'])) ||
@@ -869,6 +869,23 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(bookId);
     }
 
+    // --- الكورسات: كورس ← وحدة ← درس (فيديوهات) ---
+    // القراءة لأي مستخدم نشط، والكتابة للأدمن فقط — من غير الاعتماد على الواجهة.
+    match /courses/{courseId} {
+      allow get: if isSignedIn() && isValidId(courseId);
+      allow list: if isSignedIn() && isUserActiveForCommunity();
+      allow create, update: if isAdmin() && isValidId(courseId);
+      allow delete: if isAdmin() && isValidId(courseId);
+    }
+
+    // --- وحدات الكورسات: كل وحدة بتنتمي لكورس بحقل courseId ---
+    match /video_units/{unitId} {
+      allow get: if isSignedIn() && isValidId(unitId);
+      allow list: if isSignedIn() && isUserActiveForCommunity();
+      allow create, update: if isAdmin() && isValidId(unitId);
+      allow delete: if isAdmin() && isValidId(unitId);
+    }
+
     // --- Educational Study Videos (YouTube, direct URL, or uploaded blobs) ---
     match /study_videos/{videoId} {
       allow get: if isSignedIn() && isValidId(videoId) &&
@@ -883,7 +900,11 @@ service cloud.firestore {
         incoming().viewsCount == 0 &&
         incoming().likedBy.size() == 0 &&
         incoming().keys().hasAll(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'durationLabel', 'published', 'viewsCount', 'likedBy', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'published', 'viewsCount', 'likedBy', 'createdBy', 'createdByName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'published', 'viewsCount', 'likedBy', 'createdBy', 'createdByName', 'createdAt', 'updatedAt', 'unitId', 'order']) &&
+        (!('unitId' in incoming()) || (incoming().unitId is string && incoming().unitId.size() <= 128)) &&
+        (!('order' in incoming()) || (incoming().order is int && incoming().order >= 0)) &&
+        // النشر مش مسموح غير للأدمن: الطالب يقدر يعمل فيديو غير منشور بس
+        (isAdmin() || incoming().published == false) &&
         isValidStudyVideo(incoming());
 
       allow update: if isSignedIn() &&
@@ -893,7 +914,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt && (
           // Admin or author can edit video metadata or publish status
           ((isAdmin() || existing().createdBy == request.auth.uid) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'published', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subject', 'grade', 'term', 'description', 'sourceType', 'videoUrl', 'videoBlobId', 'youtubeId', 'thumbnailUrl', 'fileSizeLabel', 'durationLabel', 'published', 'unitId', 'order', 'updatedAt'])) ||
           // Active students can like/unlike or bump viewsCount by 1
           (isUserActiveForCommunity() &&
             existing().published == true &&

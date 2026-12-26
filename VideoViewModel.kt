@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.FileBlobRepository
+import com.example.data.LastWatchedStore
 import com.example.data.StudyVideo
 import com.example.data.BookCoverCatalog
 import com.example.data.VideoCourse
@@ -129,9 +130,11 @@ class VideoViewModel(
     private fun observeCourses() {
         coursesJob?.cancel()
         coursesJob = viewModelScope.launch {
-            runCatching {
-                courseRepository.observeCourses().collect { list -> _courses.value = list }
-            }
+            courseRepository.observeCourses()
+                .catch { error ->
+                    notify(userMessage(error, "تعذر تحميل الكورسات.", "كورس"))
+                }
+                .collect { list -> _courses.value = list }
         }
     }
 
@@ -150,6 +153,11 @@ class VideoViewModel(
             notify("اكتب اسم الكورس الأول.")
             return
         }
+        // وثيقة Firestore حدها 1 ميجا: الغلاف المضغوط بحد أقصى ~530 كيلو بعد base64.
+        val safeCover = coverData?.takeIf { it.length <= 500_000 }
+        if (coverData != null && safeCover == null) {
+            notify("كورس: صورة الغلاف كبيرة على التخزين، اختار صورة أصغر.")
+        }
         viewModelScope.launch {
             val nextOrder = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1
             val result = try {
@@ -158,7 +166,7 @@ class VideoViewModel(
                         clean,
                         subject,
                         nextOrder,
-                        coverData = coverData,
+                        coverData = safeCover,
                         description = description,
                         teacherName = teacherName,
                         teacherBio = teacherBio,
@@ -231,7 +239,11 @@ class VideoViewModel(
         viewModelScope.launch {
             // وحدات الكورس بتفك الارتباط بدل ما تضيع، ودروسها تفضل زي ما هي.
             _units.value.filter { it.courseId == course.id }.forEach { unit ->
+                // بننتظر كل فصل: وحدة معلّقة بكورس محذوف أسوأ من رسالة خطأ.
                 courseRepositoryRunner.setUnitCourse(unit.id, "")
+                    .onFailure { error ->
+                        notify(userMessage(error, "تعذر فصل وحدة عن الكورس.", "وحدة"))
+                    }
             }
             guarded("كورس") { courseRepository.deleteCourse(course.id) }
                 .onSuccess { notify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
@@ -258,6 +270,10 @@ class VideoViewModel(
         val url = rawUrl.trim()
         if (url.isBlank()) {
             notify("درس: حط رابط الفيديو الأول.")
+            return
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            notify("درس: الرابط لازم يبدأ بـ http أو https.")
             return
         }
         viewModelScope.launch {
@@ -340,7 +356,11 @@ class VideoViewModel(
      * تحويل الوحدات القديمة (اللي كانت مربوطة بالمادة) لكورس افتراضي بنفس اسم المادة.
      * بتتنفّذ مرة واحدة عمليًا: لو فيه كورس للمادة خلاص بنستخدمه، وإلا بنعمل واحد.
      */
+    private var defaultCoursesEnsured = false
+
     fun ensureDefaultCourses() {
+        if (defaultCoursesEnsured) return
+        defaultCoursesEnsured = true
         viewModelScope.launch {
             val orphanUnits = _units.value.filter { it.courseId.isBlank() }
             if (orphanUnits.isEmpty()) return@launch
@@ -363,9 +383,11 @@ class VideoViewModel(
     private fun observeUnits() {
         unitsJob?.cancel()
         unitsJob = viewModelScope.launch {
-            runCatching {
-                courseRepositoryRunner.observeUnits().collect { list -> _units.value = list }
-            }
+            courseRepositoryRunner.observeUnits()
+                .catch { error ->
+                    notify(userMessage(error, "تعذر تحميل الوحدات.", "وحدة"))
+                }
+                .collect { list -> _units.value = list }
         }
     }
 
@@ -642,7 +664,7 @@ class VideoViewModel(
 
     /** ترتيب الوحدات: بيبدّل مكان الوحدة مع اللي قبلها/بعدها جوه نفس المادة. */
     fun moveUnit(unit: VideoUnit, up: Boolean) {
-        val siblings = _units.value.filter { it.subject == unit.subject }.sortedBy { it.order }
+        val siblings = _units.value.filter { it.courseId == unit.courseId }.sortedBy { it.order }
         val index = siblings.indexOfFirst { it.id == unit.id }
         val target = if (up) index - 1 else index + 1
         if (index < 0 || target !in siblings.indices) return
@@ -725,6 +747,7 @@ class VideoViewModel(
         viewModelScope.launch {
             repository.deleteVideo(video.id, video.videoBlobId, blobRepository)
                 .onSuccess {
+                    LastWatchedStore.clearIf(video.id)
                     notify("تم حذف الفيديو بنجاح.")
                 }
                 .onFailure { err ->

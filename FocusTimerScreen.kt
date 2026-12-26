@@ -95,6 +95,21 @@ fun FocusTimerScreen(
     }
 
     // العدّاد بيتحسب من endAtMs كل نص ثانية، مش من عدّاد جوه الجلسة.
+    // أي تغيير في المادة أو الدرس أو المدة أثناء التشغيل بيتحفظ فورًا.
+    LaunchedEffect(selectedSubject, lessonTitle, selectedMinutes) {
+        if (!isRunning || endAtMs <= 0L) return@LaunchedEffect
+        FocusTimerStore.save(
+            timerContext,
+            FocusTimerStore.State(
+                endAtMs = endAtMs,
+                minutes = selectedMinutes,
+                running = true,
+                subject = selectedSubject,
+                lesson = lessonTitle,
+            ),
+        )
+    }
+
     LaunchedEffect(isRunning, endAtMs) {
         if (!isRunning) return@LaunchedEffect
         while (isRunning) {
