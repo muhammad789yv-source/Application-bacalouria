@@ -153,6 +153,12 @@ fun VideoUnitsAdminSheet(
     var newLessonTitle by remember { mutableStateOf("") }
     var newLessonUrl by remember { mutableStateOf("") }
     var newLessonDuration by remember { mutableStateOf("") }
+    // أول ما نموذج «إضافة فيديو» يتفتح: نختار أول كورس تلقائيًا لو فيه كورسات.
+    LaunchedEffect(showAddVideo, courses.size) {
+        if (showAddVideo && wizardCourseId == null && courses.isNotEmpty()) {
+            wizardCourseId = courses.first().id
+        }
+    }
     LaunchedEffect(courses.size, units.size, videos.size) {
         pending = false
     }
@@ -284,15 +290,24 @@ fun VideoUnitsAdminSheet(
                     }
                 }
 
+                // ---------- قوايم المستويات ----------
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 160.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 // ---------- إضافة فيديو (المسار الأساسي) ----------
-                if (course == null) {
+                    if (course == null) {
+                        item(key = "add_video_section") {
                     Surface(
                         onClick = { showAddVideo = !showAddVideo },
                         shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                            .padding(vertical = 4.dp),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
@@ -328,16 +343,23 @@ fun VideoUnitsAdminSheet(
                         val wizardCourse = courses.firstOrNull { it.id == wizardCourseId }
                         val wizardUnits = units.filter { it.courseId == wizardCourseId }.sortedBy { it.order }
                         val wizardUnit = wizardUnits.firstOrNull { it.id == wizardUnitId }
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = "1) الكورس",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             if (courses.isEmpty()) {
                                 Text(
@@ -363,6 +385,7 @@ fun VideoUnitsAdminSheet(
                                 text = "2) الوحدة",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             if (wizardCourse == null) {
                                 Text(
@@ -391,6 +414,7 @@ fun VideoUnitsAdminSheet(
                                 text = "3) بيانات الدرس",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             OutlinedTextField(
                                 value = newLessonTitle,
@@ -433,19 +457,31 @@ fun VideoUnitsAdminSheet(
                                         showAddVideo = false
                                     }
                                 },
-                                enabled = wizardUnit != null,
+                                enabled = wizardUnit != null &&
+                                    newLessonTitle.trim().length >= 2 &&
+                                    newLessonUrl.isNotBlank(),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(50.dp),
                             ) { Text("أضف الفيديو") }
+                            if (wizardUnit != null && (newLessonTitle.trim().length < 2 || newLessonUrl.isBlank())) {
+                                Text(
+                                    text = "اكتب اسم الدرس ورابط الفيديو عشان ينزل في «${wizardUnit.title}».",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                         }
                     }
-                }
+                        }
+                    }
 
                 // ---------- المستوى الأول: الكورسات ----------
-                if (course == null) {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (course == null) {
+                        item(key = "new_course_form") {
+                    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
                             value = newCourseTitle,
                             onValueChange = { newCourseTitle = it },
@@ -556,16 +592,9 @@ fun VideoUnitsAdminSheet(
                             }
                         }
                     }
-                }
+                        }
+                    }
 
-                // ---------- قوايم المستويات ----------
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 160.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
                     if (course == null) {
                         items(courses, key = { it.id }) { item ->
                             Card(

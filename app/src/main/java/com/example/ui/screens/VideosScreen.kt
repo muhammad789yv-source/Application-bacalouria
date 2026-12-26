@@ -298,7 +298,11 @@ fun VideosScreen(
                                     color = Color.White,
                                 )
                                 Text(
-                                    text = "شغّل يوتيوب أو روابط مباشرة أو ارفع فيديو من جهازك",
+                                    text = if (isAdmin) {
+                                        "شغّل يوتيوب أو روابط مباشرة أو ارفع فيديو من جهازك"
+                                    } else {
+                                        "شروحات ودروس مرتبة بالكورسات والوحدات"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.9f),
                                 )
@@ -680,6 +684,42 @@ fun VideosScreen(
                                     val unitId = v.unitId.orEmpty()
                                     unitId.isBlank() || unitId !in courseUnitIds
                                 }
+                                item(key = "courses_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp)
+                                            .padding(top = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(4.dp)
+                                                .height(20.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.primary),
+                                        )
+                                        Text(
+                                            text = "الكورسات",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        ) {
+                                            Text(
+                                                text = if (courses.size == 1) "كورس واحد" else "${courses.size} كورس",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
                                 items(courses, key = { it.id }) { item ->
                                     val courseUnits = units.filter { it.courseId == item.id }
                                     val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
@@ -696,20 +736,45 @@ fun VideosScreen(
                                 }
                                 if (unlinkedVideos.isNotEmpty()) {
                                     item(key = "unlinked_videos_header") {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp)
+                                                .padding(top = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Text(
-                                                text = "دروس أخرى",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(4.dp)
+                                                    .height(20.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MaterialTheme.colorScheme.primary),
                                             )
-                                            Text(
-                                                text = "${unlinkedVideos.size} درس مش تابع لكورس",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    text = "دروس أخرى",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    text = "دروس مش تابعة لكورس معيّن",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            ) {
+                                                Text(
+                                                    text = if (unlinkedVideos.size == 1) "درس واحد" else "${unlinkedVideos.size} دروس",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                )
+                                            }
                                         }
                                     }
                                     items(unlinkedVideos, key = { "unlinked_${it.id}" }) { video ->

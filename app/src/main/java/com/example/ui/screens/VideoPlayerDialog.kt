@@ -9,6 +9,8 @@ import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,6 +28,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -340,19 +344,23 @@ fun VideoPlayerDialog(
         onDispose { currentView.keepScreenOn = prevKeep }
     }
 
-    // Manage orientation safely for fullscreen toggle
+    // Manage orientation safely for fullscreen toggle — بنرجّع الاتجاه الأصلي عند الخروج.
     DisposableEffect(isFullscreen, activity) {
-        val prevOrientation = activity?.requestedOrientation
-        activity?.requestedOrientation = if (isFullscreen) {
+        if (activity == null) return@DisposableEffect onDispose {}
+        val prevOrientation = activity.requestedOrientation
+        activity.requestedOrientation = if (isFullscreen) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
-            if (prevOrientation != null) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
+            activity.requestedOrientation = prevOrientation
         }
+    }
+
+    // زر الرجوع في ملء الشاشة يخرج من الملء الأول بدل ما يقفل المشغل.
+    if (isFullscreen && LocalOnBackPressedDispatcherOwner.current != null) {
+        BackHandler { isFullscreen = false }
     }
 
     // Download uploaded video blob to cache when needed
@@ -568,6 +576,8 @@ fun VideoPlayerDialog(
                                     onHasErrorChanged = { err -> hasPlayerError = err },
                                     onVideoEnded = {
                                         progressStore.markCompleted(video.id, true)
+                                        controlsVisible = true
+                                        controlsInteractionNonce++
                                     },
                                     onOpenExternal = {
                                         val startSec = (currentPositionMs / 1000L).toInt()
@@ -651,6 +661,8 @@ fun VideoPlayerDialog(
                                     onHasErrorChanged = { err -> hasPlayerError = err },
                                     onVideoEnded = {
                                         progressStore.markCompleted(video.id, true)
+                                        controlsVisible = true
+                                        controlsInteractionNonce++
                                     },
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -1337,6 +1349,7 @@ private fun CustomVideoControlsOverlay(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1490,6 +1503,7 @@ private fun CustomVideoControlsOverlay(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
+                        .then(if (isFullscreen) Modifier.navigationBarsPadding() else Modifier)
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Box(
