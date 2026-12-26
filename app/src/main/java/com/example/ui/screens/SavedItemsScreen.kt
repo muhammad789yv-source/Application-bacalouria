@@ -570,42 +570,17 @@ fun SavedItemsScreen(
         )
     }
 
+    // عارض عائم: pinch zoom + دبل تاتش + سحب، وزرار إغلاق واضح.
     viewingImage?.let { item ->
-        Dialog(onDismissRequest = { viewingImage = null }) {
-            Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AsyncImage(
-                        model = File(item.filePath),
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(360.dp)
-                            .clip(RoundedCornerShape(14.dp)),
-                    )
-                    Text(
-                        text = formatSavedDate(item.createdAt),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { viewingImage = null }) { Text("إغلاق") }
-                        Spacer(modifier = Modifier.weight(1f))
-                        TextButton(
-                            onClick = {
-                                deleteItem(item)
-                                viewingImage = null
-                            },
-                        ) {
-                            Text("احذف", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-        }
+        ImageZoomViewer(
+            imagePath = item.filePath,
+            title = formatSavedDate(item.createdAt).ifBlank { "صورة" },
+            onClose = { viewingImage = null },
+            onDelete = {
+                deleteItem(item)
+                viewingImage = null
+            },
+        )
     }
 }
 
