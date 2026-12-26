@@ -203,6 +203,7 @@ jobs:
           SavedNoteRecorder.kt|app/src/main/java/com/example/utils/SavedNoteRecorder.kt
           SavedItemsScreen.kt|app/src/main/java/com/example/ui/screens/SavedItemsScreen.kt
           AiGradeAnswerTab.kt|app/src/main/java/com/example/ui/screens/AiGradeAnswerTab.kt
+          ImageZoomViewer.kt|app/src/main/java/com/example/ui/screens/ImageZoomViewer.kt
           GradeHistoryStore.kt|app/src/main/java/com/example/utils/GradeHistoryStore.kt
           LocalAvatarStore.kt|app/src/main/java/com/example/utils/LocalAvatarStore.kt
           "
