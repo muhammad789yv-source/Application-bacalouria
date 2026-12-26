@@ -279,6 +279,7 @@ fun AppRoot(
     val videosState by videoViewModel.videosState.collectAsStateWithLifecycle()
     val catalogCovers by videoViewModel.catalogCovers.collectAsStateWithLifecycle()
     val videoUnits by videoViewModel.units.collectAsStateWithLifecycle()
+    val videoCourses by videoViewModel.courses.collectAsStateWithLifecycle()
     // مواد الكورسات = مواد البكالوريا + أي مادة ضافها المستخدم.
     val videoSubjectOptions = remember(context) { VideoSubjectsStore.subjects(context) }
     val videoUploading by videoViewModel.isUploading.collectAsStateWithLifecycle()
@@ -770,6 +771,17 @@ fun AppRoot(
                     onDeleteVideo = { videoViewModel.deleteVideo(it) },
                     catalogCovers = catalogCovers,
                     units = videoUnits,
+                    courses = videoCourses,
+                    onAddCourse = { title, subject, cover, description ->
+                        videoViewModel.addCourse(title, subject, cover, description)
+                    },
+                    onRenameCourse = { course, title, description ->
+                        videoViewModel.renameCourse(course, title, description)
+                    },
+                    onDeleteCourse = { course -> videoViewModel.deleteCourse(course) },
+                    onMoveCourse = { course, up -> videoViewModel.moveCourse(course, up) },
+                    onSetCourseCover = { course, data -> videoViewModel.setCourseCover(course, data) },
+                    onAddUnitToCourse = { course, title -> videoViewModel.addUnitToCourse(course, title) },
                     onAddUnit = { subject, title -> videoViewModel.addUnit(subject, title) },
                     onRenameUnit = { unit, title -> videoViewModel.renameUnit(unit, title) },
                     onDeleteUnit = { unit -> videoViewModel.deleteUnit(unit) },
@@ -1015,6 +1027,17 @@ fun AppRoot(
             AppTab.CONTROL -> ControlPanelScreen(
                 profileState = profileState,
                 videoUnits = videoUnits,
+                courses = videoCourses,
+                onAddCourse = { title, subject, cover, description ->
+                        videoViewModel.addCourse(title, subject, cover, description)
+                    },
+                onRenameCourse = { course, title, description ->
+                        videoViewModel.renameCourse(course, title, description)
+                    },
+                onDeleteCourse = { course -> videoViewModel.deleteCourse(course) },
+                onMoveCourse = { course, up -> videoViewModel.moveCourse(course, up) },
+                onSetCourseCover = { course, data -> videoViewModel.setCourseCover(course, data) },
+                onAddUnitToCourse = { course, title -> videoViewModel.addUnitToCourse(course, title) },
                 videos = (videosState as? UiState.Success)?.data.orEmpty(),
                 videoSubjects = videoSubjectOptions,
                 onAddUnit = { subject, title -> videoViewModel.addUnit(subject, title) },

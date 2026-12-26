@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
 import com.example.data.BookCoverCatalog
+import com.example.data.VideoCourse
+import com.example.data.CourseRepository
 import com.google.firebase.Firebase
 import com.google.firebase.firestore.firestore
 import com.example.data.VideoAdminApi
@@ -50,6 +52,11 @@ class VideoViewModel(
     private val _catalogCovers = MutableStateFlow<Map<String, String>>(emptyMap())
     val catalogCovers: StateFlow<Map<String, String>> = _catalogCovers.asStateFlow()
 
+    private val courseRepository: CourseRepository by lazy { CourseRepository.create(Firebase.firestore) }
+    private val _courses = MutableStateFlow<List<VideoCourse>>(emptyList())
+    val courses: StateFlow<List<VideoCourse>> = _courses.asStateFlow()
+    private var coursesJob: Job? = null
+
     private val _units = MutableStateFlow<List<VideoUnit>>(emptyList())
     val units: StateFlow<List<VideoUnit>> = _units.asStateFlow()
     private var unitsJob: Job? = null
@@ -58,13 +65,127 @@ class VideoViewModel(
         startObserving(isAdmin = false)
         refreshCatalogCovers()
         observeUnits()
+        observeCourses()
+    }
+
+    private fun observeCourses() {
+        coursesJob?.cancel()
+        coursesJob = viewModelScope.launch {
+            runCatching {
+                courseRepository.observeCourses().collect { list -> _courses.value = list }
+            }
+        }
+    }
+
+    // ---------- الكورسات (اسم وغلاف مستقل لكل كورس) ----------
+
+    fun addCourse(
+        title: String,
+        subject: String,
+        coverData: String? = null,
+        description: String? = null,
+    ) {
+        val clean = title.trim()
+        if (clean.isEmpty()) {
+            onNotify("اكتب اسم الكورس الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val nextOrder = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1
+            courseRepository.createCourse(
+                clean,
+                subject,
+                nextOrder,
+                coverData = coverData,
+                description = description,
+            )
+                .onSuccess { onNotify("اتعمل كورس «$clean».") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر إنشاء الكورس.") }
+        }
+    }
+
+    fun renameCourse(course: VideoCourse, title: String, description: String? = null) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            courseRepository.updateCourse(course.id, title = clean, description = description)
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر تعديل الكورس.") }
+        }
+    }
+
+    fun setCourseCover(course: VideoCourse, coverData: String?) {
+        viewModelScope.launch {
+            courseRepository.updateCourse(course.id, coverData = coverData.orEmpty())
+                .onSuccess { onNotify("اتغيّر غلاف الكورس.") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر تغيير الغلاف.") }
+        }
+    }
+
+    fun moveCourse(course: VideoCourse, up: Boolean) {
+        val ordered = _courses.value.sortedWith(compareBy({ it.order }, { it.title }))
+        val index = ordered.indexOfFirst { it.id == course.id }
+        val target = if (up) index - 1 else index + 1
+        if (index < 0 || target !in ordered.indices) return
+        val reordered = ordered.toMutableList().apply { add(target, removeAt(index)) }
+        viewModelScope.launch { courseRepository.applyCourseOrder(reordered) }
+    }
+
+    fun deleteCourse(course: VideoCourse) {
+        viewModelScope.launch {
+            // وحدات الكورس بتفك الارتباط بدل ما تضيع، ودروسها تفضل زي ما هي.
+            _units.value.filter { it.courseId == course.id }.forEach { unit ->
+                courseRepositoryRunner.setUnitCourse(unit.id, "")
+            }
+            courseRepository.deleteCourse(course.id)
+                .onSuccess { onNotify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر حذف الكورس.") }
+        }
+    }
+
+    /** إضافة وحدة جوه كورس معيّن. */
+    fun addUnitToCourse(course: VideoCourse, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty()) {
+            onNotify("اكتب اسم الوحدة الأول.")
+            return
+        }
+        viewModelScope.launch {
+            val nextOrder = (_units.value.filter { it.courseId == course.id }.maxOfOrNull { it.order } ?: -1) + 1
+            courseRepositoryRunner.createUnit(course.subject, clean, nextOrder, courseId = course.id)
+                .onSuccess { onNotify("اتضافت الوحدة «$clean».") }
+                .onFailure { onNotify(it.localizedMessage ?: "تعذر إضافة الوحدة.") }
+        }
+    }
+
+    /**
+     * تحويل الوحدات القديمة (اللي كانت مربوطة بالمادة) لكورس افتراضي بنفس اسم المادة.
+     * بتتنفّذ مرة واحدة عمليًا: لو فيه كورس للمادة خلاص بنستخدمه، وإلا بنعمل واحد.
+     */
+    fun ensureDefaultCourses() {
+        viewModelScope.launch {
+            val orphanUnits = _units.value.filter { it.courseId.isBlank() }
+            if (orphanUnits.isEmpty()) return@launch
+            orphanUnits.groupBy { it.subject.ifBlank { "عام" } }.forEach { (subject, units) ->
+                val existing = _courses.value.firstOrNull { it.subject == subject }
+                val courseId = existing?.id ?: runCatching {
+                    courseRepository.createCourse(
+                        title = subject,
+                        subject = subject,
+                        order = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1,
+                    ).getOrNull()
+                }.getOrNull() ?: return@forEach
+                units.forEachIndexed { index, unit ->
+                    courseRepositoryRunner.setUnitCourse(unit.id, courseId, index)
+                }
+            }
+        }
     }
 
     private fun observeUnits() {
         unitsJob?.cancel()
         unitsJob = viewModelScope.launch {
             runCatching {
-                VideoCourseRepository.create(Firebase.firestore).observeUnits().collect { list -> _units.value = list }
+                courseRepositoryRunner.observeUnits().collect { list -> _units.value = list }
             }
         }
     }
@@ -297,7 +418,7 @@ class VideoViewModel(
 
     // ---------- إدارة الوحدات والدروس (لوحة التحكم) ----------
 
-    private val courseRepository: VideoCourseRepository by lazy {
+    private val courseRepositoryRunner: VideoCourseRepository by lazy {
         VideoCourseRepository.create(Firebase.firestore)
     }
 
@@ -312,7 +433,7 @@ class VideoViewModel(
         }
         viewModelScope.launch {
             val nextOrder = (_units.value.filter { it.subject == subject }.maxOfOrNull { it.order } ?: -1) + 1
-            courseRepository.createUnit(subject, clean, nextOrder)
+            courseRepositoryRunner.createUnit(subject, clean, nextOrder)
                 .onSuccess { onNotify("اتضافت الوحدة «$clean».") }
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر إضافة الوحدة.") }
         }
@@ -322,7 +443,7 @@ class VideoViewModel(
         val clean = title.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            courseRepository.updateUnit(unit.id, title = clean)
+            courseRepositoryRunner.updateUnit(unit.id, title = clean)
                 .onSuccess { onNotify("اتغيّر اسم الوحدة.") }
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر تعديل الوحدة.") }
         }
@@ -334,7 +455,7 @@ class VideoViewModel(
             currentVideos().filter { it.unitId == unit.id }.forEachIndexed { index, video ->
                 repository.setLessonPlacement(video.id, null, index)
             }
-            courseRepository.deleteUnit(unit.id)
+            courseRepositoryRunner.deleteUnit(unit.id)
                 .onSuccess { onNotify("اتحذفت الوحدة، ودروسها رجعت لقايمة «من غير وحدة».") }
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر حذف الوحدة.") }
         }
@@ -351,7 +472,7 @@ class VideoViewModel(
             add(target, item)
         }
         viewModelScope.launch {
-            courseRepository.applyUnitOrder(reordered)
+            courseRepositoryRunner.applyUnitOrder(reordered)
                 .onFailure { onNotify(it.localizedMessage ?: "تعذر ترتيب الوحدات.") }
         }
     }

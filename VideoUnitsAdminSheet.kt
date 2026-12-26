@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,14 +21,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -34,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,31 +51,47 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.data.StudyVideo
+import com.example.data.VideoCourse
 import com.example.data.VideoUnit
+import com.example.utils.CoverImageEncoder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * إدارة وحدات الكورس ودروسه من لوحة التحكم.
+ * إدارة الكورسات: كورس ← وحدة ← درس.
  *
- * بتحكم في: إضافة وحدة، تعديل اسمها، ترتيب الوحدات، ترتيب الدروس جوه الوحدة،
- * ونقل درس من وحدة لوحدة (أو لوحدة فاضية = «من غير وحدة»).
- * كل الكتابة بتروح للـ ViewModel، والترتيب بيتحفظ في حقل order على الوحدة والدرس.
+ * كورس جديد (اسم + مادة + غلاف)، وجواه وحدات، وكل وحدة فيها دروس بتنقل وبتترتب.
+ * الغلاف بيتصغّر بنفس مسار أغلفة الفيديوهات (1280px، JPEG 80، أقل من 400 كيلوبايت)
+ * بس بيتحفظ على الكورس نفسه.
  */
 @Composable
 fun VideoUnitsAdminSheet(
     subjects: List<String>,
     initialSubject: String,
+    courses: List<VideoCourse>,
     units: List<VideoUnit>,
     videos: List<StudyVideo>,
-    onAddUnit: (subject: String, title: String) -> Unit,
+    onAddCourse: (title: String, subject: String, coverData: String?, description: String?) -> Unit,
+    onRenameCourse: (VideoCourse, String, String) -> Unit,
+    onDeleteCourse: (VideoCourse) -> Unit,
+    onMoveCourse: (VideoCourse, Boolean) -> Unit,
+    onSetCourseCover: (VideoCourse, String?) -> Unit,
+    onAddUnit: (VideoCourse, String) -> Unit,
     onRenameUnit: (VideoUnit, String) -> Unit,
     onDeleteUnit: (VideoUnit) -> Unit,
     onMoveUnit: (VideoUnit, Boolean) -> Unit,
@@ -74,44 +99,79 @@ fun VideoUnitsAdminSheet(
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var subject by remember(initialSubject) { mutableStateOf(initialSubject) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var selectedCourseId by remember { mutableStateOf<String?>(null) }
+    var selectedUnitId by remember { mutableStateOf<String?>(null) }
+    var newCourseTitle by remember { mutableStateOf("") }
+    var newCourseDescription by remember { mutableStateOf("") }
+    var newCourseSubject by remember(initialSubject) { mutableStateOf(initialSubject) }
+    var newCourseCover by remember { mutableStateOf<CoverImageEncoder.EncodedCover?>(null) }
+    var newCoursePreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var newUnitTitle by remember { mutableStateOf("") }
-    var editingUnitId by remember { mutableStateOf<String?>(null) }
-    var editingTitle by remember { mutableStateOf("") }
-    var expandedUnitId by remember { mutableStateOf<String?>(null) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editingText by remember { mutableStateOf("") }
+    var editingDescription by remember { mutableStateOf("") }
 
-    val subjectUnits = units.filter { it.subject == subject }.sortedBy { it.order }
-    val subjectVideos = videos.filter { it.subject.ifBlank { "عام" } == subject }
-    val looseLessons = subjectVideos
-        .filter { v -> subjectUnits.none { it.id == v.unitId } }
-        .sortedWith(compareBy({ it.order }, { it.title }))
+    val courseCoverPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { CoverImageEncoder.encode(context, uri) }
+            result.onSuccess { encoded ->
+                newCourseCover = encoded
+                newCoursePreview = runCatching {
+                    val bytes = android.util.Base64.decode(encoded.base64, android.util.Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
+    val course = courses.firstOrNull { it.id == selectedCourseId }
+    val unit = units.firstOrNull { it.id == selectedUnitId }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
             modifier = Modifier
                 .fillMaxWidth(0.96f)
-                .heightIn(max = 640.dp),
+                .heightIn(max = 660.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // ---------- العنوان + الرجوع ----------
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 8.dp, top = 12.dp),
+                        .padding(start = 8.dp, end = 8.dp, top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    if (course != null) {
+                        IconButton(onClick = {
+                            if (unit != null) selectedUnitId = null else selectedCourseId = null
+                        }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f).padding(start = if (course == null) 8.dp else 0.dp)) {
                         Text(
-                            text = "وحدات الكورس",
+                            text = when {
+                                unit != null -> unit.title
+                                course != null -> course.title
+                                else -> "الكورسات"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "${subjectUnits.size} وحدة • ${subjectVideos.size} فيديو",
+                            text = when {
+                                unit != null -> "${videos.count { it.unitId == unit.id }} درس"
+                                course != null -> "${units.count { it.courseId == course.id }} وحدة"
+                                else -> "${courses.size} كورس"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -121,144 +181,278 @@ fun VideoUnitsAdminSheet(
                     }
                 }
 
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(subjects) { item ->
-                        FilterChip(
-                            selected = subject == item,
-                            onClick = { subject = item },
-                            label = { Text(item) },
+                // ---------- المستوى الأول: الكورسات ----------
+                if (course == null) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newCourseTitle,
+                            onValueChange = { newCourseTitle = it },
+                            label = { Text("اسم الكورس الجديد") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                        OutlinedTextField(
+                            value = newCourseDescription,
+                            onValueChange = { newCourseDescription = it },
+                            label = { Text("وصف الكورس (اختياري)") },
+                            minLines = 2,
+                            maxLines = 4,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(subjects) { item ->
+                                FilterChip(
+                                    selected = newCourseSubject == item,
+                                    onClick = { newCourseSubject = item },
+                                    label = { Text(item) },
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { courseCoverPicker.launch("image/*") },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f).height(46.dp),
+                            ) {
+                                Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (newCourseCover == null) "غلاف الكورس" else "غيّر الغلاف")
+                            }
+                            Button(
+                                onClick = {
+                                    onAddCourse(
+                                        newCourseTitle,
+                                        newCourseSubject,
+                                        newCourseCover?.base64,
+                                        newCourseDescription,
+                                    )
+                                    newCourseTitle = ""
+                                    newCourseDescription = ""
+                                    newCourseCover = null
+                                    newCoursePreview = null
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.height(46.dp),
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("كورس جديد")
+                            }
+                        }
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = newUnitTitle,
-                        onValueChange = { newUnitTitle = it },
-                        label = { Text("وحدة جديدة") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = {
-                            onAddUnit(subject, newUnitTitle)
-                            newUnitTitle = ""
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.height(48.dp),
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("ضيف")
-                    }
-                }
-
+                // ---------- قوايم المستويات ----------
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(subjectUnits, key = { it.id }) { unit ->
-                        val expanded = expandedUnitId == unit.id
-                        val lessons = subjectVideos
-                            .filter { it.unitId == unit.id }
-                            .sortedWith(compareBy({ it.order }, { it.title }))
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (editingUnitId == unit.id) {
+                    if (course == null) {
+                        items(courses, key = { it.id }) { item ->
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(52.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        val cover = item.coverData
+                                        if (cover.isNotBlank()) {
+                                            val bmp = remember(item.id, cover) {
+                                                runCatching {
+                                                    val bytes = android.util.Base64.decode(cover, android.util.Base64.DEFAULT)
+                                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                                }.getOrNull()
+                                            }
+                                            if (bmp != null) {
+                                                androidx.compose.foundation.Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = null,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.size(52.dp),
+                                                )
+                                            }
+                                        } else if (item.coverUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = item.coverUrl,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(52.dp),
+                                            )
+                                        } else {
+                                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
+                                                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                                    Text("ك", fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        if (editingId == item.id) {
+                                            OutlinedTextField(
+                                                value = editingText,
+                                                onValueChange = { editingText = it },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                            OutlinedTextField(
+                                                value = editingDescription,
+                                                onValueChange = { editingDescription = it },
+                                                label = { Text("الوصف") },
+                                                minLines = 2,
+                                                maxLines = 4,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = item.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${item.subject} • ${units.count { u -> u.courseId == item.id }} وحدة",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    if (editingId == item.id) {
+                                        TextButton(onClick = {
+                                            onRenameCourse(item, editingText, editingDescription)
+                                            editingId = null
+                                        }) { Text("حفظ") }
+                                    } else {
+                                        IconButton(onClick = { onMoveCourse(item, true) }) {
+                                            Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { onMoveCourse(item, false) }) {
+                                            Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = {
+                                            editingId = item.id
+                                            editingText = item.title
+                                            editingDescription = item.description
+                                        }) {
+                                            Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { onDeleteCourse(item) }) {
+                                            Icon(
+                                                Icons.Filled.Delete,
+                                                contentDescription = "حذف",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        TextButton(onClick = { selectedCourseId = item.id }) { Text("افتح") }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (unit == null) {
+                        item {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = newUnitTitle,
+                                    onValueChange = { newUnitTitle = it },
+                                    label = { Text("وحدة جديدة") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Button(
+                                    onClick = {
+                                        onAddUnit(course, newUnitTitle)
+                                        newUnitTitle = ""
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.height(48.dp),
+                                ) { Text("ضيف") }
+                            }
+                        }
+                        items(units.filter { it.courseId == course.id }.sortedBy { it.order }, key = { it.id }) { item ->
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (editingId == item.id) {
                                         OutlinedTextField(
-                                            value = editingTitle,
-                                            onValueChange = { editingTitle = it },
+                                            value = editingText,
+                                            onValueChange = { editingText = it },
                                             singleLine = true,
                                             shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.weight(1f),
                                         )
                                         TextButton(onClick = {
-                                            onRenameUnit(unit, editingTitle)
-                                            editingUnitId = null
+                                            onRenameUnit(item, editingText)
+                                            editingId = null
                                         }) { Text("حفظ") }
                                     } else {
-                                        Text(
-                                            text = unit.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        IconButton(onClick = { onMoveUnit(unit, true) }) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                "${videos.count { it.unitId == item.id }} درس",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        IconButton(onClick = { onMoveUnit(item, true) }) {
                                             Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { onMoveUnit(unit, false) }) {
+                                        IconButton(onClick = { onMoveUnit(item, false) }) {
                                             Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
                                         }
                                         IconButton(onClick = {
-                                            editingUnitId = unit.id
-                                            editingTitle = unit.title
+                                            editingId = item.id
+                                            editingText = item.title
                                         }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "تعديل الاسم", modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { onDeleteUnit(unit) }) {
+                                        IconButton(onClick = { onDeleteUnit(item) }) {
                                             Icon(
                                                 Icons.Filled.Delete,
-                                                contentDescription = "حذف الوحدة",
+                                                contentDescription = "حذف",
                                                 tint = MaterialTheme.colorScheme.error,
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                    }
-                                }
-                                TextButton(onClick = { expandedUnitId = if (expanded) null else unit.id }) {
-                                    Text(if (expanded) "إخفاء الدروس (${lessons.size})" else "عرض الدروس (${lessons.size})")
-                                }
-                                if (expanded) {
-                                    lessons.forEach { lesson ->
-                                        LessonAdminRow(
-                                            lesson = lesson,
-                                            units = subjectUnits,
-                                            onMove = { up -> onMoveLesson(lesson, up) },
-                                            onMoveToUnit = { target -> onMoveLessonToUnit(lesson, target) },
-                                        )
-                                    }
-                                    if (lessons.isEmpty()) {
-                                        Text(
-                                            text = "مفيش دروس في الوحدة دي لسه.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        TextButton(onClick = { selectedUnitId = item.id }) { Text("الدروس") }
                                     }
                                 }
                             }
                         }
-                    }
-
-                    if (looseLessons.isNotEmpty()) {
-                        item(key = "loose_header") {
-                            Text(
-                                text = "دروس من غير وحدة (${looseLessons.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(top = 6.dp),
-                            )
+                    } else {
+                        val lessons = videos.filter { it.unitId == unit.id }
+                            .sortedWith(compareBy({ it.order }, { it.title }))
+                        if (lessons.isEmpty()) {
+                            item {
+                                Text(
+                                    text = "مفيش دروس في الوحدة دي. ضيف فيديو من شاشة الفيديوهات واختار الوحدة دي.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        items(looseLessons, key = { it.id }) { lesson ->
-                            LessonAdminRow(
+                        items(lessons, key = { it.id }) { lesson ->
+                            LessonRow(
                                 lesson = lesson,
-                                units = subjectUnits,
+                                units = units.filter { it.courseId == course.id }.sortedBy { it.order },
                                 onMove = { up -> onMoveLesson(lesson, up) },
                                 onMoveToUnit = { target -> onMoveLessonToUnit(lesson, target) },
                             )
@@ -271,7 +465,7 @@ fun VideoUnitsAdminSheet(
 }
 
 @Composable
-private fun LessonAdminRow(
+private fun LessonRow(
     lesson: StudyVideo,
     units: List<VideoUnit>,
     onMove: (Boolean) -> Unit,
@@ -279,9 +473,7 @@ private fun LessonAdminRow(
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -302,12 +494,12 @@ private fun LessonAdminRow(
                 Icon(Icons.Filled.MoreVert, contentDescription = "نقل الدرس", modifier = Modifier.size(18.dp))
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                units.forEach { unit ->
+                units.forEach { target ->
                     DropdownMenuItem(
-                        text = { Text("نقل إلى: ${unit.title}") },
+                        text = { Text("نقل إلى: ${target.title}") },
                         onClick = {
                             menuOpen = false
-                            onMoveToUnit(unit.id)
+                            onMoveToUnit(target.id)
                         },
                     )
                 }
