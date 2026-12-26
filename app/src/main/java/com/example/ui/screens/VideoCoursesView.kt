@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +52,8 @@ fun CourseCard(
     coverUrl: String?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String = "",
+    coverData: String = "",
 ) {
     val accent = BaccalaureateDefaults.subjectColor(subject)
     Card(
@@ -77,7 +80,25 @@ fun CourseCard(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                if (!coverUrl.isNullOrBlank()) {
+                val coverBitmap = if (coverData.isNotBlank()) {
+                    androidx.compose.runtime.remember(coverData) {
+                        runCatching {
+                            val bytes = android.util.Base64.decode(coverData, android.util.Base64.DEFAULT)
+                            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                ?.asImageBitmap()
+                        }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                if (coverBitmap != null) {
+                    androidx.compose.foundation.Image(
+                        bitmap = coverBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else if (!coverUrl.isNullOrBlank()) {
                     AsyncImage(
                         model = coverUrl,
                         contentDescription = null,
@@ -101,6 +122,15 @@ fun CourseCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
                     text = if (lessonCount == 1) "فيديو واحد" else "$lessonCount فيديو",
                     style = MaterialTheme.typography.labelMedium,

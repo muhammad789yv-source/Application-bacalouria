@@ -17,6 +17,8 @@ import kotlinx.coroutines.tasks.await
  */
 data class VideoUnit(
     val id: String = "",
+    /** الكورس اللي الوحدة جواه (courses). */
+    val courseId: String = "",
     val subject: String = "",
     val title: String = "",
     val order: Int = 0,
@@ -40,6 +42,7 @@ class VideoCourseRepository(private val db: FirebaseFirestore) {
                 runCatching {
                     VideoUnit(
                         id = doc.id,
+                        courseId = doc.getString("courseId").orEmpty(),
                         subject = doc.getString("subject").orEmpty(),
                         title = doc.getString("title").orEmpty().ifBlank { "بدون عنوان" },
                         order = (doc.getLong("order") ?: 0L).toInt(),
@@ -53,11 +56,12 @@ class VideoCourseRepository(private val db: FirebaseFirestore) {
 
     // ---------- الكتابة (لوحة التحكم) ----------
 
-    suspend fun createUnit(subject: String, title: String, order: Int): Result<String> = runCatching {
+    suspend fun createUnit(subject: String, title: String, order: Int, courseId: String = ""): Result<String> = runCatching {
         val doc = unitsCollection.document()
         doc.set(
             mapOf(
                 "subject" to subject.trim(),
+                "courseId" to courseId.trim(),
                 "title" to title.trim(),
                 "order" to order,
                 "updatedAt" to FieldValue.serverTimestamp(),
@@ -78,6 +82,17 @@ class VideoCourseRepository(private val db: FirebaseFirestore) {
 
     suspend fun deleteUnit(unitId: String): Result<Unit> = runCatching {
         unitsCollection.document(unitId).delete().await()
+        Unit
+    }
+
+    /** يربط الوحدة بكورس معيّن. */
+    suspend fun setUnitCourse(unitId: String, courseId: String, order: Int? = null): Result<Unit> = runCatching {
+        val payload = buildMap<String, Any> {
+            put("courseId", courseId)
+            if (order != null) put("order", order)
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+        unitsCollection.document(unitId).update(payload).await()
         Unit
     }
 

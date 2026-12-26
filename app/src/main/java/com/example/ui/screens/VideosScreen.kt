@@ -95,6 +95,7 @@ import com.example.data.BaccalaureateDefaults
 import com.example.data.FileBlobRepository
 import com.example.data.LibraryDefaults
 import com.example.data.StudyVideo
+import com.example.data.VideoCourse
 import com.example.data.VideoUnit
 import com.example.data.groupVideosByUnit
 import com.example.data.UiState
@@ -152,6 +153,13 @@ fun VideosScreen(
     onDeleteVideo: (StudyVideo) -> Unit,
     catalogCovers: Map<String, String> = emptyMap(),
     units: List<VideoUnit> = emptyList(),
+    courses: List<VideoCourse> = emptyList(),
+    onAddCourse: (String, String, String?, String?) -> Unit = { _, _, _, _ -> },
+    onRenameCourse: (VideoCourse, String, String) -> Unit = { _, _, _ -> },
+    onDeleteCourse: (VideoCourse) -> Unit = {},
+    onMoveCourse: (VideoCourse, Boolean) -> Unit = { _, _ -> },
+    onSetCourseCover: (VideoCourse, String?) -> Unit = { _, _ -> },
+    onAddUnitToCourse: (VideoCourse, String) -> Unit = { _, _ -> },
     onAddUnit: (subject: String, title: String) -> Unit = { _, _ -> },
     onRenameUnit: (VideoUnit, String) -> Unit = { _, _ -> },
     onDeleteUnit: (VideoUnit) -> Unit = {},
@@ -182,6 +190,7 @@ fun VideosScreen(
     var editingVideo by remember { mutableStateOf<StudyVideo?>(null) }
     // null = قايمة الكورسات، وإلا اسم المادة اللي فاتحة جواها الوحدات والدروس.
     var selectedCourse by remember { mutableStateOf<String?>(null) }
+    var selectedCourseId by remember { mutableStateOf<String?>(null) }
     var showUnitsAdmin by remember { mutableStateOf(false) }
     var savingEdit by remember { mutableStateOf(false) }
     // عشان القوايم تتحدّث أول ما يضيف مادة جديدة من شيت التعديل.
@@ -607,6 +616,76 @@ fun VideosScreen(
                             }
                         }
                     } else {
+                        if (courses.isNotEmpty()) {
+                            val activeCourse = courses.firstOrNull { it.id == selectedCourseId }
+                            if (activeCourse == null) {
+                                items(courses, key = { it.id }) { item ->
+                                    val courseUnits = units.filter { it.courseId == item.id }
+                                    val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
+                                    CourseCard(
+                                        subject = item.title,
+                                        lessonCount = courseVideos.size,
+                                        coverUrl = item.coverUrl.takeIf { it.isNotBlank() },
+                                        coverData = item.coverData,
+                                        subtitle = item.subject,
+                                        onClick = { selectedCourseId = item.id },
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                }
+                            } else {
+                                val courseUnits = units.filter { it.courseId == activeCourse.id }.sortedBy { it.order }
+                                val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
+                                item(key = "course_header") {
+                                    CourseHeaderBar(
+                                        subject = activeCourse.title,
+                                        unitCount = courseUnits.size,
+                                        lessonCount = courseVideos.size,
+                                        onBack = { selectedCourseId = null },
+                                    )
+                                }
+                                if (activeCourse.description.isNotBlank()) {
+                                    item(key = "course_description") {
+                                        Text(
+                                            text = activeCourse.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                        )
+                                    }
+                                }
+                                groupVideosByUnit(courseVideos, courseUnits).forEach { (unit, lessons) ->
+                                    item(key = "unit_${unit?.id ?: "loose"}") {
+                                        UnitSectionHeader(
+                                            title = unit?.title ?: "دروس من غير وحدة",
+                                            count = lessons.size,
+                                        )
+                                    }
+                                    items(lessons, key = { it.id }) { video ->
+                                        StudyVideoCard(
+                                            video = video.copy(
+                                                thumbnailUrl = catalogCovers[video.id]
+                                                    ?.takeIf { it.isNotBlank() }
+                                                    ?: video.thumbnailUrl,
+                                            ),
+                                            isLiked = currentUserId in video.likedBy,
+                                            canManage = isAdmin || video.createdBy == currentUserId,
+                                            watchProgress = progressMap[video.id],
+                                            onPlay = { activeVideo = video },
+                                            onToggleLike = { onToggleLike(video) },
+                                            onShare = {
+                                                shareStudyVideo(context, video).onFailure {
+                                                    onNotify("تعذر فتح نافذة المشاركة.")
+                                                }
+                                            },
+                                            onTogglePublished = { onTogglePublished(video) },
+                                            onEdit = { editingVideo = video },
+                                            onRequestDelete = { pendingDeleteVideo = video },
+                                            modifier = Modifier.padding(horizontal = 16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
                         val course = selectedCourse
                         if (course == null) {
                             // قايمة الكورسات: كارت لكل مادة مع غلاف أول فيديو عنده غلاف.
@@ -666,6 +745,7 @@ fun VideosScreen(
                             )
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -743,10 +823,16 @@ fun VideosScreen(
     if (showUnitsAdmin) {
         VideoUnitsAdminSheet(
             subjects = allSubjects,
-            initialSubject = selectedCourse ?: allSubjects.firstOrNull().orEmpty(),
+            initialSubject = allSubjects.firstOrNull().orEmpty(),
+            courses = courses,
+            onAddCourse = onAddCourse,
+            onRenameCourse = onRenameCourse,
+            onDeleteCourse = onDeleteCourse,
+            onMoveCourse = onMoveCourse,
+            onSetCourseCover = onSetCourseCover,
+            onAddUnit = onAddUnitToCourse,
             units = units,
             videos = (videosState as? UiState.Success)?.data.orEmpty(),
-            onAddUnit = onAddUnit,
             onRenameUnit = onRenameUnit,
             onDeleteUnit = onDeleteUnit,
             onMoveUnit = onMoveUnit,

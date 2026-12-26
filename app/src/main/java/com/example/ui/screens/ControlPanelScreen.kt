@@ -73,6 +73,7 @@ import com.example.data.ForumReport
 import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
 import com.example.data.StudyVideo
+import com.example.data.VideoCourse
 import com.example.data.VideoUnit
 import com.example.data.PublicResource
 import com.example.data.QuizDifficulty
@@ -171,6 +172,13 @@ fun ControlPanelScreen(
     videoUnits: List<VideoUnit> = emptyList(),
     videos: List<StudyVideo> = emptyList(),
     videoSubjects: List<String> = emptyList(),
+    courses: List<VideoCourse> = emptyList(),
+    onAddCourse: (String, String, String?, String?) -> Unit = { _, _, _, _ -> },
+    onRenameCourse: (VideoCourse, String, String) -> Unit = { _, _, _ -> },
+    onDeleteCourse: (VideoCourse) -> Unit = {},
+    onMoveCourse: (VideoCourse, Boolean) -> Unit = { _, _ -> },
+    onSetCourseCover: (VideoCourse, String?) -> Unit = { _, _ -> },
+    onAddUnitToCourse: (VideoCourse, String) -> Unit = { _, _ -> },
     onAddUnit: (subject: String, title: String) -> Unit = { _, _ -> },
     onRenameUnit: (VideoUnit, String) -> Unit = { _, _ -> },
     onDeleteUnit: (VideoUnit) -> Unit = {},
@@ -205,9 +213,15 @@ fun ControlPanelScreen(
         VideoUnitsAdminSheet(
             subjects = videoSubjects,
             initialSubject = videoSubjects.firstOrNull().orEmpty(),
+            courses = courses,
+            onAddCourse = onAddCourse,
+            onRenameCourse = onRenameCourse,
+            onDeleteCourse = onDeleteCourse,
+            onMoveCourse = onMoveCourse,
+            onSetCourseCover = onSetCourseCover,
+            onAddUnit = onAddUnitToCourse,
             units = videoUnits,
             videos = videos,
-            onAddUnit = onAddUnit,
             onRenameUnit = onRenameUnit,
             onDeleteUnit = onDeleteUnit,
             onMoveUnit = onMoveUnit,

@@ -75,6 +75,7 @@ fun EditVideoDialog(
     var title by remember(video.id) { mutableStateOf(video.title) }
     var subject by remember(video.id) { mutableStateOf(video.subject) }
     var videoUrl by remember(video.id) { mutableStateOf(video.videoUrl) }
+    var description by remember(video.id) { mutableStateOf(video.description) }
     var thumbnailUrl by remember(video.id) { mutableStateOf(video.thumbnailUrl.orEmpty()) }
     var newSubjectOpen by remember { mutableStateOf(false) }
     var newSubjectText by remember { mutableStateOf("") }
@@ -138,6 +139,18 @@ fun EditVideoDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("edit_video_url"),
+                )
+
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("الوصف (اختياري)") },
+                    minLines = 2,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_video_description"),
                 )
 
                 Text(
@@ -313,6 +326,7 @@ fun EditVideoDialog(
                                     subject = subject.ifBlank { "عام" },
                                     videoUrl = cleanUrl,
                                     thumbnailUrl = thumbnailUrl.trim().ifBlank { null },
+                                    description = description.trim(),
                                 ),
                                 pickedCover,
                                 removeCover && pickedCover == null,

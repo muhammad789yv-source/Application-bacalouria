@@ -34,6 +34,7 @@ object VideoAdminApi {
         val subject: String,
         val videoUrl: String,
         val thumbnailUrl: String?,
+        val description: String? = null,
     )
 
     /** نتيجة الحفظ: نجاح + ملاحظة اختيارية عن مزامنة الموقع. */
@@ -54,7 +55,7 @@ object VideoAdminApi {
             subject = edit.subject,
             grade = video.grade,
             term = video.term,
-            description = video.description,
+            description = edit.description ?: video.description,
             sourceType = video.sourceType,
             videoUrl = edit.videoUrl,
             videoBlobId = video.videoBlobId,
@@ -74,6 +75,7 @@ object VideoAdminApi {
             title = edit.title,
             subject = edit.subject,
             url = edit.videoUrl,
+            description = edit.description ?: video.description,
         )
         return Result.success(SaveResult(ok = true, note = note))
     }
@@ -168,6 +170,7 @@ object VideoAdminApi {
         title: String,
         subject: String,
         url: String,
+        description: String? = null,
     ): String? = withContext(Dispatchers.IO) {
         runCatching {
             val user = FirebaseAuth.getInstance().currentUser
@@ -180,6 +183,7 @@ object VideoAdminApi {
                 put("title", title)
                 if (subject.isNotBlank()) put("subject", subject)
                 if (url.isNotBlank()) put("url", url)
+                if (!description.isNullOrBlank()) put("description", description)
             }.toString()
 
             val connection = (URL("$ENDPOINT?action=video-save").openConnection() as HttpURLConnection).apply {
