@@ -49,17 +49,15 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
 
+        // حماية الشاشة إجبارية: بنمنع لقطات الشاشة وتسجيلها على كل نوافذ التطبيق طول
+        // ما هو شغال، ومفيش مفتاح للمستخدم يطفّيها. ده بيمنع أدوات التصوير والمسجّل
+        // النظامي، لكنه مايمنعش كاميرا مصوّبة على الشاشة من بره — مفيش تطبيق يقدر.
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+
         setContent {
             val systemDark = isSystemInDarkTheme()
             val appPreferences = remember { AppPreferences.get(this) }
             val appSettings by appPreferences.state.collectAsStateWithLifecycle()
-            LaunchedEffect(appSettings.screenPrivacyEnabled) {
-                if (appSettings.screenPrivacyEnabled) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
-            }
             val effectiveDarkTheme = when (appSettings.themeMode) {
                 ThemeModePreference.SYSTEM -> systemDark
                 ThemeModePreference.LIGHT -> false

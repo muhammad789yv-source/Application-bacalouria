@@ -15,7 +15,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -296,7 +300,10 @@ fun SavedItemsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(MaterialTheme.colorScheme.background)
+            // التطبيق شغال edge-to-edge، فلازم نحترم شريط الحالة وشريط الإيماءات،
+            // وإلا شريط الأزرار اللي تحت بيتقص تحت شريط النظام.
+            .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         Row(
             modifier = Modifier
@@ -436,7 +443,7 @@ fun SavedItemsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(visible, key = { it.id }) { item ->
@@ -666,21 +673,19 @@ private fun SavedItemCard(
 
                 SavedItemKind.IMAGE -> {
                     val file = File(item.filePath)
-                    Box(
+                    // الصورة كاملة بنسبتها الطبيعية، من غير قص ولا تأثير عائم.
+                    // الطويلة جدًا بنحدد أقصى ارتفاع، ويفتحها بلمسة على الشاشة الكاملة.
+                    AsyncImage(
+                        model = file,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp)
+                            .heightIn(max = 320.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .clickable(onClick = onOpenImage),
-                    ) {
-                        AsyncImage(
-                            model = file,
-                            contentDescription = item.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    )
                     Text(
                         text = "${formatSavedDate(item.createdAt)} • ${SavedItemsStore.readableSize(file.length())}",
                         style = MaterialTheme.typography.labelSmall,

@@ -342,19 +342,26 @@ fun TwoStepSettingsCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("منع لقطات وتسجيل الشاشة", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = "يحمي ملاحظاتك وفيديوهاتك ورموزك من التصوير غير المصرح",
+                        text = "إجباري لحماية بياناتك — بيمنع لقطات الشاشة وتسجيلها، لكنه مايمنعش كاميرا مصوّبة على الشاشة",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Switch(
-                    checked = appSettings.screenPrivacyEnabled,
-                    onCheckedChange = { enabled ->
-                        preferences.setScreenPrivacyEnabled(enabled)
-                        onNotify(if (enabled) "تم تفعيل حماية الشاشة (FLAG_SECURE)." else "تم إيقاف منع تصوير الشاشة.")
-                    },
-                    modifier = Modifier.testTag("two_step_screen_privacy_switch"),
-                )
+                // إجبارية: مفيش Switch، بس شارة «إجباري». العلَم بيتحط على مستوى التطبيق
+                // في MainActivity، ومفيش أي مسار بيشيله.
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.testTag("two_step_screen_privacy_badge"),
+                ) {
+                    Text(
+                        text = "إجباري",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
             }
 
             // Auto-lock on background toggle + timeout selector

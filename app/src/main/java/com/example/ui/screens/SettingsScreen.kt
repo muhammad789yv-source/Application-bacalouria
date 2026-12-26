@@ -373,20 +373,10 @@ fun SettingsScreen(
                         title = "الحماية والأمان المتقدم",
                         subtitle = "خيارات إضافية لحماية خصوصيتك وبياناتك الدراسية",
                     ) {
-                        SettingsSwitchRow(
-                            icon = Icons.Filled.Lock,
-                            title = "منع لقطات الشاشة (وضع الخصوصية)",
-                            subtitle = "يحمي شاشات التطبيق من التصوير أو الظهور في التطبيقات الأخيرة",
-                            checked = settings.screenPrivacyEnabled,
-                            onCheckedChange = { enabled ->
-                                performHapticIfEnabled()
-                                preferences.setScreenPrivacyEnabled(enabled)
-                                onNotify(
-                                    if (enabled) "تم تفعيل وضع الخصوصية ومنع لقطات الشاشة"
-                                    else "تم إيقاف وضع منع لقطات الشاشة",
-                                )
-                            },
-                            testTag = "screen_privacy_switch",
+                        // حماية الشاشة بقت إجبارية: مفيش مفتاح، والسطر ده للعرض بس.
+                        SecurityStatusRow(
+                            title = "منع لقطات وتسجيل الشاشة (إجباري)",
+                            subtitle = "مفعّل دائمًا لحماية بياناتك، ومفيش طريقة لإيقافه من التطبيق",
                         )
                         HorizontalDivider()
                         SecurityStatusRow(
