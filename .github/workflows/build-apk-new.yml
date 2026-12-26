@@ -17,36 +17,66 @@ jobs:
   build-apk:
     runs-on: ubuntu-latest
 
+    env:
+      # Base64 of app/google-services.json, embedded so the build never depends on a
+      # repository secret. This file is client configuration that ships inside every APK
+      # anyway (project id, api key, app id), not a credential.
+      GOOGLE_SERVICES_JSON_BASE64: >-
+        ewogICJwcm9qZWN0X2luZm8iOiB7CiAgICAicHJvamVjdF9udW1iZXIiOiAiMTA3NTM2MTE0
+        MTE3IiwKICAgICJwcm9qZWN0X2lkIjogImdlbi1sYW5nLWNsaWVudC0wNDQ2MTMzMjUxIiwK
+        ICAgICJzdG9yYWdlX2J1Y2tldCI6ICJnZW4tbGFuZy1jbGllbnQtMDQ0NjEzMzI1MS5maXJl
+        YmFzZXN0b3JhZ2UuYXBwIgogIH0sCiAgImNsaWVudCI6IFsKICAgIHsKICAgICAgImNsaWVu
+        dF9pbmZvIjogewogICAgICAgICJtb2JpbGVzZGtfYXBwX2lkIjogIjE6MTA3NTM2MTE0MTE3
+        OmFuZHJvaWQ6MWU1OTQ2NzRjNjQyOWFlOGQwYWJhYyIsCiAgICAgICAgImFuZHJvaWRfY2xp
+        ZW50X2luZm8iOiB7CiAgICAgICAgICAicGFja2FnZV9uYW1lIjogImNvbS5haXN0dWRpby5i
+        YWNjYWxhdXJlYXRlLmhyYndxbSIKICAgICAgICB9CiAgICAgIH0sCiAgICAgICJvYXV0aF9j
+        bGllbnQiOiBbCiAgICAgICAgewogICAgICAgICAgImNsaWVudF9pZCI6ICIxMDc1MzYxMTQx
+        MTctNzRsc2R2bHV1a2lycGU0YzhlOXI2NGxsb3AwMzJrcmQuYXBwcy5nb29nbGV1c2VyY29u
+        dGVudC5jb20iLAogICAgICAgICAgImNsaWVudF90eXBlIjogMSwKICAgICAgICAgICJhbmRy
+        b2lkX2luZm8iOiB7CiAgICAgICAgICAgICJwYWNrYWdlX25hbWUiOiAiY29tLmFpc3R1ZGlv
+        LmJhY2NhbGF1cmVhdGUuaHJid3FtIiwKICAgICAgICAgICAgImNlcnRpZmljYXRlX2hhc2gi
+        OiAiZDc2NDQ5MWU5NDdiMmE4YjFmNGE1MWY3N2I2ZWY0YmRjMmI0Y2EyYyIKICAgICAgICAg
+        IH0KICAgICAgICB9LAogICAgICAgIHsKICAgICAgICAgICJjbGllbnRfaWQiOiAiMTA3NTM2
+        MTE0MTE3LTFqN2RrMWIwNWVwYzc4ajgycTU0dXZnZzdkYzBxczNoLmFwcHMuZ29vZ2xldXNl
+        cmNvbnRlbnQuY29tIiwKICAgICAgICAgICJjbGllbnRfdHlwZSI6IDMKICAgICAgICB9CiAg
+        ICAgIF0sCiAgICAgICJhcGlfa2V5IjogWwogICAgICAgIHsKICAgICAgICAgICJjdXJyZW50
+        X2tleSI6ICJBSXphU3lDblc4eUh1LWRfSG44SEtOQjNHMEVuTi1xZXdFVVBmbkUiCiAgICAg
+        ICAgfQogICAgICBdLAogICAgICAic2VydmljZXMiOiB7CiAgICAgICAgImFwcGludml0ZV9z
+        ZXJ2aWNlIjogewogICAgICAgICAgIm90aGVyX3BsYXRmb3JtX29hdXRoX2NsaWVudCI6IFsK
+        ICAgICAgICAgICAgewogICAgICAgICAgICAgICJjbGllbnRfaWQiOiAiMTA3NTM2MTE0MTE3
+        LTFqN2RrMWIwNWVwYzc4ajgycTU0dXZnZzdkYzBxczNoLmFwcHMuZ29vZ2xldXNlcmNvbnRl
+        bnQuY29tIiwKICAgICAgICAgICAgICAiY2xpZW50X3R5cGUiOiAzCiAgICAgICAgICAgIH0K
+        ICAgICAgICAgIF0KICAgICAgICB9CiAgICAgIH0KICAgIH0KICBdLAogICJjb25maWd1cmF0
+        aW9uX3ZlcnNpb24iOiAiMSIKfQ==
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # The other tool's uploads have deleted google-services.json twice (runs #82 and
-      # #87), and without it the google-services plugin generates no resources, so
-      # AuthScreen.kt cannot resolve R.string.default_web_client_id and the compile dies.
-      # Put it back from a repository secret when it is missing. If the secret is not
-      # set we warn and carry on, exactly as before.
-      - name: Restore google-services.json when it is missing
+      # The other tool's uploads keep deleting app/google-services.json (runs #82, #87 and
+      # again since). Without it the google-services plugin generates no resources, so
+      # AuthScreen.kt cannot resolve R.string.default_web_client_id and the Kotlin compile
+      # dies with exactly two errors, at lines 127 and 191.
+      # The value is embedded in this file (see the job env above) so nothing has to be
+      # configured by hand. This step warns and carries on if anything goes wrong, and it
+      # never leaves an empty file behind.
+      - name: Restore app/google-services.json when it is missing
         shell: bash
-        env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -uo pipefail
-          if [ -f app/google-services.json ]; then
-            echo "app/google-services.json already present."
+          if [ -s app/google-services.json ] && grep -q '"project_info"' app/google-services.json; then
+            echo "app/google-services.json already present ($(wc -c < app/google-services.json) bytes)."
             exit 0
           fi
-          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            echo "::warning::app/google-services.json is missing and the GOOGLE_SERVICES_JSON_BASE64 secret is not set; continuing without it."
-            exit 0
-          fi
-          printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\n\r ' | base64 -d > app/google-services.json || true
-          if [ ! -s app/google-services.json ]; then
-            echo "::warning::The GOOGLE_SERVICES_JSON_BASE64 secret did not decode to anything; continuing without it."
+          rm -f app/google-services.json
+          if ! printf '%s' "${GOOGLE_SERVICES_JSON_BASE64:-}" | tr -d '\n\r ' | base64 -d > app/google-services.json 2>/dev/null \
+             || [ ! -s app/google-services.json ] \
+             || ! grep -q '"project_info"' app/google-services.json; then
+            echo "::warning::Could not write app/google-services.json; continuing without it."
             rm -f app/google-services.json
             exit 0
           fi
-          echo "Restored app/google-services.json from the GOOGLE_SERVICES_JSON_BASE64 secret."
+          echo "Wrote app/google-services.json ($(wc -c < app/google-services.json) bytes)."
 
       # The build number used to come from the run counter. When the workflow file was
       # replaced, the counter started again and the new APK could not install over the
@@ -313,11 +343,21 @@ jobs:
       - name: Check Firebase configuration
         shell: bash
         run: |
-          if [ -f "$GITHUB_WORKSPACE/app/google-services.json" ]; then
-            echo "Found app/google-services.json"
-          else
-            echo "::warning::app/google-services.json is missing. AuthScreen.kt needs R.string.default_web_client_id, which the google-services plugin only generates from this file, so the Kotlin compile will fail (that is what broke runs #82 and #87). Set the GOOGLE_SERVICES_JSON_BASE64 secret or upload the file to the repository root."
+          set -uo pipefail
+          cd "$GITHUB_WORKSPACE"
+          if ! grep -q '"project_info"' app/google-services.json 2>/dev/null; then
+            # Something removed or damaged it after the early step; put it back before Gradle runs.
+            rm -f app/google-services.json
+            if ! printf '%s' "${GOOGLE_SERVICES_JSON_BASE64:-}" | tr -d '\n\r ' | base64 -d > app/google-services.json 2>/dev/null \
+               || [ ! -s app/google-services.json ] \
+               || ! grep -q '"project_info"' app/google-services.json; then
+              echo "::warning::app/google-services.json is missing and could not be written; the Kotlin compile will fail on R.string.default_web_client_id (that is what broke runs #82 and #87)."
+              rm -f app/google-services.json
+              exit 0
+            fi
+            echo "Rewrote app/google-services.json ($(wc -c < app/google-services.json) bytes)."
           fi
+          echo "Found app/google-services.json ($(wc -c < app/google-services.json) bytes)."
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
