@@ -199,6 +199,9 @@ jobs:
           Color.kt|app/src/main/java/com/example/ui/theme/Color.kt
           SandboxedYouTubePlayer.kt|app/src/main/java/com/example/ui/screens/SandboxedYouTubePlayer.kt
           VideoProgressStore.kt|app/src/main/java/com/example/utils/VideoProgressStore.kt
+          SavedItemsStore.kt|app/src/main/java/com/example/utils/SavedItemsStore.kt
+          SavedNoteRecorder.kt|app/src/main/java/com/example/utils/SavedNoteRecorder.kt
+          SavedItemsScreen.kt|app/src/main/java/com/example/ui/screens/SavedItemsScreen.kt
           LocalAvatarStore.kt|app/src/main/java/com/example/utils/LocalAvatarStore.kt
           "
 
