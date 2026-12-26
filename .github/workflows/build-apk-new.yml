@@ -209,6 +209,7 @@ jobs:
           VideoAdminApi.kt|app/src/main/java/com/example/data/VideoAdminApi.kt
           BookCoverCatalog.kt|app/src/main/java/com/example/data/BookCoverCatalog.kt
           VideoCourseRepository.kt|app/src/main/java/com/example/data/VideoCourseRepository.kt
+          CourseRepository.kt|app/src/main/java/com/example/data/CourseRepository.kt
           VideoCoursesView.kt|app/src/main/java/com/example/ui/screens/VideoCoursesView.kt
           VideoUnitsAdminSheet.kt|app/src/main/java/com/example/ui/screens/VideoUnitsAdminSheet.kt
           ControlPanelChrome.kt|app/src/main/java/com/example/ui/screens/ControlPanelChrome.kt
