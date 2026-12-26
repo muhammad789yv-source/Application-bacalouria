@@ -272,6 +272,7 @@ fun AppRoot(
                     blobRepository = FileBlobRepository(db),
                     currentUserId = currentUserId,
                     onNotify = { msg -> mainViewModel.showMessage(msg) },
+                    db = db,
                 )
             }
         },

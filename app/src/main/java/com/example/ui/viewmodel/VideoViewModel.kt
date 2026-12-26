@@ -10,6 +10,7 @@ import com.example.data.BookCoverCatalog
 import com.example.data.VideoCourse
 import com.example.data.CourseRepository
 import com.google.firebase.Firebase
+import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.firestore
 import com.example.data.VideoAdminApi
 import com.example.data.VideoCourseRepository
@@ -33,6 +34,13 @@ class VideoViewModel(
     val blobRepository: FileBlobRepository,
     private val currentUserId: String,
     private val onNotify: (String) -> Unit,
+    /**
+     * نفس قاعدة Firestore اللي باقي التطبيق بيستخدمها (قاعدة بالاسم من
+     * firebase_applet_config، مش (default)). الكورسات والوحدات كانت بتتكتب على
+     * القاعدة الافتراضية اللي مش موجودة أصلًا في المشروع، فكانت كل عملية بتفضل
+     * معلّقة لحد الـtimeout.
+     */
+    private val db: FirebaseFirestore = Firebase.firestore,
 ) : ViewModel() {
 
     /**
@@ -92,7 +100,7 @@ class VideoViewModel(
     private val _catalogCovers = MutableStateFlow<Map<String, String>>(emptyMap())
     val catalogCovers: StateFlow<Map<String, String>> = _catalogCovers.asStateFlow()
 
-    private val courseRepository: CourseRepository by lazy { CourseRepository.create(Firebase.firestore) }
+    private val courseRepository: CourseRepository by lazy { CourseRepository.create(db) }
     private val _courses = MutableStateFlow<List<VideoCourse>>(emptyList())
     val courses: StateFlow<List<VideoCourse>> = _courses.asStateFlow()
     private var coursesJob: Job? = null
@@ -476,7 +484,7 @@ class VideoViewModel(
     // ---------- إدارة الوحدات والدروس (لوحة التحكم) ----------
 
     private val courseRepositoryRunner: VideoCourseRepository by lazy {
-        VideoCourseRepository.create(Firebase.firestore)
+        VideoCourseRepository.create(db)
     }
 
     private fun currentVideos(): List<StudyVideo> =
