@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -29,6 +30,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
@@ -45,6 +48,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -110,6 +115,11 @@ fun VideoUnitsAdminSheet(
     onMoveLesson: (StudyVideo, Boolean) -> Unit,
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit,
     onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    /** رفع فيديو من الجهاز وربطه بوحدة: (الكورس، الوحدة، الاسم، الملف، اسم الملف، نوعه، المدة). */
+    onUploadLessonToUnit: (VideoCourse, VideoUnit, String, Uri, String, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
+    isUploading: Boolean = false,
+    uploadProgress: Float? = null,
+    uploadStatusLabel: String = "",
     onDismiss: () -> Unit,
     /** آخر رسالة من الـViewModel — بتتعرض جوه الشيت لأن الـsnackbar مختفي تحته. */
     message: String? = null,
@@ -156,6 +166,11 @@ fun VideoUnitsAdminSheet(
     var newLessonTitle by remember { mutableStateOf("") }
     var newLessonUrl by remember { mutableStateOf("") }
     var newLessonDuration by remember { mutableStateOf("") }
+    // طريقة إضافة الدرس: رابط (يوتيوب/مباشر) أو رفع ملف من الجهاز.
+    var lessonInputMode by remember { mutableIntStateOf(0) }
+    var pickedLessonUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedLessonName by remember { mutableStateOf("") }
+    var pickedLessonMime by remember { mutableStateOf("video/mp4") }
     // أول ما نموذج «إضافة فيديو» يتفتح: نختار أول كورس تلقائيًا لو فيه كورسات.
     LaunchedEffect(showAddVideo, courses.size) {
         if (showAddVideo && wizardCourseId == null && courses.isNotEmpty()) {
@@ -198,6 +213,17 @@ fun VideoUnitsAdminSheet(
                     val bytes = android.util.Base64.decode(encoded.base64, android.util.Base64.DEFAULT)
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                 }.getOrNull()
+            }
+        }
+    }
+
+    val lessonVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            pickedLessonUri = uri
+            pickedLessonMime = context.contentResolver.getType(uri) ?: "video/mp4"
+            pickedLessonName = resolvePickedVideoName(context, uri)
+            if (newLessonTitle.isBlank()) {
+                newLessonTitle = pickedLessonName.substringBeforeLast('.').take(100)
             }
         }
     }
@@ -444,62 +470,68 @@ fun VideoUnitsAdminSheet(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                            OutlinedTextField(
-                                value = newLessonTitle,
-                                onValueChange = { newLessonTitle = it },
-                                label = { Text("اسم الدرس") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = newLessonUrl,
-                                onValueChange = { newLessonUrl = it },
-                                label = { Text("رابط الفيديو (يوتيوب أو رابط مباشر)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = newLessonDuration,
-                                onValueChange = { newLessonDuration = it },
-                                label = { Text("المدة (اختياري)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Button(
-                                onClick = {
+                            LessonAddFields(
+                                title = newLessonTitle,
+                                onTitleChange = { newLessonTitle = it },
+                                url = newLessonUrl,
+                                onUrlChange = { newLessonUrl = it },
+                                duration = newLessonDuration,
+                                onDurationChange = { newLessonDuration = it },
+                                inputMode = lessonInputMode,
+                                onInputModeChange = { if (!isUploading) lessonInputMode = it },
+                                pickedName = pickedLessonName,
+                                onPickFile = { lessonVideoPicker.launch(arrayOf("video/*")) },
+                                isUploading = isUploading,
+                                uploadProgress = uploadProgress,
+                                uploadStatusLabel = uploadStatusLabel,
+                                canSubmit = wizardUnit != null &&
+                                    newLessonTitle.trim().length >= 2 &&
+                                    if (lessonInputMode == 0) newLessonUrl.isNotBlank() else pickedLessonUri != null,
+                                submitLabel = "أضف الفيديو",
+                                onSubmit = {
                                     if (wizardCourse != null && wizardUnit != null) {
                                         pending = true
-                                        onAddLessonToUnit(
-                                            wizardCourse,
-                                            wizardUnit,
-                                            newLessonTitle,
-                                            newLessonUrl,
-                                            newLessonDuration,
-                                        )
-                                        newLessonTitle = ""
-                                        newLessonUrl = ""
-                                        newLessonDuration = ""
-                                        showAddVideo = false
+                                        if (lessonInputMode == 1) {
+                                            val uri = pickedLessonUri
+                                            if (uri != null) {
+                                                onUploadLessonToUnit(
+                                                    wizardCourse,
+                                                    wizardUnit,
+                                                    newLessonTitle,
+                                                    uri,
+                                                    pickedLessonName,
+                                                    pickedLessonMime,
+                                                    newLessonDuration,
+                                                )
+                                                newLessonTitle = ""
+                                                newLessonDuration = ""
+                                                pickedLessonUri = null
+                                                pickedLessonName = ""
+                                            }
+                                        } else {
+                                            onAddLessonToUnit(
+                                                wizardCourse,
+                                                wizardUnit,
+                                                newLessonTitle,
+                                                newLessonUrl,
+                                                newLessonDuration,
+                                            )
+                                            newLessonTitle = ""
+                                            newLessonUrl = ""
+                                            newLessonDuration = ""
+                                            showAddVideo = false
+                                        }
                                     }
                                 },
-                                enabled = wizardUnit != null &&
-                                    newLessonTitle.trim().length >= 2 &&
-                                    newLessonUrl.isNotBlank(),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                            ) { Text("أضف الفيديو") }
-                            if (wizardUnit != null && (newLessonTitle.trim().length < 2 || newLessonUrl.isBlank())) {
-                                Text(
-                                    text = "اكتب اسم الدرس ورابط الفيديو عشان ينزل في «${wizardUnit.title}».",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                                helperText = if (wizardUnit != null && (
+                                        newLessonTitle.trim().length < 2 ||
+                                            (lessonInputMode == 0 && newLessonUrl.isBlank()) ||
+                                            (lessonInputMode == 1 && pickedLessonUri == null)
+                                        )
+                                ) {
+                                    "اكتب اسم الدرس و${if (lessonInputMode == 0) "حط رابط الفيديو" else "اختار ملف الفيديو"} عشان ينزل في «${wizardUnit.title}»."
+                                } else null,
+                            )
                         }
                         }
                     }
@@ -626,132 +658,180 @@ fun VideoUnitsAdminSheet(
                     if (course == null) {
                         items(courses, key = { it.id }) { item ->
                             Card(
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(52.dp)
-                                            .clip(RoundedCornerShape(12.dp)),
-                                        contentAlignment = Alignment.Center,
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        StableCoverImage(
-                                            coverKey = item.id,
-                                            coverUrl = item.coverUrl,
-                                            coverData = item.coverData,
-                                            contentDescription = null,
-                                            modifier = Modifier.fillMaxSize(),
-                                            fallback = {
-                                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
-                                                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                                        Text("ك", fontWeight = FontWeight.Bold)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(14.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            StableCoverImage(
+                                                coverKey = item.id,
+                                                coverUrl = item.coverUrl,
+                                                coverData = item.coverData,
+                                                contentDescription = null,
+                                                modifier = Modifier.fillMaxSize(),
+                                                fallback = {
+                                                    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
+                                                        Box(modifier = Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                                                            Text("ك", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                                        }
                                                     }
-                                                }
-                                            },
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        if (editingId == item.id) {
-                                            OutlinedTextField(
-                                                value = editingText,
-                                                onValueChange = { editingText = it },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.fillMaxWidth(),
+                                                },
                                             )
-                                            OutlinedTextField(
-                                                value = editingDescription,
-                                                onValueChange = { editingDescription = it },
-                                                label = { Text("الوصف") },
-                                                minLines = 2,
-                                                maxLines = 4,
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                            OutlinedTextField(
-                                                value = editingTeacher,
-                                                onValueChange = { editingTeacher = it },
-                                                label = { Text("اسم المدرس") },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                            OutlinedTextField(
-                                                value = editingTeacherBio,
-                                                onValueChange = { editingTeacherBio = it },
-                                                label = { Text("وصف المدرس") },
-                                                minLines = 1,
-                                                maxLines = 3,
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        } else {
-                                            Text(
-                                                text = item.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = "${item.subject} • ${units.count { u -> u.courseId == item.id }} وحدة",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            if (editingId == item.id) {
+                                                OutlinedTextField(
+                                                    value = editingText,
+                                                    onValueChange = { editingText = it },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = item.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${item.subject.ifBlank { "عام" }} • ${units.count { u -> u.courseId == item.id }} وحدة • ${videos.count { v -> units.any { u -> u.courseId == item.id && u.id == v.unitId } }} درس",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        if (editingId != item.id) {
+                                            Surface(
+                                                onClick = { selectedCourseId = item.id },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            ) {
+                                                Text(
+                                                    text = "افتح",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                                )
+                                            }
                                         }
                                     }
                                     if (editingId == item.id) {
-                                        IconButton(onClick = {
-                                            coverTargetCourse = item
-                                            courseCoverPicker.launch("image/*")
-                                        }) {
-                                            Icon(
-                                                Icons.Filled.Image,
-                                                contentDescription = "غيّر غلاف الكورس",
-                                                modifier = Modifier.size(18.dp),
-                                            )
+                                        OutlinedTextField(
+                                            value = editingDescription,
+                                            onValueChange = { editingDescription = it },
+                                            label = { Text("الوصف") },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        OutlinedTextField(
+                                            value = editingTeacher,
+                                            onValueChange = { editingTeacher = it },
+                                            label = { Text("اسم المدرس") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        OutlinedTextField(
+                                            value = editingTeacherBio,
+                                            onValueChange = { editingTeacherBio = it },
+                                            label = { Text("وصف المدرس") },
+                                            minLines = 1,
+                                            maxLines = 3,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            TextButton(onClick = {
+                                                coverTargetCourse = item
+                                                courseCoverPicker.launch("image/*")
+                                            }) {
+                                                Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("غيّر الغلاف")
+                                            }
+                                            Spacer(Modifier.weight(1f))
+                                            TextButton(onClick = { editingId = null }) { Text("إلغاء") }
+                                            Button(
+                                                onClick = {
+                                                    pending = true
+                                                    onRenameCourse(item, editingText, editingDescription, editingTeacher, editingTeacherBio)
+                                                    editingId = null
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) { Text("حفظ") }
                                         }
-                                        TextButton(onClick = {
-                                            pending = true
-                                            onRenameCourse(item, editingText, editingDescription, editingTeacher, editingTeacherBio)
-                                            editingId = null
-                                        }) { Text("حفظ") }
                                     } else {
-                                        IconButton(onClick = {
-                                            pending = true
-                                            onMoveCourse(item, true)
-                                        }) {
-                                            Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = {
+                                                    pending = true
+                                                    onMoveCourse(item, true)
+                                                },
+                                            ) {
+                                                Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = {
+                                                    pending = true
+                                                    onMoveCourse(item, false)
+                                                },
+                                            ) {
+                                                Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = {
+                                                    editingId = item.id
+                                                    editingText = item.title
+                                                    editingDescription = item.description
+                                                    editingTeacher = item.teacherName
+                                                    editingTeacherBio = item.teacherBio
+                                                },
+                                            ) {
+                                                Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = { pendingDeleteCourse = item },
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Delete,
+                                                    contentDescription = "حذف",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
                                         }
-                                        IconButton(onClick = {
-                                            pending = true
-                                            onMoveCourse(item, false)
-                                        }) {
-                                            Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(onClick = {
-                                            editingId = item.id
-                                            editingText = item.title
-                                            editingDescription = item.description
-                                            editingTeacher = item.teacherName
-                                            editingTeacherBio = item.teacherBio
-                                        }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
-                                        }
-                                        IconButton(onClick = { pendingDeleteCourse = item }) {
-                                            Icon(
-                                                Icons.Filled.Delete,
-                                                contentDescription = "حذف",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        TextButton(onClick = { selectedCourseId = item.id }) { Text("افتح") }
                                     }
                                 }
                             }
@@ -778,67 +858,155 @@ fun VideoUnitsAdminSheet(
                                 ) { Text("ضيف") }
                             }
                         }
-                        items(units.filter { it.courseId == course.id }.sortedBy { it.order }, key = { it.id }) { item ->
+                        val courseUnitsList = units.filter { it.courseId == course.id }.sortedBy { it.order }
+                        if (courseUnitsList.isEmpty()) {
+                            item(key = "units_empty_hint") {
+                                Text(
+                                    text = "لسه مفيش وحدات في الكورس ده. اكتب اسم وحدة فوق واضغط «ضيف».",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        items(courseUnitsList, key = { it.id }) { item ->
                             Card(
                                 shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    if (editingId == item.id) {
-                                        OutlinedTextField(
-                                            value = editingText,
-                                            onValueChange = { editingText = it },
-                                            singleLine = true,
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        TextButton(onClick = {
-                                            pending = true
-                                            onRenameUnit(item, editingText)
-                                            editingId = null
-                                        }) { Text("حفظ") }
-                                    } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(10.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                modifier = Modifier.fillMaxSize(),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = "${courseUnitsList.indexOf(item) + 1}",
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                            Text(
-                                                "${videos.count { it.unitId == item.id }} درس",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                            if (editingId == item.id) {
+                                                OutlinedTextField(
+                                                    value = editingText,
+                                                    onValueChange = { editingText = it },
+                                                    singleLine = true,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = item.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${videos.count { it.unitId == item.id }} درس",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
-                                        IconButton(onClick = {
-                                            pending = true
-                                            onMoveUnit(item, true)
-                                        }) {
-                                            Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
+                                        if (editingId != item.id) {
+                                            Surface(
+                                                onClick = { selectedUnitId = item.id },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            ) {
+                                                Text(
+                                                    text = "الدروس",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                )
+                                            }
                                         }
-                                        IconButton(onClick = {
-                                            pending = true
-                                            onMoveUnit(item, false)
-                                        }) {
-                                            Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
+                                    }
+                                    if (editingId == item.id) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Spacer(Modifier.weight(1f))
+                                            TextButton(onClick = { editingId = null }) { Text("إلغاء") }
+                                            Button(
+                                                onClick = {
+                                                    pending = true
+                                                    onRenameUnit(item, editingText)
+                                                    editingId = null
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                            ) { Text("حفظ") }
                                         }
-                                        IconButton(onClick = {
-                                            editingId = item.id
-                                            editingText = item.title
-                                        }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = {
+                                                    pending = true
+                                                    onMoveUnit(item, true)
+                                                },
+                                            ) {
+                                                Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = {
+                                                    pending = true
+                                                    onMoveUnit(item, false)
+                                                },
+                                            ) {
+                                                Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = {
+                                                    editingId = item.id
+                                                    editingText = item.title
+                                                },
+                                            ) {
+                                                Icon(Icons.Filled.Edit, contentDescription = "تعديل", modifier = Modifier.size(18.dp))
+                                            }
+                                            IconButton(
+                                                modifier = Modifier.size(38.dp),
+                                                onClick = { pendingDeleteUnit = item },
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Delete,
+                                                    contentDescription = "حذف",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
                                         }
-                                        IconButton(onClick = { pendingDeleteUnit = item }) {
-                                            Icon(
-                                                Icons.Filled.Delete,
-                                                contentDescription = "حذف",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        TextButton(onClick = { selectedUnitId = item.id }) {
-                                            Text("＋ ضيف درس")
-                                        }
-                                        TextButton(onClick = { selectedUnitId = item.id }) { Text("الدروس") }
                                     }
                                 }
                             }
@@ -854,49 +1022,56 @@ fun VideoUnitsAdminSheet(
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                 )
-                                OutlinedTextField(
-                                    value = newLessonTitle,
-                                    onValueChange = { newLessonTitle = it },
-                                    label = { Text("اسم الدرس") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = newLessonUrl,
-                                    onValueChange = { newLessonUrl = it },
-                                    label = { Text("رابط الفيديو (يوتيوب أو رابط مباشر)") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = newLessonDuration,
-                                    onValueChange = { newLessonDuration = it },
-                                    label = { Text("المدة (اختياري)") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Button(
-                                    onClick = {
+                                LessonAddFields(
+                                    title = newLessonTitle,
+                                    onTitleChange = { newLessonTitle = it },
+                                    url = newLessonUrl,
+                                    onUrlChange = { newLessonUrl = it },
+                                    duration = newLessonDuration,
+                                    onDurationChange = { newLessonDuration = it },
+                                    inputMode = lessonInputMode,
+                                    onInputModeChange = { if (!isUploading) lessonInputMode = it },
+                                    pickedName = pickedLessonName,
+                                    onPickFile = { lessonVideoPicker.launch(arrayOf("video/*")) },
+                                    isUploading = isUploading,
+                                    uploadProgress = uploadProgress,
+                                    uploadStatusLabel = uploadStatusLabel,
+                                    canSubmit = newLessonTitle.trim().length >= 2 &&
+                                        if (lessonInputMode == 0) newLessonUrl.isNotBlank() else pickedLessonUri != null,
+                                    submitLabel = "إضافة الفيديو",
+                                    onSubmit = {
                                         pending = true
-                                        onAddLessonToUnit(
-                                            course,
-                                            unit,
-                                            newLessonTitle,
-                                            newLessonUrl,
-                                            newLessonDuration,
-                                        )
-                                        newLessonTitle = ""
-                                        newLessonUrl = ""
-                                        newLessonDuration = ""
+                                        if (lessonInputMode == 1) {
+                                            val uri = pickedLessonUri
+                                            if (uri != null) {
+                                                onUploadLessonToUnit(
+                                                    course,
+                                                    unit,
+                                                    newLessonTitle,
+                                                    uri,
+                                                    pickedLessonName,
+                                                    pickedLessonMime,
+                                                    newLessonDuration,
+                                                )
+                                                newLessonTitle = ""
+                                                newLessonDuration = ""
+                                                pickedLessonUri = null
+                                                pickedLessonName = ""
+                                            }
+                                        } else {
+                                            onAddLessonToUnit(
+                                                course,
+                                                unit,
+                                                newLessonTitle,
+                                                newLessonUrl,
+                                                newLessonDuration,
+                                            )
+                                            newLessonTitle = ""
+                                            newLessonUrl = ""
+                                            newLessonDuration = ""
+                                        }
                                     },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp),
-                                ) { Text("إضافة الفيديو") }
+                                )
                             }
                         }
                         val lessons = videos.filter { it.unitId == unit.id }
@@ -995,6 +1170,185 @@ fun VideoUnitsAdminSheet(
             },
         )
     }
+}
+
+@Composable
+private fun LessonAddFields(
+    title: String,
+    onTitleChange: (String) -> Unit,
+    url: String,
+    onUrlChange: (String) -> Unit,
+    duration: String,
+    onDurationChange: (String) -> Unit,
+    inputMode: Int,
+    onInputModeChange: (Int) -> Unit,
+    pickedName: String,
+    onPickFile: () -> Unit,
+    isUploading: Boolean,
+    uploadProgress: Float?,
+    uploadStatusLabel: String,
+    canSubmit: Boolean,
+    submitLabel: String,
+    onSubmit: () -> Unit,
+    helperText: String? = null,
+) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = title,
+            onValueChange = onTitleChange,
+            label = { Text("اسم الدرس") },
+            singleLine = true,
+            enabled = !isUploading,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        // اختيار طريقة الإضافة: رابط يوتيوب/مباشر أو رفع ملف من الجهاز.
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val modes = listOf(
+                    0 to "رابط فيديو",
+                    1 to "رفع من الجهاز",
+                )
+                modes.forEach { (mode, label) ->
+                    val active = inputMode == mode
+                    Surface(
+                        onClick = { onInputModeChange(mode) },
+                        enabled = !isUploading,
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(vertical = 9.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (mode == 0) Icons.Filled.Link else Icons.Filled.CloudUpload,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+        if (inputMode == 0) {
+            OutlinedTextField(
+                value = url,
+                onValueChange = onUrlChange,
+                label = { Text("رابط الفيديو (يوتيوب أو رابط مباشر)") },
+                placeholder = { Text("https://youtu.be/... أو https://.../video.mp4") },
+                leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
+                singleLine = true,
+                enabled = !isUploading,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            OutlinedButton(
+                onClick = onPickFile,
+                enabled = !isUploading,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp),
+            ) {
+                Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = pickedName.ifBlank { "اختار فيديو من الجهاز (حتى 50 ميجا)" },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = "الملف المختار بيترفع ويتشغّل زي أي درس برابط. أقصى حجم 50 ميجا.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedTextField(
+            value = duration,
+            onValueChange = onDurationChange,
+            label = { Text("المدة (اختياري، مثل 15:30)") },
+            singleLine = true,
+            enabled = !isUploading,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (isUploading) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = uploadStatusLabel.ifBlank { "جاري رفع الفيديو..." },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val progress = uploadProgress
+                if (progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                    )
+                }
+            }
+        }
+        Button(
+            onClick = onSubmit,
+            enabled = canSubmit && !isUploading,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
+        ) {
+            Text(if (isUploading) "جاري الرفع..." else submitLabel, fontWeight = FontWeight.Bold)
+        }
+        if (!helperText.isNullOrBlank()) {
+            Text(
+                text = helperText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun resolvePickedVideoName(context: android.content.Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "video.mp4"
 }
 
 @Composable

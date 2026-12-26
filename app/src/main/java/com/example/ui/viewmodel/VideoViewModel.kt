@@ -296,6 +296,11 @@ class VideoViewModel(
             notify("درس: حط رابط الفيديو الأول.")
             return
         }
+        val ytIdPreview = YouTubeUrlHelper.extractVideoId(url)
+        if (ytIdPreview.isNullOrBlank() && !SafeUrl.isSafeHttpUrl(url)) {
+            notify("درس: حط رابط يوتيوب صالح أو رابط فيديو مباشر يبدأ بـ https://")
+            return
+        }
         viewModelScope.launch {
             val youtubeId = YouTubeUrlHelper.extractVideoId(url)
             val sourceType = if (!youtubeId.isNullOrBlank()) "YOUTUBE" else "DIRECT_URL"
@@ -335,6 +340,106 @@ class VideoViewModel(
             repository.setLessonPlacement(videoId, unit.id, order)
                 .onSuccess { notify("درس: اتضاف «$cleanTitle» جوه ${unit.title}.") }
                 .onFailure { notify(userMessage(it, "الدرس اتعمل بس مش اتنقل للوحدة.", "درس")) }
+        }
+    }
+
+    /**
+     * إضافة درس جديد جوه وحدة برفع فيديو من جهاز الأدمن (حتى 50 ميجا).
+     * بيمر بنفس مسار الرابط: يرفع الملف، يعمل الدرس، وبعدين يربطه بالوحدة.
+     */
+    fun addUploadedLessonToUnit(
+        context: Context,
+        course: VideoCourse,
+        unit: VideoUnit,
+        title: String,
+        uri: Uri,
+        displayName: String,
+        mimeType: String,
+        durationLabel: String,
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.length < 2) {
+            notify("درس: اكتب اسم الدرس (حرفين على الأقل).")
+            return
+        }
+        viewModelScope.launch {
+            _isUploading.value = true
+            _uploadProgress.value = 0f
+            _uploadStatusLabel.value = "جاري تجهيز ورفع الفيديو..."
+            val uploadResult = blobRepository.uploadUri(
+                context = context,
+                uri = uri,
+                kind = "VIDEO",
+                displayName = displayName.ifBlank { "video.mp4" },
+                mime = mimeType.ifBlank { "video/mp4" },
+                onProgress = { done, total ->
+                    if (total > 0) {
+                        _uploadProgress.value = done.toFloat() / total.toFloat()
+                        _uploadStatusLabel.value = "جاري رفع الفيديو... ($done / $total)"
+                    }
+                },
+            )
+            val blob = uploadResult.getOrNull()
+            if (uploadResult.isFailure || blob == null) {
+                _isUploading.value = false
+                _uploadProgress.value = null
+                _uploadStatusLabel.value = ""
+                notify(
+                    userMessage(
+                        uploadResult.exceptionOrNull() ?: IllegalStateException("فشل رفع الفيديو."),
+                        "فشل رفع الفيديو. اتأكد إن الحجم أقل من 50 ميجابايت أو استخدم رابط يوتيوب.",
+                        "درس",
+                    ),
+                )
+                return@launch
+            }
+            _uploadStatusLabel.value = "جاري حفظ بيانات الفيديو..."
+            val created = try {
+                withTimeout(30_000) {
+                    repository.createOrUpdateVideo(
+                        title = cleanTitle,
+                        subject = course.subject.ifBlank { "عام" },
+                        grade = "تانية بكالوريا",
+                        term = "الترم الأول",
+                        description = "",
+                        sourceType = "UPLOADED",
+                        videoUrl = "",
+                        videoBlobId = blob.blobId,
+                        youtubeId = null,
+                        thumbnailUrl = null,
+                        fileSizeLabel = FileBlobRepository.formatBytes(blob.sizeBytes),
+                        durationLabel = durationLabel.trim(),
+                        published = true,
+                        createdByName = "المدرس",
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                _isUploading.value = false
+                _uploadProgress.value = null
+                _uploadStatusLabel.value = ""
+                runCatching { blobRepository.deleteBlob(blob.blobId) }
+                notify("درس: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
+                return@launch
+            }
+            _isUploading.value = false
+            _uploadProgress.value = null
+            _uploadStatusLabel.value = ""
+            val videoId = created.getOrNull()
+            if (created.isFailure || videoId.isNullOrBlank()) {
+                runCatching { blobRepository.deleteBlob(blob.blobId) }
+                notify(
+                    userMessage(
+                        created.exceptionOrNull() ?: IllegalStateException("فشل حفظ الدرس."),
+                        "تم رفع الملف لكن تعذر حفظ بيانات الفيديو.",
+                        "درس",
+                    ),
+                )
+                return@launch
+            }
+            val order = currentVideos().count { it.unitId.orEmpty() == unit.id }
+            repository.setLessonPlacement(videoId, unit.id, order)
+                .onSuccess { notify("درس: اتضاف «$cleanTitle» جوه ${unit.title}.") }
+                .onFailure { notify(userMessage(it, "الفيديو اترفع بس مش اتنقل للوحدة.", "درس")) }
         }
     }
 
@@ -446,15 +551,32 @@ class VideoViewModel(
         observeJob?.cancel()
         _videosState.value = UiState.Loading
         observeJob = viewModelScope.launch {
-            repository.observeVideos(isAdmin = isAdmin, currentUserId = currentUserId)
-                .catch { e ->
+            var attempt = 0
+            var hasData = false
+            while (isActive) {
+                var failure: Throwable? = null
+                try {
+                    repository.observeVideos(isAdmin = isAdmin, currentUserId = currentUserId)
+                        .collect { list ->
+                            _videosState.value = UiState.Success(list)
+                            hasData = true
+                            attempt = 0
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    failure = e
+                }
+                // الـlistener وقف (نت/توكن/صلاحيات): لو معندناش بيانات نعرض الخطأ،
+                // وفي الحالتين نرجع نحاول لوحدنا بتباعد متزايد بدل ما الشاشة تفضل واقفة.
+                if (failure != null && !hasData) {
                     _videosState.value = UiState.Error(
-                        userMessage(e, "تعذر تحميل قائمة الفيديوهات حالياً.", "درس"),
+                        userMessage(failure, "تعذر تحميل قائمة الفيديوهات حالياً.", "درس"),
                     )
                 }
-                .collect { list ->
-                    _videosState.value = UiState.Success(list)
-                }
+                attempt = (attempt + 1).coerceAtMost(5)
+                delay(minOf(30_000L, 1_000L * (1L shl attempt)))
+            }
         }
     }
 
@@ -707,9 +829,14 @@ class VideoViewModel(
         }
     }
 
-    /** ترتيب الوحدات: بيبدّل مكان الوحدة مع اللي قبلها/بعدها جوه نفس المادة. */
+    /** ترتيب الوحدات: بيبدّل مكان الوحدة مع اللي قبلها/بعدها جوه نفس الكورس (أو المادة للوحدات القديمة). */
     fun moveUnit(unit: VideoUnit, up: Boolean) {
-        val siblings = _units.value.filter { it.subject == unit.subject }.sortedBy { it.order }
+        val siblings = _units.value
+            .filter {
+                if (unit.courseId.isNotBlank()) it.courseId == unit.courseId
+                else it.courseId.isBlank() && it.subject == unit.subject
+            }
+            .sortedBy { it.order }
         val index = siblings.indexOfFirst { it.id == unit.id }
         val target = if (up) index - 1 else index + 1
         if (index < 0 || target !in siblings.indices) return

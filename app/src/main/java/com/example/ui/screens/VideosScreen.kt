@@ -173,6 +173,7 @@ fun VideosScreen(
     onMoveLesson: (StudyVideo, Boolean) -> Unit = { _, _ -> },
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit = { _, _ -> },
     onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onAddUploadedLessonToUnit: (VideoCourse, VideoUnit, String, Context, Uri, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onUpdateVideo: (
         StudyVideo,
         VideoAdminApi.VideoEdit,
@@ -260,7 +261,7 @@ fun VideosScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Hero Banner
-            item {
+            item(key = "videos_hero") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -317,13 +318,32 @@ fun VideosScreen(
                         ) {
                             // إدارة الوحدات والدروس — للأدمن بس.
                             if (isAdmin) {
-                                OutlinedButton(
+                                Surface(
                                     onClick = { showUnitsAdmin = true },
-                                    modifier = Modifier.testTag("manage_units_button"),
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color.White,
+                                    contentColor = MaterialTheme.colorScheme.primary,
+                                    shadowElevation = 2.dp,
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .testTag("manage_units_button"),
                                 ) {
-                                    Icon(Icons.Filled.FilterList, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("الوحدات")
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.FilterList,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                        Text(
+                                            text = "الوحدات",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
                                 }
                             }
                             val totalCount = (videosState as? UiState.Success)?.data?.size ?: 0
@@ -345,7 +365,7 @@ fun VideosScreen(
             }
 
             // Search Bar + Filter Toggle
-            item {
+            item(key = "videos_search") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -400,7 +420,7 @@ fun VideosScreen(
             }
 
             // Subject Chips (always visible)
-            item {
+            item(key = "videos_subject_chips") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -420,7 +440,7 @@ fun VideosScreen(
             }
 
             // Collapsible Grade & Term Filters
-            item {
+            item(key = "videos_filters") {
                 AnimatedVisibility(visible = showFilters) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -478,7 +498,7 @@ fun VideosScreen(
             // Video Feed Content
             when (videosState) {
                 is UiState.Loading -> {
-                    item {
+                    item(key = "videos_loading") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -501,7 +521,7 @@ fun VideosScreen(
                 }
 
                 is UiState.Error -> {
-                    item {
+                    item(key = "videos_error") {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -572,7 +592,7 @@ fun VideosScreen(
                         }
                     }
                     if (continueList.isNotEmpty()) {
-                        item {
+                        item(key = "videos_continue") {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -732,6 +752,8 @@ fun VideosScreen(
                                         coverData = item.coverData,
                                         coverKey = item.id,
                                         subtitle = item.subject,
+                                        unitCount = courseUnits.size,
+                                        teacherName = item.teacherName,
                                         onClick = { selectedCourseId = item.id },
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
@@ -858,7 +880,45 @@ fun VideosScreen(
                                         }
                                     }
                                 } else {
-                                    groupVideosByUnit(courseVideos, courseUnits).forEach { (unit, lessons) ->
+                                    // الوحدات الفاضية بتظهر برضه عشان الطالب يشوف هيكل الكورس،
+                                    // وأي دروس مش مربوطة بوحدة بتنزل تحت «دروس من غير وحدة».
+                                    val grouped = groupVideosByUnit(courseVideos, courseUnits)
+                                    val shownUnitIds = grouped.mapNotNull { it.first?.id }.toSet()
+                                    val emptyUnits = courseUnits
+                                        .filter { it.id !in shownUnitIds }
+                                        .map { it to emptyList<StudyVideo>() }
+                                    val allGroups = grouped + emptyUnits
+                                    if (allGroups.isEmpty()) {
+                                        item(key = "course_empty") {
+                                            Surface(
+                                                shape = RoundedCornerShape(18.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(20.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "لسه مفيش دروس في الكورس ده",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    Text(
+                                                        text = "لو في فلتر أو بحث شغال جرّب تمسحه، أو ارجع للكورسات تاني.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    allGroups.forEach { (unit, lessons) ->
                                         val unitKey = unit?.id ?: "loose"
                                         val expanded = expandedUnitKey == unitKey
                                         item(key = "unit_$unitKey") {
@@ -872,19 +932,32 @@ fun VideosScreen(
                                             )
                                         }
                                         if (expanded) {
-                                            itemsIndexed(lessons, key = { _, video -> video.id }) { index, video ->
-                                                val progress = progressMap[video.id]
-                                                LessonListRow(
-                                                    index = index + 1,
-                                                    title = video.title,
-                                                    durationLabel = video.durationLabel,
-                                                    progressLabel = if (progress != null && progress.canResume) {
-                                                        "وقفت عند ${formatVideoTime(progress.positionMs)}"
-                                                    } else {
-                                                        ""
-                                                    },
-                                                    onClick = { activeVideo = video },
-                                                )
+                                            if (lessons.isEmpty()) {
+                                                item(key = "unit_empty_$unitKey") {
+                                                    Text(
+                                                        text = "لسه مفيش دروس اتضافت في الوحدة دي.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 24.dp, vertical = 6.dp),
+                                                    )
+                                                }
+                                            } else {
+                                                itemsIndexed(lessons, key = { _, video -> video.id }) { index, video ->
+                                                    val progress = progressMap[video.id]
+                                                    LessonListRow(
+                                                        index = index + 1,
+                                                        title = video.title,
+                                                        durationLabel = video.durationLabel,
+                                                        progressLabel = if (progress != null && progress.canResume) {
+                                                            "وقفت عند ${formatVideoTime(progress.positionMs)}"
+                                                        } else {
+                                                            ""
+                                                        },
+                                                        onClick = { activeVideo = video },
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1024,6 +1097,12 @@ fun VideosScreen(
             onMoveLesson = onMoveLesson,
             onMoveLessonToUnit = onMoveLessonToUnit,
             onAddLessonToUnit = onAddLessonToUnit,
+            onUploadLessonToUnit = { targetCourse, targetUnit, title, uri, displayName, mime, duration ->
+                onAddUploadedLessonToUnit(targetCourse, targetUnit, title, context, uri, displayName, mime, duration)
+            },
+            isUploading = isUploading,
+            uploadProgress = uploadProgress,
+            uploadStatusLabel = uploadStatusLabel,
             onDismiss = { showUnitsAdmin = false },
             message = sheetMessage,
             loadError = coursesLoadError,

@@ -797,6 +797,9 @@ fun AppRoot(
                     onAddLessonToUnit = { course, unit, title, url, duration ->
                         videoViewModel.addLessonToUnit(course, unit, title, url, duration)
                     },
+                    onAddUploadedLessonToUnit = { course, unit, title, ctx, uri, name, mime, duration ->
+                        videoViewModel.addUploadedLessonToUnit(ctx, course, unit, title, uri, name, mime, duration)
+                    },
                     onUpdateVideo = { video, edit, cover, removeCover, onComplete ->
                         videoViewModel.updateVideoDetails(video, edit, cover, removeCover, onComplete)
                     },
