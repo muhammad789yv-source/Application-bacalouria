@@ -207,6 +207,7 @@ jobs:
           EditVideoDialog.kt|app/src/main/java/com/example/ui/screens/EditVideoDialog.kt
           VideoSubjectsStore.kt|app/src/main/java/com/example/utils/VideoSubjectsStore.kt
           VideoAdminApi.kt|app/src/main/java/com/example/data/VideoAdminApi.kt
+          CoverImageEncoder.kt|app/src/main/java/com/example/utils/CoverImageEncoder.kt
           GradeHistoryStore.kt|app/src/main/java/com/example/utils/GradeHistoryStore.kt
           LocalAvatarStore.kt|app/src/main/java/com/example/utils/LocalAvatarStore.kt
           "
