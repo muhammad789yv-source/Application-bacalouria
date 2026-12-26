@@ -38,9 +38,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import com.example.utils.FocusTimerStore
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,61 +65,19 @@ fun FocusTimerScreen(
     var selectedMinutes by remember { mutableIntStateOf(25) }
     var remainingSeconds by remember(selectedMinutes) { mutableIntStateOf(selectedMinutes * 60) }
     var isRunning by remember { mutableStateOf(false) }
-    // وقت النهاية المطلق: هو المصدر الوحيد للحقيقة، والعدّاد بيتحسب منه.
-    var endAtMs by remember { mutableLongStateOf(0L) }
-    val timerContext = LocalContext.current
     var selectedSubject by remember(initialSubject) {
         mutableStateOf(initialSubject ?: BaccalaureateDefaults.subjects.first())
     }
     var lessonTitle by remember(initialLessonTitle) { mutableStateOf(initialLessonTitle.orEmpty()) }
 
-    // استرجاع المؤقت بعد ما التطبيق يتقفل أو يرجع من الخلفية.
-    LaunchedEffect(Unit) {
-        val saved = FocusTimerStore.load(timerContext) ?: return@LaunchedEffect
-        selectedMinutes = saved.minutes
-        if (saved.subject.isNotBlank()) selectedSubject = saved.subject
-        if (saved.lesson.isNotBlank()) lessonTitle = saved.lesson
-        if (saved.running) {
-            val left = ((saved.endAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-            endAtMs = saved.endAtMs
-            remainingSeconds = left.toInt()
-            isRunning = left > 0L
-            if (left == 0L) {
-                FocusTimerStore.clear(timerContext)
-                remainingSeconds = saved.minutes * 60
-            }
-        }
-    }
-
-    // العدّاد بيتحسب من endAtMs كل نص ثانية، مش من عدّاد جوه الجلسة.
-    // أي تغيير في المادة أو الدرس أو المدة أثناء التشغيل بيتحفظ فورًا.
-    LaunchedEffect(selectedSubject, lessonTitle, selectedMinutes) {
-        if (!isRunning || endAtMs <= 0L) return@LaunchedEffect
-        FocusTimerStore.save(
-            timerContext,
-            FocusTimerStore.State(
-                endAtMs = endAtMs,
-                minutes = selectedMinutes,
-                running = true,
-                subject = selectedSubject,
-                lesson = lessonTitle,
-            ),
-        )
-    }
-
-    LaunchedEffect(isRunning, endAtMs) {
-        if (!isRunning) return@LaunchedEffect
-        while (isRunning) {
-            val left = ((endAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
-            remainingSeconds = left.toInt()
-            if (left <= 0L) {
-                isRunning = false
-                FocusTimerStore.clear(timerContext)
-                onCompleteSession(selectedSubject, selectedMinutes.toLong(), lessonTitle.ifBlank { null })
-                remainingSeconds = selectedMinutes * 60
-                break
-            }
-            delay(500L)
+    LaunchedEffect(isRunning, remainingSeconds) {
+        if (isRunning && remainingSeconds > 0) {
+            delay(1000L)
+            remainingSeconds--
+        } else if (isRunning && remainingSeconds == 0) {
+            isRunning = false
+            onCompleteSession(selectedSubject, selectedMinutes.toLong(), lessonTitle.ifBlank { null })
+            remainingSeconds = selectedMinutes * 60
         }
     }
 
@@ -225,7 +180,6 @@ fun FocusTimerScreen(
                                     selected = selectedMinutes == preset,
                                     onClick = {
                                         isRunning = false
-                                        FocusTimerStore.clear(timerContext)
                                         selectedMinutes = preset
                                         remainingSeconds = preset * 60
                                     },
@@ -249,36 +203,7 @@ fun FocusTimerScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Button(
-                                onClick = {
-                                    if (isRunning) {
-                                        isRunning = false
-                                        FocusTimerStore.save(
-                                            timerContext,
-                                            FocusTimerStore.State(
-                                                endAtMs = endAtMs,
-                                                minutes = selectedMinutes,
-                                                running = false,
-                                                subject = selectedSubject,
-                                                lesson = lessonTitle,
-                                            ),
-                                        )
-                                    } else {
-                                        val start = System.currentTimeMillis() +
-                                            remainingSeconds.coerceAtLeast(1) * 1000L
-                                        endAtMs = start
-                                        isRunning = true
-                                        FocusTimerStore.save(
-                                            timerContext,
-                                            FocusTimerStore.State(
-                                                endAtMs = start,
-                                                minutes = selectedMinutes,
-                                                running = true,
-                                                subject = selectedSubject,
-                                                lesson = lessonTitle,
-                                            ),
-                                        )
-                                    }
-                                },
+                                onClick = { isRunning = !isRunning },
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(52.dp)
@@ -295,7 +220,6 @@ fun FocusTimerScreen(
                             OutlinedButton(
                                 onClick = {
                                     isRunning = false
-                                    FocusTimerStore.clear(timerContext)
                                     remainingSeconds = selectedMinutes * 60
                                 },
                                 modifier = Modifier.height(52.dp),

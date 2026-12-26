@@ -721,14 +721,7 @@ class AppRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            // محاولة تانية: خطأ شبكة عابر مايخليش الأدمن يخسر أزرار الإدارة.
-            try {
-                db.collection("admins").document(userId).get().await().exists()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                false
-            }
+            false
         }
     }
 

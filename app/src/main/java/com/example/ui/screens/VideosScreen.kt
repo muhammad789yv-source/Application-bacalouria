@@ -72,7 +72,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -198,20 +197,13 @@ fun VideosScreen(
     var editingVideo by remember { mutableStateOf<StudyVideo?>(null) }
     // null = قايمة الكورسات، وإلا اسم المادة اللي فاتحة جواها الوحدات والدروس.
     var selectedCourse by remember { mutableStateOf<String?>(null) }
-    var selectedCourseId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedCourseId by remember { mutableStateOf<String?>(null) }
     // تصميم شاشة الكورس: قسم ظاهر (الوحدات / عن الكورس) ووحدة مفتوحة.
-    var courseSection by rememberSaveable { mutableStateOf(0) }
-    var expandedUnitKey by rememberSaveable { mutableStateOf<String?>(null) }
-    // لما الكورس يتغيّر: نبدأ من قسم الوحدات.
+    var courseSection by remember { mutableStateOf(0) }
+    var expandedUnitKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedCourseId) {
         courseSection = 0
-        expandedUnitKey = null
-    }
-    // أول ما وحدات الكورس توصل (أو تتغير): نفتح أول وحدة لو مفيش وحدة مفتوحة.
-    LaunchedEffect(selectedCourseId, units.size) {
-        if (expandedUnitKey == null) {
-            expandedUnitKey = units.firstOrNull { it.courseId == selectedCourseId }?.id
-        }
+        expandedUnitKey = units.firstOrNull { it.courseId == selectedCourseId }?.id
     }
     var showUnitsAdmin by remember { mutableStateOf(false) }
     var savingEdit by remember { mutableStateOf(false) }
@@ -540,7 +532,90 @@ fun VideosScreen(
                         matchesQuery && matchesSubject && matchesGrade && matchesTerm
                     }
 
-
+                    val continueList = if (searchQuery.isBlank() && selectedSubject == "الكل" && selectedGrade == "الكل" && selectedTerm == "الكل") {
+                        videosState.data
+                            .mapNotNull { v -> progressMap[v.id]?.takeIf { it.canResume }?.let { v to it } }
+                            .sortedByDescending { it.second.updatedAtMs }
+                            .take(6)
+                    } else {
+                        emptyList()
+                    }
+                    val resumeEntry = lastWatched?.takeIf {
+                        searchQuery.isBlank() && selectedSubject == "الكل" &&
+                            selectedGrade == "الكل" && selectedTerm == "الكل"
+                    }
+                    val resumeVideo = resumeEntry?.let { entry ->
+                        videosState.data.firstOrNull { it.id == entry.videoId }
+                    }
+                    if (resumeEntry != null && resumeVideo != null) {
+                        val resumeCourse = courses.firstOrNull { it.id == resumeEntry.courseId }
+                        item(key = "last_watched_card") {
+                            LastWatchedCard(
+                                entry = resumeEntry,
+                                positionMs = progressMap[resumeVideo.id]?.positionMs ?: 0L,
+                                courseCoverUrl = resumeCourse?.coverUrl.orEmpty(),
+                                courseCoverData = resumeCourse?.coverData.orEmpty(),
+                                onOpen = { activeVideo = resumeVideo },
+                            )
+                        }
+                    }
+                    if (continueList.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Restore,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "متابعة المشاهدة",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    items(continueList, key = { "resume_${it.first.id}" }) { (vid, prog) ->
+                                        Surface(
+                                            onClick = { activeVideo = vid },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                            modifier = Modifier.width(230.dp),
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = vid.title,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "استئناف من ${formatVideoTime(prog.positionMs)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                LinearProgressIndicator(
+                                                    progress = { prog.progressFraction },
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     if (filtered.isEmpty()) {
                         item {

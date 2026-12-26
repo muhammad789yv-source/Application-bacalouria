@@ -254,8 +254,8 @@ fun ControlPanelScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 140.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // مدخل إدارة كورسات الفيديوهات: للأدمن فقط.
-            if (isAdmin) item {
+            // مدخل إدارة كورسات الفيديوهات: وحدات ودروس وترتيب.
+            item {
                 Surface(
                     onClick = { showVideoUnitsAdmin = true },
                     shape = RoundedCornerShape(18.dp),

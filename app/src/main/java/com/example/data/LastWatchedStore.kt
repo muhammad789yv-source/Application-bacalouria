@@ -58,15 +58,9 @@ object LastWatchedStore {
     }
 
     /** بيتنادى أول ما درس يتفتح. الفشل هنا مش بيوقف المشاهدة. */
-    // آخر درس اتحفظ ووقته — عشان ما نكتبش نفس الدرس كل مرة يتفتح فيها.
-    private var lastSavedId: String? = null
-    private var lastSavedAtMs: Long = 0L
-
     suspend fun save(video: StudyVideo, courseId: String, coverUrl: String) {
         val uid = uidOrNull() ?: return
         if (video.id.isBlank()) return
-        val now = System.currentTimeMillis()
-        if (video.id == lastSavedId && now - lastSavedAtMs < 60_000L) return
         val payload = mapOf(
             "videoId" to video.id,
             "title" to video.title,
@@ -75,8 +69,6 @@ object LastWatchedStore {
             "coverUrl" to coverUrl,
             "updatedAtMs" to System.currentTimeMillis(),
         )
-        lastSavedId = video.id
-        lastSavedAtMs = now
         try {
             userDoc(uid)
                 .set(mapOf(FIELD to payload), SetOptions.merge())
@@ -85,24 +77,6 @@ object LastWatchedStore {
             throw e
         } catch (e: Exception) {
             // تجاهل: الحفظ مش حرج، والشاشة بتكمّل عادي.
-        }
-    }
-
-    /** بيمسح آخر مشاهدة لو كانت لنفس الدرس اللي اتحذف. */
-    suspend fun clearIf(videoId: String) {
-        val uid = uidOrNull() ?: return
-        if (videoId.isBlank()) return
-        try {
-            val snapshot = userDoc(uid).get().await()
-            val raw = snapshot.get(FIELD) as? Map<*, *> ?: return
-            if ((raw["videoId"] as? String) != videoId) return
-            userDoc(uid).update(FIELD, com.google.firebase.firestore.FieldValue.delete()).await()
-            lastSavedId = null
-            lastSavedAtMs = 0L
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // مش حرج
         }
     }
 }
