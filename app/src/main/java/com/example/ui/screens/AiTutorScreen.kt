@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.filled.Grading
 import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -96,6 +97,7 @@ import com.example.data.AiConversation
 import com.example.data.AiStudyMode
 import com.example.data.BaccalaureateDefaults
 import com.example.data.ChatMessage
+import com.example.data.EssayGrade
 import com.example.data.Flashcard
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
@@ -123,6 +125,7 @@ fun AiTutorScreen(
     quizState: UiState<List<QuizQuestion>>?,
     flashcardsState: UiState<List<Flashcard>>?,
     summaryState: UiState<String>?,
+    gradeState: UiState<EssayGrade>? = null,
     prefilledSubject: String?,
     prefilledTopic: String?,
     prefilledChatPrompt: String? = null,
@@ -142,6 +145,8 @@ fun AiTutorScreen(
     onGenerateQuiz: (subject: String, topic: String, count: Int, difficulty: QuizDifficulty) -> Unit,
     onGenerateFlashcards: (subject: String, topic: String, count: Int) -> Unit,
     onSummarizeLesson: (subject: String, title: String, notes: String) -> Unit,
+    onGradeAnswer: (question: String, keyPoints: List<String>, modelAnswer: String, studentAnswer: String) -> Unit =
+        { _, _, _, _ -> },
     onAddWeakLessonToBacklog: (subject: String, topic: String) -> Unit,
     onNotify: (String) -> Unit,
 ) {
@@ -312,6 +317,7 @@ fun AiTutorScreen(
                     Triple(1, "بطاقات", Icons.Filled.Style),
                     Triple(2, "اختبار", Icons.Filled.Quiz),
                     Triple(3, "ملخص", Icons.Filled.Summarize),
+                    Triple(4, "صحّح", Icons.Filled.Grading),
                 )
                 aiTabs.forEach { (idx, label, icon) ->
                     val active = selectedTab == idx
@@ -380,7 +386,7 @@ fun AiTutorScreen(
                 onGenerate = onGenerateQuiz,
                 onAddWeakLesson = onAddWeakLessonToBacklog,
             )
-            else -> AiSummaryTab(
+            3 -> AiSummaryTab(
                 initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
                 initialTitle = prefilledTopic.orEmpty(),
                 summaryState = summaryState,
@@ -390,6 +396,12 @@ fun AiTutorScreen(
                     onNotify("جاري قراءة الملخص صوتياً...")
                 },
                 onCopied = { onNotify("تم نسخ الملخص الذهبي") },
+            )
+            else -> AiGradeAnswerTab(
+                initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
+                gradeState = gradeState,
+                onGrade = onGradeAnswer,
+                onNotify = onNotify,
             )
         }
     }

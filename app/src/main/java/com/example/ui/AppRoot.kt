@@ -347,6 +347,7 @@ fun AppRoot(
     val isHistoryLoading by aiViewModel.isHistoryLoading.collectAsStateWithLifecycle()
     val quizState by aiViewModel.quizState.collectAsStateWithLifecycle()
     val flashcardsState by aiViewModel.flashcardsState.collectAsStateWithLifecycle()
+    val gradeState by aiViewModel.gradeState.collectAsStateWithLifecycle()
     val summaryState by aiViewModel.summaryState.collectAsStateWithLifecycle()
     val schedulePlanState by aiViewModel.schedulePlanState.collectAsStateWithLifecycle()
     val dailyAdviceState by aiViewModel.dailyAdviceState.collectAsStateWithLifecycle()
@@ -947,6 +948,7 @@ fun AppRoot(
                 quizState = quizState,
                 flashcardsState = flashcardsState,
                 summaryState = summaryState,
+                gradeState = gradeState,
                 prefilledSubject = prefilledSubject,
                 prefilledTopic = prefilledTopic,
                 prefilledChatPrompt = prefilledChatPrompt,
@@ -966,6 +968,9 @@ fun AppRoot(
                 onGenerateQuiz = { subj, topic, count, diff -> aiViewModel.generateQuiz(subj, topic, count, diff) },
                 onGenerateFlashcards = { subj, topic, count -> aiViewModel.generateFlashcards(subj, topic, count) },
                 onSummarizeLesson = { subj, title, notes -> aiViewModel.summarizeLesson(subj, title, notes) },
+                onGradeAnswer = { question, points, modelAnswer, answer ->
+                    aiViewModel.gradeAnswer(question, points, modelAnswer, answer)
+                },
                 onAddWeakLessonToBacklog = { subj, topic ->
                     mainViewModel.addLesson(
                         subject = subj,

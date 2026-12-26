@@ -11,6 +11,7 @@ import com.example.data.AiScheduleSuggestion
 import com.example.data.AiStudyMode
 import com.example.data.BacklogLesson
 import com.example.data.ChatMessage
+import com.example.data.EssayGrade
 import com.example.data.Flashcard
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
@@ -391,6 +392,47 @@ class AiViewModel(
                     _quizState.value = UiState.Error(friendlyAiError(err))
                 }
         }
+    }
+
+    private var gradeJob: Job? = null
+    private val _gradeState = MutableStateFlow<UiState<EssayGrade>?>(null)
+    val gradeState: StateFlow<UiState<EssayGrade>?> = _gradeState.asStateFlow()
+
+    /**
+     * تصحيح إجابة مقالية: بيستخدم gradeEssayAnswer اللي في AiRepository، وبيتخزن
+     * في _gradeState عشان شاشة «صحّح إجابتي» تعرض الدرجة والنقط اللي فاتت.
+     */
+    fun gradeAnswer(
+        question: String,
+        keyPoints: List<String>,
+        modelAnswer: String,
+        studentAnswer: String,
+    ) {
+        val cleanQuestion = question.trim()
+        val cleanAnswer = studentAnswer.trim()
+        if (cleanQuestion.isEmpty()) {
+            _gradeState.value = UiState.Error("اكتب السؤال اللي بتجاوب عليه الأول.")
+            return
+        }
+        if (cleanAnswer.length < 10) {
+            _gradeState.value = UiState.Error("اكتب إجابتك كاملة (١٠ حروف على الأقل) عشان نقدر نصحّحها.")
+            return
+        }
+        _hasUsedAi.value = true
+        gradeJob?.cancel()
+        gradeJob = viewModelScope.launch {
+            _gradeState.value = UiState.Loading
+            aiRepository.gradeEssayAnswer(cleanQuestion, keyPoints, modelAnswer.trim(), cleanAnswer)
+                .onSuccess { _gradeState.value = UiState.Success(it) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _gradeState.value = UiState.Error(friendlyAiError(err))
+                }
+        }
+    }
+
+    fun resetGradeState() {
+        _gradeState.value = null
     }
 
     fun summarizeLesson(subject: String, lessonTitle: String, notes: String) {
