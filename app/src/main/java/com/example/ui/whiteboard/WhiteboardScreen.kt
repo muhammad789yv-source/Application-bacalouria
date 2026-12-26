@@ -25,12 +25,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -79,6 +82,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -189,8 +193,10 @@ fun WhiteboardScreen(
                             val maxDim = 1440
                             val scale = minOf(maxDim.toFloat() / raw.width.toFloat(), maxDim.toFloat() / raw.height.toFloat(), 1f)
                             val scaled = if (scale < 1f) {
-                                Bitmap.createScaledBitmap(raw, (raw.width * scale).toInt(), (raw.height * scale).toInt(), true)
-                                    .also { raw.recycle() }
+                                val nw = (raw.width * scale).toInt().coerceAtLeast(1)
+                                val nh = (raw.height * scale).toInt().coerceAtLeast(1)
+                                Bitmap.createScaledBitmap(raw, nw, nh, true)
+                                    .also { if (it !== raw) raw.recycle() }
                             } else {
                                 raw
                             }
@@ -281,24 +287,30 @@ fun WhiteboardScreen(
     val startRecording: () -> Unit = {
         if (!isRecording && !isFinalizingVideo) {
             val useAudio = micEnabled && hasMicPermission()
-            val recorder = WhiteboardVideoRecorder(
-                context = context,
-                width = 720,
-                height = 1280,
-                fps = 15,
-                withAudio = useAudio,
-            )
-            recorder.start(currentSnapshot())
-                .onSuccess {
+            val initialSnap = currentSnapshot()
+            isFinalizingVideo = true
+            scope.launch {
+                val recorder = WhiteboardVideoRecorder(
+                    context = context,
+                    width = 720,
+                    height = 1280,
+                    fps = 15,
+                    withAudio = useAudio,
+                )
+                val result = withContext(Dispatchers.IO) {
+                    recorder.start(initialSnap)
+                }
+                isFinalizingVideo = false
+                result.onSuccess {
                     activeRecorder = recorder
                     isRecording = true
                     isPaused = false
                     elapsedSec = 0L
                     onNotify(if (useAudio) "بدأ تسجيل الفيديو بالصوت..." else "بدأ تسجيل الفيديو (صامت)...")
-                }
-                .onFailure { err ->
+                }.onFailure { err ->
                     onNotify(err.localizedMessage ?: "تعذر بدء مسجل الفيديو على هذا الجهاز.")
                 }
+            }
         }
     }
 
@@ -333,7 +345,8 @@ fun WhiteboardScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F172A)),
+            .background(Color(0xFF0F172A))
+            .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
         // Top Teacher Studio Bar
         Surface(
@@ -533,7 +546,7 @@ fun WhiteboardScreen(
                             leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
                             onClick = {
                                 showOverflowMenu = false
-                                slideBitmaps.remove(currentSlide.id)?.recycle()
+                                slideBitmaps.remove(currentSlide.id)
                                 bitmapVersion++
                                 updateSlide { it.copy(elements = emptyList(), redoStack = emptyList()) }
                             },
@@ -544,7 +557,7 @@ fun WhiteboardScreen(
                                 leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                                 onClick = {
                                     showOverflowMenu = false
-                                    slideBitmaps.remove(currentSlide.id)?.recycle()
+                                    slideBitmaps.remove(currentSlide.id)
                                     slides.removeAt(safeIndex)
                                     currentSlideIndex = safeIndex.coerceAtMost(slides.lastIndex)
                                 },
@@ -776,6 +789,7 @@ fun WhiteboardScreen(
                             val isSelected = selectedColor == colorInt
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(34.dp)
                                     .clip(CircleShape)
                                     .background(Color(colorInt))

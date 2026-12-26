@@ -84,8 +84,11 @@ import com.example.data.ChallengeRepository
 import com.example.data.CompetitionRepository
 import com.example.data.FileBlobRepository
 import com.example.data.LessonPriority
+import com.example.data.LessonStatus
 import com.example.data.LibraryRepository
 import com.example.data.LiveAppConfig
+import com.example.data.ScheduleStatus
+import com.example.data.StudyStats
 import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.data.VideoRepository
@@ -100,10 +103,12 @@ import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VideosScreen
+import com.example.ui.whiteboard.WhiteboardScreen
 import com.example.ui.viewmodel.AiViewModel
 import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.ChallengeViewModel
@@ -112,8 +117,11 @@ import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.VideoViewModel
 import com.example.update.AppUpdater
+import com.example.update.UpdateInfo
 import com.example.utils.AppPreferences
 import com.example.utils.SafeUrl
+import com.example.utils.StudyDigestSnapshot
+import com.example.utils.StudyNotificationManager
 import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
 import kotlinx.coroutines.launch
@@ -149,6 +157,8 @@ fun AppRoot(
     defaultDisplayName: String,
     isDarkMode: Boolean,
     onDarkModeChanged: (Boolean) -> Unit,
+    onMandatoryUpdateFound: (UpdateInfo) -> Unit = {},
+    initialTabName: String? = null,
     onSignedOut: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -364,11 +374,15 @@ fun AppRoot(
     val isUpdateMandatory = liveConfig.forceUpdateEnabled &&
         BuildConfig.VERSION_CODE.toLong() < liveConfig.minRequiredVersionCode
 
-    // Block all non-owner users completely until they install the required update
+    // Block all non-owner users completely until they download & install the required update inside the app.
     if (isUpdateMandatory && !isPrimaryOwner) {
         ForceUpdateScreen(
             liveConfig = liveConfig,
             statusMessage = snackbarMessage,
+            onUpdateResolved = { resolved ->
+                AppUpdater.saveRequiredUpdate(context, resolved)
+                onMandatoryUpdateFound(resolved)
+            },
             onRetryCheck = {
                 mainViewModel.checkForUpdateNow(BuildConfig.VERSION_CODE)
             },
@@ -376,8 +390,56 @@ fun AppRoot(
         return
     }
 
-    var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
+    val notifInbox by StudyNotificationManager.inbox.collectAsStateWithLifecycle()
+    val unreadNotifCount = notifInbox.count { !it.isRead }
+
+    LaunchedEffect(context) {
+        StudyNotificationManager.ensureInitialized(context)
+        StudyNotificationManager.schedulePeriodicReminders(context)
+    }
+
+    LaunchedEffect(profile, lessons, schedules, sessions) {
+        val todayEpoch = currentEpochDay()
+        val examDaysLeft = if ((profile?.examDateEpochDays ?: 0L) > 0L) {
+            max(0L, (profile?.examDateEpochDays ?: todayEpoch) - todayEpoch)
+        } else {
+            150L
+        }
+        val pending = lessons.filter { it.statusEnum != LessonStatus.COMPLETED }
+        val highPending = pending.count { it.priorityEnum == LessonPriority.HIGH }
+        val nextTask = pending.minByOrNull {
+            when (it.priorityEnum) {
+                LessonPriority.HIGH -> 0
+                LessonPriority.MEDIUM -> 1
+                LessonPriority.LOW -> 2
+            }
+        }?.title.orEmpty()
+        StudyNotificationManager.syncLiveDigest(
+            context = context,
+            snapshot = StudyDigestSnapshot(
+                displayName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+                pendingCount = pending.size,
+                highPriorityCount = highPending,
+                todaySessionsCount = schedules.count { it.statusEnum != ScheduleStatus.DONE },
+                doneTodaySessionsCount = schedules.count { it.statusEnum == ScheduleStatus.DONE },
+                todayFocusMinutes = StudyStats.minutesOnDay(sessions, todayEpoch),
+                dailyGoalMinutes = max(30L, profile?.dailyGoalMinutes ?: 180L),
+                streakDays = profile?.streakDays ?: 0L,
+                examDaysLeft = examDaysLeft,
+                nextTaskTitle = nextTask,
+            ),
+        )
+    }
+
+    var currentTab by remember(initialTabName) {
+        val initial = AppTab.entries.firstOrNull { it.name.equals(initialTabName, ignoreCase = true) }
+            ?: AppTab.HOME
+        mutableStateOf(initial)
+    }
     var showChallenges by remember { mutableStateOf(false) }
+    var showWhiteboard by remember { mutableStateOf(false) }
+    var showNotifications by remember { mutableStateOf(false) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
@@ -388,6 +450,35 @@ fun AppRoot(
         if (currentTab == AppTab.SCHEDULE) mainViewModel.refreshPlanDay()
     }
 
+    // السبورة التفاعلية للمدرس — شاشة كاملة فوق التطبيق.
+    if (showWhiteboard) {
+        WhiteboardScreen(
+            onBack = { showWhiteboard = false },
+            onNotify = { msg ->
+                mainViewModel.showMessage(msg)
+                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
+        return
+    }
+
+    // مركز الإشعارات وتذكيرات المهام اليومية — شاشة كاملة فوق التطبيق.
+    if (showNotifications) {
+        NotificationsScreen(
+            onBack = { showNotifications = false },
+            onNavigateToTabName = { targetName ->
+                showNotifications = false
+                AppTab.entries.firstOrNull { it.name.equals(targetName, ignoreCase = true) }?.let {
+                    currentTab = it
+                }
+            },
+            onNotify = { msg ->
+                mainViewModel.showMessage(msg)
+                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            },
+        )
+        return
+    }
 
     // تحديات الطلبة شاشة كاملة فوق التطبيق.
     if (showChallenges) {
@@ -493,13 +584,14 @@ fun AppRoot(
         )
     }
 
-    // فحص التحديث من غير ما نستنى إشعار: بيسأل GitHub على طول ويفتح رابط التنزيل.
+    // فحص التحديث: لو وُجد إصدار أحدث يقفل التطبيق فوراً على صفحة التحديث الداخلية (بدون فتح متصفح خارجي).
     val checkForUpdatesNow: () -> Unit = {
         scope.launch {
-            val update = AppUpdater.checkForUpdate(context, force = true)
+            val (reachable, update) = AppUpdater.checkForUpdateDetailed(context, force = true)
             if (update != null) {
-                mainViewModel.showMessage("يتوفر تحديث جديد (إصدار #${update.versionCode}). فتحنا لك رابط التنزيل.")
-                SafeUrl.openExternalUrl(context, update.downloadUrl, requireHttps = true)
+                onMandatoryUpdateFound(update)
+            } else if (!reachable) {
+                mainViewModel.showMessage("تعذر الاتصال بخادم التحديثات. تحقق من الإنترنت وحاول مجدداً.")
             } else {
                 mainViewModel.showMessage("أنت تستخدم أحدث إصدار من التطبيق.")
             }
@@ -538,10 +630,13 @@ fun AppRoot(
                 onGoToCompetitions = { currentTab = AppTab.COMPETITIONS },
                 onGoToLibrary = { currentTab = AppTab.LIBRARY },
                 onGoToVideos = { currentTab = AppTab.VIDEOS },
+                onGoToWhiteboard = { showWhiteboard = true },
                 onGoToAiTutor = { currentTab = AppTab.AI },
                 onGoToFocus = { currentTab = AppTab.FOCUS },
                 onGoToControlPanel = { currentTab = AppTab.CONTROL },
                 onGoToSettings = { currentTab = AppTab.SETTINGS },
+                onGoToNotifications = { showNotifications = true },
+                unreadNotificationsCount = unreadNotifCount,
                 onGoToUser = { currentTab = AppTab.USER },
                 onStartFocusForLesson = { lesson ->
                     prefilledSubject = lesson.subject
@@ -877,6 +972,7 @@ fun AppRoot(
                 initialLessonTitle = prefilledTopic,
                 onCompleteSession = { subj, mins, title ->
                     mainViewModel.logStudySession(subj, mins, title)
+                    StudyNotificationManager.notifyFocusComplete(context, subj, mins)
                 },
             )
 
@@ -1020,6 +1116,9 @@ fun AppRoot(
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
                 onOpenLibrary = { currentTab = AppTab.LIBRARY },
                 onOpenVideos = { currentTab = AppTab.VIDEOS },
+                onOpenWhiteboard = { showWhiteboard = true },
+                onOpenNotifications = { showNotifications = true },
+                unreadNotificationsCount = unreadNotifCount,
                 onOpenCompetitions = { currentTab = AppTab.COMPETITIONS },
                 onOpenSchedule = { currentTab = AppTab.SCHEDULE },
                 onOpenFocus = { currentTab = AppTab.FOCUS },

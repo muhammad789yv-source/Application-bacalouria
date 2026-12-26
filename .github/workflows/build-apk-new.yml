@@ -135,9 +135,11 @@ jobs:
           HomeDashboardScreen.kt|app/src/main/java/com/example/ui/screens/HomeDashboardScreen.kt
           UserProfileScreen.kt|app/src/main/java/com/example/ui/screens/UserProfileScreen.kt
           SettingsScreen.kt|app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+          NotificationsScreen.kt|app/src/main/java/com/example/ui/screens/NotificationsScreen.kt
           ForceUpdateScreen.kt|app/src/main/java/com/example/ui/screens/ForceUpdateScreen.kt
           ControlPanelScreen.kt|app/src/main/java/com/example/ui/screens/ControlPanelScreen.kt
           AppPreferences.kt|app/src/main/java/com/example/utils/AppPreferences.kt
+          StudyNotificationManager.kt|app/src/main/java/com/example/utils/StudyNotificationManager.kt
           SafeUrl.kt|app/src/main/java/com/example/utils/SafeUrl.kt
           MainActivity.kt|app/src/main/java/com/example/MainActivity.kt
           AndroidManifest.xml|app/src/main/AndroidManifest.xml

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Psychology
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -118,6 +121,8 @@ fun HomeDashboardScreen(
     onGoToFocus: () -> Unit,
     onGoToControlPanel: () -> Unit,
     onGoToSettings: () -> Unit = {},
+    onGoToNotifications: () -> Unit = {},
+    unreadNotificationsCount: Int = 0,
     onGoToUser: () -> Unit = {},
     onStartFocusForLesson: (BacklogLesson) -> Unit = {},
     onAskAiAboutLesson: (BacklogLesson) -> Unit = {},
@@ -286,6 +291,26 @@ fun HomeDashboardScreen(
                                             .clickable(onClick = onGoToControlPanel)
                                             .testTag("live_cloud_badge"),
                                     )
+                                    IconButton(
+                                        onClick = onGoToNotifications,
+                                        modifier = Modifier.testTag("home_notifications_button"),
+                                    ) {
+                                        if (unreadNotificationsCount > 0) {
+                                            BadgedBox(badge = { Badge { Text(unreadNotificationsCount.coerceAtMost(9).toString()) } }) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Notifications,
+                                                    contentDescription = "إشعارات المهام اليومية",
+                                                    tint = Color.White,
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.Notifications,
+                                                contentDescription = "إشعارات المهام اليومية",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = onGoToSettings,
                                         modifier = Modifier.testTag("home_settings_button"),

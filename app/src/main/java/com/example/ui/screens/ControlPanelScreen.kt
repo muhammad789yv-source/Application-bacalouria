@@ -339,11 +339,9 @@ fun ControlPanelScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (hasNewerVersion && com.example.utils.SafeUrl.isSafeHttpUrl(liveConfig.updateUrl)) {
+                            if (hasNewerVersion) {
                                 Button(
-                                    onClick = {
-                                        com.example.utils.SafeUrl.openExternalUrl(context, liveConfig.updateUrl)
-                                    },
+                                    onClick = onCheckForUpdate,
                                     modifier = Modifier.heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),

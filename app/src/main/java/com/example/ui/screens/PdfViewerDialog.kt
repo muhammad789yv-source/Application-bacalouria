@@ -20,16 +20,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import android.widget.Toast
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.absoluteOffset
 
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -385,6 +389,7 @@ fun PdfViewerDialog(
     val nightMode = readTheme == PdfReadTheme.NIGHT
     var showThumbnailStrip by remember { mutableStateOf(false) }
     var renderedBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
+    var renderedPageIndex by remember(uri) { mutableIntStateOf(-1) }
     var isLoading by remember(uri) { mutableStateOf(true) }
     var errorMessage by remember(uri) { mutableStateOf<String?>(null) }
     // كل مرة بيفشل فيها الرندر بنزوّد الرقم ده عشان نحاول تاني لما يضغط على الرسالة.
@@ -483,7 +488,12 @@ fun PdfViewerDialog(
     }
 
     LaunchedEffect(currentPage, docKey, pageCount) {
-        if (pageCount > 0) PdfReaderPrefs.setLastPage(context, docKey, currentPage)
+        if (pageCount > 0) {
+            val pageToSave = currentPage
+            withContext(Dispatchers.IO) {
+                PdfReaderPrefs.setLastPage(context, docKey, pageToSave)
+            }
+        }
     }
 
     LaunchedEffect(docKey) {
@@ -546,8 +556,8 @@ fun PdfViewerDialog(
             isLoading = false
             return@LaunchedEffect
         }
-        // مش بنعرض مؤشر التحميل لو فيه صفحة معروضة بالفعل (إعادة رندر التكبير مثلاً).
-        isLoading = renderedBitmap == null
+        // نعرض مؤشر التحميل عند فتح الملف أو الانتقال لصفحة جديدة (مش عند إعادة دقة التكبير لنفس الصفحة).
+        isLoading = renderedBitmap == null || renderedPageIndex != currentPage
         // بنمسح رسالة الخطأ القديمة عشان المحاولة الجديدة تبان، وميظهرش خطأ قديم وهو بيحاول.
         errorMessage = null
         inProgressStroke = null
@@ -589,6 +599,7 @@ fun PdfViewerDialog(
         redoStrokes.clear()
         if (pageBitmap != null) {
             renderedBitmap = pageBitmap
+            renderedPageIndex = targetIndex
             errorMessage = null
         } else {
             // بنمسح الصفحة القديمة عشان متفضلش معروضة مع رسالة الخطأ.
@@ -633,15 +644,26 @@ fun PdfViewerDialog(
     val activeColor = if (activeTool == PdfTool.HIGHLIGHTER) highlighterColor else penColor
     val activeWidth = if (activeTool == PdfTool.HIGHLIGHTER) highlighterWidthRatio else penWidthRatio
 
+    LaunchedEffect(containerSize, pageAspect) {
+        clampPanToZoom(zoomScale)
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
                 // Header
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
@@ -725,7 +747,12 @@ fun PdfViewerDialog(
 
                         // Share current PDF file
                         IconButton(
-                            onClick = { shareContentPdfUri(context, uri, title) },
+                            onClick = {
+                                runCatching { shareContentPdfUri(context, uri, title) }
+                                    .onFailure {
+                                        Toast.makeText(context, "تعذر مشاركة هذا الملف.", Toast.LENGTH_SHORT).show()
+                                    }
+                            },
                             modifier = Modifier.testTag("pdf_viewer_share_button"),
                         ) {
                             Icon(
@@ -1419,8 +1446,9 @@ fun PdfViewerDialog(
                                     }
                                 }
                             }
+                            } // Close zoomed page Box so the side toolbar stays anchored to viewport!
 
-                            // شريط الأدوات على حرف الصفحة، بعيد عن نص الصفحة، وبيتلمس بإيد واحدة.
+                            // شريط الأدوات على حرف الصفحة الثابت، عمره ما يخرج بره الشاشة وقت التكبير.
                             Surface(
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
@@ -1646,8 +1674,7 @@ fun PdfViewerDialog(
                                     }
                                 }
                             }
-                            }
-                        }
+                        } // Close outer viewport Box
                     }
 
                     if (isLoading && errorMessage == null) {

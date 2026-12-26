@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
@@ -141,6 +142,8 @@ fun UserProfileScreen(
     onOpenLibrary: () -> Unit,
     onOpenVideos: () -> Unit = {},
     onOpenWhiteboard: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
+    unreadNotificationsCount: Int = 0,
     onOpenCompetitions: () -> Unit,
     onOpenSchedule: () -> Unit,
     onOpenFocus: () -> Unit,
@@ -749,6 +752,15 @@ fun UserProfileScreen(
                             subtitle = "سجّل جلسات تركيزك وارفع رصيدك",
                             accent = Color(0xFF7C3AED),
                             onClick = onOpenFocus,
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                        UserShortcutRow(
+                            icon = Icons.Filled.Notifications,
+                            title = if (unreadNotificationsCount > 0) "إشعارات المهام ($unreadNotificationsCount جديد)" else "الإشعارات وتذكيرات المذاكرة",
+                            subtitle = "تذكير الصباح والمساء، الجدول، الامتحان ومؤقت التركيز",
+                            accent = Color(0xFFEA580C),
+                            onClick = onOpenNotifications,
+                            testTag = "user_open_notifications_row",
                         )
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
                         UserShortcutRow(

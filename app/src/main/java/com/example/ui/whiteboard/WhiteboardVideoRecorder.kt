@@ -132,7 +132,18 @@ class WhiteboardVideoRecorder(
         }
         actualHasAudio = audioRecord != null && audioEncoder != null
 
-        val muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val muxer = try {
+            MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        } catch (err: Exception) {
+            runCatching { audioRecord?.stop() }
+            runCatching { audioRecord?.release() }
+            runCatching { audioEncoder?.stop() }
+            runCatching { audioEncoder?.release() }
+            runCatching { videoEncoder.stop() }
+            runCatching { videoEncoder.release() }
+            runCatching { inputSurface.release() }
+            throw err
+        }
         val muxerLock = Object()
         var videoTrackIndex = -1
         var audioTrackIndex = -1
