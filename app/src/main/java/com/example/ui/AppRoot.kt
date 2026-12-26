@@ -121,6 +121,7 @@ import com.example.update.AppUpdater
 import com.example.update.UpdateInfo
 import com.example.utils.AppPreferences
 import com.example.utils.SafeUrl
+import com.example.utils.VideoSubjectsStore
 import com.example.utils.StudyDigestSnapshot
 import com.example.utils.StudyNotificationManager
 import com.example.utils.currentEpochDay
@@ -278,6 +279,8 @@ fun AppRoot(
     val videosState by videoViewModel.videosState.collectAsStateWithLifecycle()
     val catalogCovers by videoViewModel.catalogCovers.collectAsStateWithLifecycle()
     val videoUnits by videoViewModel.units.collectAsStateWithLifecycle()
+    // مواد الكورسات = مواد البكالوريا + أي مادة ضافها المستخدم.
+    val videoSubjectOptions = remember(context) { VideoSubjectsStore.subjects(context) }
     val videoUploading by videoViewModel.isUploading.collectAsStateWithLifecycle()
     val videoUploadProgress by videoViewModel.uploadProgress.collectAsStateWithLifecycle()
     val videoUploadStatus by videoViewModel.uploadStatusLabel.collectAsStateWithLifecycle()
@@ -1011,6 +1014,15 @@ fun AppRoot(
 
             AppTab.CONTROL -> ControlPanelScreen(
                 profileState = profileState,
+                videoUnits = videoUnits,
+                videos = (videosState as? UiState.Success)?.data.orEmpty(),
+                videoSubjects = videoSubjectOptions,
+                onAddUnit = { subject, title -> videoViewModel.addUnit(subject, title) },
+                onRenameUnit = { unit, title -> videoViewModel.renameUnit(unit, title) },
+                onDeleteUnit = { unit -> videoViewModel.deleteUnit(unit) },
+                onMoveUnit = { unit, up -> videoViewModel.moveUnit(unit, up) },
+                onMoveLesson = { video, up -> videoViewModel.moveLesson(video, up) },
+                onMoveLessonToUnit = { video, unitId -> videoViewModel.moveLessonToUnit(video, unitId) },
                 liveConfigState = liveConfigState,
                 resourcesState = resourcesState,
                 allUsersState = allUsersState,

@@ -23,8 +23,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -69,6 +72,8 @@ import com.example.data.FileBlobRepository
 import com.example.data.ForumReport
 import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
+import com.example.data.StudyVideo
+import com.example.data.VideoUnit
 import com.example.data.PublicResource
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
@@ -162,6 +167,16 @@ fun ControlPanelScreen(
     blobRepository: FileBlobRepository? = null,
     onNotify: (String) -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    // كورسات الفيديوهات: الوحدات والدروس بتتدار من هنا.
+    videoUnits: List<VideoUnit> = emptyList(),
+    videos: List<StudyVideo> = emptyList(),
+    videoSubjects: List<String> = emptyList(),
+    onAddUnit: (subject: String, title: String) -> Unit = { _, _ -> },
+    onRenameUnit: (VideoUnit, String) -> Unit = { _, _ -> },
+    onDeleteUnit: (VideoUnit) -> Unit = {},
+    onMoveUnit: (VideoUnit, Boolean) -> Unit = { _, _ -> },
+    onMoveLesson: (StudyVideo, Boolean) -> Unit = { _, _ -> },
+    onMoveLessonToUnit: (StudyVideo, String?) -> Unit = { _, _ -> },
     onShareReport: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
@@ -171,6 +186,7 @@ fun ControlPanelScreen(
     val resources = (resourcesState as? UiState.Success)?.data.orEmpty()
     val hasNewerVersion = liveConfig.minRequiredVersionCode > BuildConfig.VERSION_CODE.toLong()
 
+    var showVideoUnitsAdmin by remember { mutableStateOf(false) }
     var displayName by remember(profile?.displayName) { mutableStateOf(profile?.displayName ?: "طالب بكالوريا") }
     var track by remember(profile?.studentTrack) { mutableStateOf(profile?.studentTrack ?: BaccalaureateDefaults.tracks.first()) }
     var dailyGoalText by remember(profile?.dailyGoalMinutes) { mutableStateOf((profile?.dailyGoalMinutes ?: 180L).toString()) }
@@ -185,6 +201,22 @@ fun ControlPanelScreen(
     }
     var daysUntilExamText by remember(initialDaysLeft) { mutableStateOf(initialDaysLeft.toString()) }
 
+    if (showVideoUnitsAdmin) {
+        VideoUnitsAdminSheet(
+            subjects = videoSubjects,
+            initialSubject = videoSubjects.firstOrNull().orEmpty(),
+            units = videoUnits,
+            videos = videos,
+            onAddUnit = onAddUnit,
+            onRenameUnit = onRenameUnit,
+            onDeleteUnit = onDeleteUnit,
+            onMoveUnit = onMoveUnit,
+            onMoveLesson = onMoveLesson,
+            onMoveLessonToUnit = onMoveLessonToUnit,
+            onDismiss = { showVideoUnitsAdmin = false },
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier
@@ -194,6 +226,55 @@ fun ControlPanelScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // مدخل إدارة كورسات الفيديوهات: وحدات ودروس وترتيب.
+            item {
+                Surface(
+                    onClick = { showVideoUnitsAdmin = true },
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("control_video_units_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        ) {
+                            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "كورسات الفيديوهات",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "${videoUnits.size} وحدة • ${videos.size} فيديو — إضافة وترتيب ونقل الدروس",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
