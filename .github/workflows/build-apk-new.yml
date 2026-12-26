@@ -204,6 +204,9 @@ jobs:
           SavedItemsScreen.kt|app/src/main/java/com/example/ui/screens/SavedItemsScreen.kt
           AiGradeAnswerTab.kt|app/src/main/java/com/example/ui/screens/AiGradeAnswerTab.kt
           ImageZoomViewer.kt|app/src/main/java/com/example/ui/screens/ImageZoomViewer.kt
+          EditVideoDialog.kt|app/src/main/java/com/example/ui/screens/EditVideoDialog.kt
+          VideoSubjectsStore.kt|app/src/main/java/com/example/utils/VideoSubjectsStore.kt
+          VideoAdminApi.kt|app/src/main/java/com/example/data/VideoAdminApi.kt
           GradeHistoryStore.kt|app/src/main/java/com/example/utils/GradeHistoryStore.kt
           LocalAvatarStore.kt|app/src/main/java/com/example/utils/LocalAvatarStore.kt
           "
