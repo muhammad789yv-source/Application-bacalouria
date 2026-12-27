@@ -165,6 +165,9 @@ fun WhiteboardScreen(
     val currentSlide = slides[safeIndex]
 
     var selectedTool by remember { mutableStateOf(WhiteboardTool.PEN) }
+    var eraserMode by remember { mutableStateOf(EraserMode.OBJECT) }
+    var eraserRadiusRatio by remember { mutableFloatStateOf(0.052f) }
+    var eraserCursor by remember { mutableStateOf<NormalizedPoint?>(null) }
     var selectedColor by remember { mutableIntStateOf(WHITEBOARD_COLORS.first()) }
     var strokeWidthRatio by remember { mutableFloatStateOf(0.0085f) }
     var showStrokePanel by remember { mutableStateOf(false) }
@@ -652,7 +655,14 @@ fun WhiteboardScreen(
                                 showOverflowMenu = false
                                 slideBitmaps.remove(currentSlide.id)
                                 bitmapVersion++
-                                updateSlide { it.copy(elements = emptyList(), redoStack = emptyList()) }
+                                updateSlide {
+                                    it.copy(
+                                        elements = emptyList(),
+                                        redoStack = emptyList(),
+                                        undoHistory = (it.undoHistory + listOf(it.elements)).takeLast(40),
+                                        redoHistory = emptyList(),
+                                    )
+                                }
                             },
                         )
                         if (slides.size > 1) {
@@ -767,6 +777,8 @@ fun WhiteboardScreen(
 
         // Main Interactive Drawing Stage (respects 16:9 / 9:16 preview framing!)
         val latestTool by rememberUpdatedState(selectedTool)
+        val latestEraserMode by rememberUpdatedState(eraserMode)
+        val latestEraserRadius by rememberUpdatedState(eraserRadiusRatio)
         val latestColor by rememberUpdatedState(selectedColor)
         val latestWidthRatio by rememberUpdatedState(strokeWidthRatio)
 
@@ -830,6 +842,8 @@ fun WhiteboardScreen(
                             val tool = latestTool
                             val color = latestColor
                             val widthRatio = latestWidthRatio
+                            val currentEraserMode = latestEraserMode
+                            val currentEraserRadius = latestEraserRadius
 
                             if (tool == WhiteboardTool.TEXT) {
                                 down.consume()
@@ -842,15 +856,55 @@ fun WhiteboardScreen(
                             }
 
                             down.consume()
+                            val snapshotBeforeGesture = slides[safeIndex].elements
+                            var objectEraseRemovedAny = false
+                            var lastErasePt = startPt
+
+                            fun interpolatePoints(a: NormalizedPoint, b: NormalizedPoint, step: Float): List<NormalizedPoint> {
+                                val dx = b.x - a.x
+                                val dy = b.y - a.y
+                                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                                if (dist <= step) return listOf(b)
+                                val steps = (dist / step).toInt().coerceIn(1, 24)
+                                return (1..steps).map { i ->
+                                    val t = i.toFloat() / steps.toFloat()
+                                    NormalizedPoint(a.x + dx * t, a.y + dy * t)
+                                }
+                            }
+
+                            fun eraseObjectsAlong(from: NormalizedPoint, to: NormalizedPoint) {
+                                val pts = listOf(from) + interpolatePoints(from, to, (currentEraserRadius * 0.45f).coerceAtLeast(0.012f))
+                                val cur = slides[safeIndex].elements
+                                val kept = cur.filterNot { el -> pts.any { p -> hitTestBoardElement(el, p, currentEraserRadius) } }
+                                if (kept.size != cur.size) {
+                                    objectEraseRemovedAny = true
+                                    updateSlide { it.copy(elements = kept) }
+                                }
+                            }
+
                             when (tool) {
-                                WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER, WhiteboardTool.ERASER -> {
+                                WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER -> {
                                     activeStroke = StrokeElement(
                                         points = listOf(startPt),
                                         color = color,
-                                        widthRatio = if (tool == WhiteboardTool.ERASER) widthRatio * 2.8f else widthRatio,
+                                        widthRatio = widthRatio,
                                         isHighlighter = tool == WhiteboardTool.HIGHLIGHTER,
-                                        isEraser = tool == WhiteboardTool.ERASER,
+                                        isEraser = false,
                                     )
+                                }
+                                WhiteboardTool.ERASER -> {
+                                    eraserCursor = startPt
+                                    if (currentEraserMode == EraserMode.OBJECT) {
+                                        eraseObjectsAlong(startPt, startPt)
+                                    } else {
+                                        activeStroke = StrokeElement(
+                                            points = listOf(startPt),
+                                            color = color,
+                                            widthRatio = (currentEraserRadius * 2.1f).coerceAtLeast(0.032f),
+                                            isHighlighter = false,
+                                            isEraser = true,
+                                        )
+                                    }
                                 }
                                 WhiteboardTool.LASER -> {
                                     laserPoints = (laserPoints + LaserPoint(startPt, System.currentTimeMillis())).takeLast(45)
@@ -874,8 +928,18 @@ fun WhiteboardScreen(
                                     (change.position.y / hPx).coerceIn(0f, 1f),
                                 )
                                 when (tool) {
-                                    WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER, WhiteboardTool.ERASER -> {
+                                    WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER -> {
                                         activeStroke = activeStroke?.let { it.copy(points = it.points + np) }
+                                    }
+                                    WhiteboardTool.ERASER -> {
+                                        eraserCursor = np
+                                        if (currentEraserMode == EraserMode.OBJECT) {
+                                            eraseObjectsAlong(lastErasePt, np)
+                                        } else {
+                                            val interp = interpolatePoints(lastErasePt, np, 0.012f)
+                                            activeStroke = activeStroke?.let { it.copy(points = it.points + interp) }
+                                        }
+                                        lastErasePt = np
                                     }
                                     WhiteboardTool.LASER -> {
                                         laserPoints = (laserPoints + LaserPoint(np, System.currentTimeMillis())).takeLast(45)
@@ -887,18 +951,51 @@ fun WhiteboardScreen(
                                 }
                             }
 
-                            if (dragged) {
+                            eraserCursor = null
+
+                            if (tool == WhiteboardTool.ERASER && currentEraserMode == EraserMode.OBJECT) {
+                                if (objectEraseRemovedAny) {
+                                    updateSlide {
+                                        it.copy(
+                                            undoHistory = (it.undoHistory + listOf(snapshotBeforeGesture)).takeLast(40),
+                                            redoHistory = emptyList(),
+                                            redoStack = emptyList(),
+                                        )
+                                    }
+                                }
+                            } else if (dragged) {
                                 activeStroke?.let { st ->
-                                    updateSlide { it.copy(elements = it.elements + st, redoStack = emptyList()) }
+                                    updateSlide {
+                                        it.copy(
+                                            elements = it.elements + st,
+                                            undoHistory = (it.undoHistory + listOf(snapshotBeforeGesture)).takeLast(40),
+                                            redoHistory = emptyList(),
+                                            redoStack = emptyList(),
+                                        )
+                                    }
                                     activeStroke = null
                                 }
                                 activeShape?.let { sh ->
-                                    updateSlide { it.copy(elements = it.elements + sh, redoStack = emptyList()) }
+                                    updateSlide {
+                                        it.copy(
+                                            elements = it.elements + sh,
+                                            undoHistory = (it.undoHistory + listOf(snapshotBeforeGesture)).takeLast(40),
+                                            redoHistory = emptyList(),
+                                            redoStack = emptyList(),
+                                        )
+                                    }
                                     activeShape = null
                                 }
                             } else {
                                 activeStroke?.let { st ->
-                                    updateSlide { it.copy(elements = it.elements + st, redoStack = emptyList()) }
+                                    updateSlide {
+                                        it.copy(
+                                            elements = it.elements + st,
+                                            undoHistory = (it.undoHistory + listOf(snapshotBeforeGesture)).takeLast(40),
+                                            redoHistory = emptyList(),
+                                            redoStack = emptyList(),
+                                        )
+                                    }
                                 }
                                 activeStroke = null
                                 activeShape = null
@@ -916,6 +1013,8 @@ fun WhiteboardScreen(
                         activeShape = activeShape,
                         laserPoints = laserPoints,
                         backgroundBitmap = slideBitmaps[currentSlide.id],
+                        eraserCursor = eraserCursor,
+                        eraserCursorRadiusRatio = eraserRadiusRatio,
                     )
                     drawIntoCanvas { composeCanvas ->
                         renderWhiteboardFrame(
@@ -1006,8 +1105,119 @@ fun WhiteboardScreen(
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // Inline Smooth Eraser Mode & Size Bar (shown when Eraser is active)
+                AnimatedVisibility(visible = selectedTool == WhiteboardTool.ERASER) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            EraserMode.entries.forEach { mode ->
+                                val active = eraserMode == mode
+                                Surface(
+                                    onClick = { eraserMode = mode },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) Color(0xFF0284C7) else StudioSurfaceElevated,
+                                    border = BorderStroke(1.dp, if (active) StudioAccent else StudioBorder),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .height(36.dp)
+                                        .testTag("whiteboard_eraser_mode_${mode.name.lowercase()}"),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = if (mode == EraserMode.OBJECT) "كاملة (الخط كله)" else "دقيقة (ناعمة)",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Surface(
+                                onClick = {
+                                    if (currentSlide.elements.isNotEmpty() || slideBitmaps.containsKey(currentSlide.id)) {
+                                        val prev = currentSlide.elements
+                                        slideBitmaps.remove(currentSlide.id)
+                                        bitmapVersion++
+                                        updateSlide {
+                                            it.copy(
+                                                elements = emptyList(),
+                                                redoStack = emptyList(),
+                                                undoHistory = (it.undoHistory + listOf(prev)).takeLast(40),
+                                                redoHistory = emptyList(),
+                                            )
+                                        }
+                                        onNotify("تم مسح الشريحة (اضغط تراجع لاسترجاعها)")
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFFDC2626).copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .height(36.dp)
+                                    .testTag("whiteboard_clear_slide_pill"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.DeleteSweep,
+                                        contentDescription = "مسح الشريحة",
+                                        tint = Color(0xFFFCA5A5),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "مسح الكل",
+                                        color = Color(0xFFFECACA),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "حجم الممحاة",
+                                color = Color.White.copy(alpha = 0.8f),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Slider(
+                                value = eraserRadiusRatio,
+                                onValueChange = { eraserRadiusRatio = it },
+                                valueRange = 0.024f..0.11f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = StudioAccent,
+                                    activeTrackColor = StudioAccent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                                ),
+                                modifier = Modifier.weight(1f).height(26.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size((eraserRadiusRatio * 340f).coerceIn(14f, 34f).dp)
+                                    .background(StudioAccent.copy(alpha = 0.25f), CircleShape)
+                                    .border(1.5.dp, StudioAccent, CircleShape),
+                            )
+                        }
+                    }
+                }
+
                 // Expandable Stroke Thickness Bar with quick presets
-                AnimatedVisibility(visible = showStrokePanel) {
+                AnimatedVisibility(visible = showStrokePanel && selectedTool != WhiteboardTool.ERASER) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1104,9 +1314,21 @@ fun WhiteboardScreen(
                             }
                         }
                     }
+                    val canUndo = currentSlide.undoHistory.isNotEmpty() || currentSlide.elements.isNotEmpty()
+                    val canRedo = currentSlide.redoHistory.isNotEmpty() || currentSlide.redoStack.isNotEmpty()
                     IconButton(
                         onClick = {
-                            if (currentSlide.elements.isNotEmpty()) {
+                            if (currentSlide.undoHistory.isNotEmpty()) {
+                                val prevElements = currentSlide.undoHistory.last()
+                                val currentElements = currentSlide.elements
+                                updateSlide {
+                                    it.copy(
+                                        elements = prevElements,
+                                        undoHistory = it.undoHistory.dropLast(1),
+                                        redoHistory = (it.redoHistory + listOf(currentElements)).takeLast(40),
+                                    )
+                                }
+                            } else if (currentSlide.elements.isNotEmpty()) {
                                 val last = currentSlide.elements.last()
                                 updateSlide {
                                     it.copy(
@@ -1116,17 +1338,27 @@ fun WhiteboardScreen(
                                 }
                             }
                         },
-                        enabled = currentSlide.elements.isNotEmpty(),
+                        enabled = canUndo,
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.Undo,
                             contentDescription = "تراجع",
-                            tint = if (currentSlide.elements.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.28f),
+                            tint = if (canUndo) Color.White else Color.White.copy(alpha = 0.28f),
                         )
                     }
                     IconButton(
                         onClick = {
-                            if (currentSlide.redoStack.isNotEmpty()) {
+                            if (currentSlide.redoHistory.isNotEmpty()) {
+                                val nextElements = currentSlide.redoHistory.last()
+                                val currentElements = currentSlide.elements
+                                updateSlide {
+                                    it.copy(
+                                        elements = nextElements,
+                                        redoHistory = it.redoHistory.dropLast(1),
+                                        undoHistory = (it.undoHistory + listOf(currentElements)).takeLast(40),
+                                    )
+                                }
+                            } else if (currentSlide.redoStack.isNotEmpty()) {
                                 val restored = currentSlide.redoStack.last()
                                 updateSlide {
                                     it.copy(
@@ -1136,12 +1368,12 @@ fun WhiteboardScreen(
                                 }
                             }
                         },
-                        enabled = currentSlide.redoStack.isNotEmpty(),
+                        enabled = canRedo,
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.Redo,
                             contentDescription = "إعادة",
-                            tint = if (currentSlide.redoStack.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.28f),
+                            tint = if (canRedo) Color.White else Color.White.copy(alpha = 0.28f),
                         )
                     }
                 }
@@ -1286,7 +1518,14 @@ fun WhiteboardScreen(
                             text = textInput.trim(),
                             color = selectedColor,
                         )
-                        updateSlide { it.copy(elements = it.elements + el, redoStack = emptyList()) }
+                        updateSlide {
+                            it.copy(
+                                elements = it.elements + el,
+                                undoHistory = (it.undoHistory + listOf(it.elements)).takeLast(40),
+                                redoHistory = emptyList(),
+                                redoStack = emptyList(),
+                            )
+                        }
                         pendingTextPos = null
                     },
                 ) {

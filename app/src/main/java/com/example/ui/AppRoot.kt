@@ -1074,6 +1074,25 @@ fun AppRoot(
                 onAddLessonToUnit = { course, unit, title, url, duration ->
                     videoViewModel.addLessonToUnit(course, unit, title, url, duration)
                 },
+                onUploadLessonToUnit = { course, unit, title, ctx, uri, name, mime, duration ->
+                    videoViewModel.addUploadedLessonToUnit(ctx, course, unit, title, uri, name, mime, duration)
+                },
+                onAddCourseAttachmentUrl = { course, title, url ->
+                    videoViewModel.addCourseAttachmentUrl(course, title, url)
+                },
+                onUploadCourseAttachmentFile = { ctx, course, uri, title, fileName, mime ->
+                    videoViewModel.uploadCourseAttachmentFile(ctx, course, uri, title, fileName, mime)
+                },
+                onDeleteCourseAttachment = { course, attachment ->
+                    videoViewModel.deleteCourseAttachment(course, attachment)
+                },
+                onImportBac2027Pack = { videoViewModel.importBaccalaureate2027Pack() },
+                isUploadingVideo = videoUploading,
+                videoUploadProgress = videoUploadProgress,
+                videoUploadStatusLabel = videoUploadStatus,
+                coursesLoadError = videoDataLoadError,
+                onReloadCourses = { videoViewModel.reloadCoursesAndUnits() },
+                onOpenWhiteboard = { showWhiteboard = true },
                 liveConfigState = liveConfigState,
                 resourcesState = resourcesState,
                 allUsersState = allUsersState,

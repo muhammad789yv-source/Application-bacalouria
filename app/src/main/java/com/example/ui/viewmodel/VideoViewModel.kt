@@ -631,7 +631,13 @@ class VideoViewModel(
         viewModelScope.launch {
             val youtubeId = YouTubeUrlHelper.extractVideoId(url)
             val sourceType = if (!youtubeId.isNullOrBlank()) "YOUTUBE" else "DIRECT_URL"
+            val normalizedUrl = if (!youtubeId.isNullOrBlank()) {
+                YouTubeUrlHelper.watchUrl(youtubeId)
+            } else {
+                if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+            }
             val created = try {
+                _uploadStatusLabel.value = "جاري حفظ الدرس..."
                 withTimeout(30_000) {
                     repository.createOrUpdateVideo(
                         title = cleanTitle,
@@ -640,20 +646,22 @@ class VideoViewModel(
                         term = "الترم الأول",
                         description = "",
                         sourceType = sourceType,
-                        videoUrl = url,
+                        videoUrl = normalizedUrl,
                         videoBlobId = null,
                         youtubeId = youtubeId,
                         thumbnailUrl = youtubeId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" },
                         fileSizeLabel = null,
-                        durationLabel = durationLabel.trim(),
+                        durationLabel = durationLabel.trim().take(20),
                         published = true,
-                        createdByName = "المدرس",
+                        createdByName = course.teacherName.ifBlank { "المدرس" },
                     )
                 }
             } catch (e: TimeoutCancellationException) {
+                _uploadStatusLabel.value = ""
                 notify("درس: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
                 return@launch
             }
+            _uploadStatusLabel.value = ""
             created.onFailure {
                 notify(userMessage(it, "تعذر إضافة الدرس.", "درس"))
                 return@launch

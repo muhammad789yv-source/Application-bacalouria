@@ -200,21 +200,61 @@ fun VideoUnitsAdminSheet(
     var pickedLessonUri by remember { mutableStateOf<Uri?>(null) }
     var pickedLessonName by remember { mutableStateOf("") }
     var pickedLessonMime by remember { mutableStateOf("video/mp4") }
-    // أول ما نموذج «إضافة فيديو» يتفتح: نختار أول كورس تلقائيًا لو فيه كورسات.
-    LaunchedEffect(showAddVideo, courses.size) {
+    var pendingResetKind by remember { mutableStateOf<String?>(null) }
+    val isErrorMessage: (String?) -> Boolean = { msg ->
+        msg != null && listOf(
+            "مش مسموح", "تعذر", "فشل", "غير صالح", "خطأ", "مرفوض",
+            "TIMEOUT", "PERMISSION_DENIED", "UNAVAILABLE", "INVALID_ARGUMENT",
+        ).any { msg.contains(it, ignoreCase = true) }
+    }
+    // أول ما نموذج «إضافة فيديو» يتفتح: نختار أول كورس وأول وحدة تلقائيًا.
+    LaunchedEffect(showAddVideo, courses.size, units.size) {
         if (showAddVideo && wizardCourseId == null && courses.isNotEmpty()) {
-            wizardCourseId = courses.first().id
+            val firstCourse = courses.first()
+            wizardCourseId = firstCourse.id
+            wizardUnitId = units.filter { it.courseId == firstCourse.id }.minByOrNull { it.order }?.id
+        } else if (showAddVideo && wizardCourseId != null && wizardUnitId == null) {
+            wizardUnitId = units.filter { it.courseId == wizardCourseId }.minByOrNull { it.order }?.id
         }
     }
     LaunchedEffect(courses.size, units.size, videos.size) {
         pending = false
     }
-    // رسالة جديدة بس هي اللي بتظهر، وبتختفي لوحدها بعد 5 ثواني.
+    // رسالة جديدة بس هي اللي بتظهر، وما بنفضّيش الفورم غير لما الحفظ ينجح فعلاً.
     LaunchedEffect(message) {
         if (!message.isNullOrBlank() && message != messageAtOpen) {
             shownMessage = message
             pending = false
-            kotlinx.coroutines.delay(5_000)
+            if (!isErrorMessage(message)) {
+                when (pendingResetKind) {
+                    "lesson_wizard" -> {
+                        newLessonTitle = ""
+                        newLessonUrl = ""
+                        newLessonDuration = ""
+                        pickedLessonUri = null
+                        pickedLessonName = ""
+                        showAddVideo = false
+                    }
+                    "lesson_unit" -> {
+                        newLessonTitle = ""
+                        newLessonUrl = ""
+                        newLessonDuration = ""
+                        pickedLessonUri = null
+                        pickedLessonName = ""
+                    }
+                    "attach_url" -> {
+                        attachTitle = ""
+                        attachUrl = ""
+                    }
+                    "attach_file" -> {
+                        attachTitle = ""
+                        pickedAttachUri = null
+                        pickedAttachName = ""
+                    }
+                }
+            }
+            pendingResetKind = null
+            kotlinx.coroutines.delay(5_500)
             if (shownMessage == message) shownMessage = null
         }
     }
@@ -315,7 +355,7 @@ fun VideoUnitsAdminSheet(
 
                 // ---------- حالة الحفظ / سبب الفشل ----------
                 if (pending || shownMessage != null) {
-                    val isError = shownMessage?.contains("مش مسموح") == true
+                    val isError = isErrorMessage(shownMessage)
                     Surface(
                         color = if (isError) {
                             MaterialTheme.colorScheme.errorContainer
@@ -457,7 +497,9 @@ fun VideoUnitsAdminSheet(
                                             selected = wizardCourseId == item.id,
                                             onClick = {
                                                 wizardCourseId = item.id
-                                                wizardUnitId = null
+                                                wizardUnitId = units
+                                                    .filter { it.courseId == item.id }
+                                                    .minByOrNull { it.order }?.id
                                             },
                                             label = { Text(item.title) },
                                         )
@@ -520,6 +562,7 @@ fun VideoUnitsAdminSheet(
                                 onSubmit = {
                                     if (wizardCourse != null && wizardUnit != null) {
                                         pending = true
+                                        pendingResetKind = "lesson_wizard"
                                         if (lessonInputMode == 1) {
                                             val uri = pickedLessonUri
                                             if (uri != null) {
@@ -532,10 +575,9 @@ fun VideoUnitsAdminSheet(
                                                     pickedLessonMime,
                                                     newLessonDuration,
                                                 )
-                                                newLessonTitle = ""
-                                                newLessonDuration = ""
-                                                pickedLessonUri = null
-                                                pickedLessonName = ""
+                                            } else {
+                                                pending = false
+                                                pendingResetKind = null
                                             }
                                         } else {
                                             onAddLessonToUnit(
@@ -545,21 +587,17 @@ fun VideoUnitsAdminSheet(
                                                 newLessonUrl,
                                                 newLessonDuration,
                                             )
-                                            newLessonTitle = ""
-                                            newLessonUrl = ""
-                                            newLessonDuration = ""
-                                            showAddVideo = false
                                         }
                                     }
                                 },
-                                helperText = if (wizardUnit != null && (
-                                        newLessonTitle.trim().length < 2 ||
-                                            (lessonInputMode == 0 && newLessonUrl.isBlank()) ||
-                                            (lessonInputMode == 1 && pickedLessonUri == null)
-                                        )
-                                ) {
-                                    "اكتب اسم الدرس و${if (lessonInputMode == 0) "حط رابط الفيديو" else "اختار ملف الفيديو"} عشان ينزل في «${wizardUnit.title}»."
-                                } else null,
+                                helperText = when {
+                                    wizardCourse == null -> "اختر الكورس أولاً."
+                                    wizardUnit == null -> "اختر الوحدة (أو أنشئ وحدة داخل الكورس أولاً)."
+                                    newLessonTitle.trim().length < 2 -> "اكتب اسم الدرس (حرفان على الأقل) لينزل في «${wizardUnit.title}»."
+                                    lessonInputMode == 0 && newLessonUrl.isBlank() -> "ضع رابط يوتيوب أو رابط فيديو مباشر يبدأ بـ https://."
+                                    lessonInputMode == 1 && pickedLessonUri == null -> "اختر ملف فيديو من الجهاز (حتى 50 ميجابايت)."
+                                    else -> null
+                                },
                             )
                         }
                         }
@@ -997,9 +1035,8 @@ fun VideoUnitsAdminSheet(
                                         Button(
                                             onClick = {
                                                 pending = true
+                                                pendingResetKind = "attach_url"
                                                 onAddCourseAttachmentUrl(course, attachTitle, attachUrl)
-                                                attachTitle = ""
-                                                attachUrl = ""
                                             },
                                             enabled = attachTitle.isNotBlank() && attachUrl.isNotBlank(),
                                             shape = RoundedCornerShape(12.dp),
@@ -1027,10 +1064,8 @@ fun VideoUnitsAdminSheet(
                                             onClick = {
                                                 val targetUri = pickedAttachUri ?: return@Button
                                                 pending = true
+                                                pendingResetKind = "attach_file"
                                                 onUploadCourseAttachmentFile(course, targetUri, attachTitle, pickedAttachName, pickedAttachMime)
-                                                attachTitle = ""
-                                                pickedAttachUri = null
-                                                pickedAttachName = ""
                                             },
                                             enabled = pickedAttachUri != null && !isUploading,
                                             shape = RoundedCornerShape(12.dp),
@@ -1271,6 +1306,7 @@ fun VideoUnitsAdminSheet(
                                     submitLabel = "إضافة الفيديو",
                                     onSubmit = {
                                         pending = true
+                                        pendingResetKind = "lesson_unit"
                                         if (lessonInputMode == 1) {
                                             val uri = pickedLessonUri
                                             if (uri != null) {
@@ -1283,10 +1319,9 @@ fun VideoUnitsAdminSheet(
                                                     pickedLessonMime,
                                                     newLessonDuration,
                                                 )
-                                                newLessonTitle = ""
-                                                newLessonDuration = ""
-                                                pickedLessonUri = null
-                                                pickedLessonName = ""
+                                            } else {
+                                                pending = false
+                                                pendingResetKind = null
                                             }
                                         } else {
                                             onAddLessonToUnit(
@@ -1296,10 +1331,13 @@ fun VideoUnitsAdminSheet(
                                                 newLessonUrl,
                                                 newLessonDuration,
                                             )
-                                            newLessonTitle = ""
-                                            newLessonUrl = ""
-                                            newLessonDuration = ""
                                         }
+                                    },
+                                    helperText = when {
+                                        newLessonTitle.trim().length < 2 -> "اكتب اسم الدرس (حرفان على الأقل)."
+                                        lessonInputMode == 0 && newLessonUrl.isBlank() -> "ضع رابط يوتيوب أو رابط فيديو مباشر يبدأ بـ https://."
+                                        lessonInputMode == 1 && pickedLessonUri == null -> "اختر ملف فيديو من الجهاز (حتى 50 ميجابايت)."
+                                        else -> null
                                     },
                                 )
                             }

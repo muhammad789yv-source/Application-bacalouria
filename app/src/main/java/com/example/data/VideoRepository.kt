@@ -128,14 +128,26 @@ class VideoRepository(
             "YOUTUBE", "DIRECT_URL", "UPLOADED" -> sourceType
             else -> "YOUTUBE"
         }
-        val cleanVideoUrl = videoUrl.trim().take(800)
+        val cleanYtId = youtubeId?.trim().orEmpty().take(32)
+        val rawVideoUrl = videoUrl.trim().take(800)
+        val cleanVideoUrl = when {
+            cleanType == "YOUTUBE" && cleanYtId.isNotEmpty() ->
+                YouTubeUrlHelper.watchUrl(cleanYtId)
+            rawVideoUrl.isNotEmpty() && !rawVideoUrl.startsWith("http://") && !rawVideoUrl.startsWith("https://") ->
+                "https://$rawVideoUrl"
+            else -> rawVideoUrl
+        }
         val cleanBlobId = videoBlobId?.trim().orEmpty().take(128)
         require(cleanVideoUrl.isNotEmpty() || cleanBlobId.isNotEmpty()) {
             "يرجى إضافة رابط فيديو صالح أو رفع ملف فيديو من الجهاز."
         }
-        val cleanYtId = youtubeId?.trim().orEmpty().take(32)
         val cleanThumb = thumbnailUrl?.trim().orEmpty().take(800).let { raw ->
-            if (raw.startsWith("http://") || raw.startsWith("https://")) raw else ""
+            when {
+                raw.startsWith("http://") || raw.startsWith("https://") -> raw
+                cleanType == "YOUTUBE" && cleanYtId.isNotEmpty() ->
+                    "https://img.youtube.com/vi/$cleanYtId/hqdefault.jpg"
+                else -> ""
+            }
         }
         val cleanSize = fileSizeLabel?.trim().orEmpty().take(30)
         val cleanDuration = durationLabel.trim().take(20)

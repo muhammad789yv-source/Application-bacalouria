@@ -58,11 +58,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -168,9 +170,15 @@ fun OwnerPanelSection(
     onToggleLibraryBookPublished: (LibraryBook) -> Unit = {},
     onDeleteLibraryBook: (String) -> Unit = {},
     blobRepository: FileBlobRepository? = null,
+    externalSectionRequest: Pair<Int, Int>? = null,
     onNotify: (String) -> Unit = {},
 ) {
     var activeSection by remember { mutableIntStateOf(0) }
+    LaunchedEffect(externalSectionRequest?.first, externalSectionRequest?.second) {
+        externalSectionRequest?.let { (sec, _) ->
+            if (sec in 0..5) activeSection = sec
+        }
+    }
 
     val users = (allUsersState as? UiState.Success)?.data.orEmpty()
     val reports = (reportsState as? UiState.Success)?.data.orEmpty()
@@ -262,70 +270,119 @@ fun OwnerPanelSection(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Sub-tabs bar
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        FilterChip(
-                            selected = activeSection == 0,
-                            onClick = { activeSection = 0 },
-                            label = { Text("التحكم العام") },
-                            leadingIcon = { Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("owner_tab_config"),
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = activeSection == 1,
-                            onClick = { activeSection = 1 },
-                            label = { Text("المستخدمون (${users.size})") },
-                            leadingIcon = { Icon(Icons.Filled.People, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("owner_tab_users"),
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = activeSection == 2,
-                            onClick = { activeSection = 2 },
-                            label = { Text(if (openReportsCount > 0) "البلاغات ($openReportsCount)" else "البلاغات") },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Filled.Flag,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (openReportsCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                            modifier = Modifier.testTag("owner_tab_reports"),
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = activeSection == 3,
-                            onClick = { activeSection = 3 },
-                            label = { Text("المصادر") },
-                            leadingIcon = { Icon(Icons.Filled.LibraryBooks, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("owner_tab_resources"),
-                        )
-                    }
-                    item {
-                        val compCount = (competitionsState as? UiState.Success)?.data?.size ?: 0
-                        FilterChip(
-                            selected = activeSection == 4,
-                            onClick = { activeSection = 4 },
-                            label = { Text(if (compCount > 0) "المسابقات والأسئلة ($compCount)" else "المسابقات والأسئلة") },
-                            leadingIcon = { Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("owner_tab_competitions"),
-                        )
-                    }
-                    item {
-                        val booksCount = (libraryBooksState as? UiState.Success)?.data?.size ?: 0
-                        FilterChip(
-                            selected = activeSection == 5,
-                            onClick = { activeSection = 5 },
-                            label = { Text(if (booksCount > 0) "مكتبة PDF ($booksCount)" else "مكتبة PDF") },
-                            leadingIcon = { Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.testTag("owner_tab_library"),
-                        )
+                // Organized 2x3 Admin Module Grid (all tools visible at a glance)
+                val compCount = (competitionsState as? UiState.Success)?.data?.size ?: 0
+                val booksCount = (libraryBooksState as? UiState.Success)?.data?.size ?: 0
+                data class OwnerNavModule(
+                    val index: Int,
+                    val label: String,
+                    val icon: ImageVector,
+                    val badge: String?,
+                    val isAlert: Boolean,
+                    val testTag: String,
+                )
+                val modules = listOf(
+                    OwnerNavModule(0, "التحكم العام", Icons.Filled.Tune, null, false, "owner_tab_config"),
+                    OwnerNavModule(1, "المستخدمون", Icons.Filled.People, "${users.size}", false, "owner_tab_users"),
+                    OwnerNavModule(2, "البلاغات", Icons.Filled.Flag, if (openReportsCount > 0) "$openReportsCount" else null, openReportsCount > 0, "owner_tab_reports"),
+                    OwnerNavModule(3, "المصادر", Icons.Filled.LibraryBooks, null, false, "owner_tab_resources"),
+                    OwnerNavModule(4, "المسابقات", Icons.Filled.EmojiEvents, if (compCount > 0) "$compCount" else null, false, "owner_tab_competitions"),
+                    OwnerNavModule(5, "مكتبة PDF", Icons.Filled.PictureAsPdf, if (booksCount > 0) "$booksCount" else null, false, "owner_tab_library"),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    modules.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowItems.forEach { mod ->
+                                val selected = activeSection == mod.index
+                                Surface(
+                                    onClick = { activeSection = mod.index },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = when {
+                                        selected -> MaterialTheme.colorScheme.primaryContainer
+                                        mod.isAlert -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    },
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = when {
+                                            selected -> MaterialTheme.colorScheme.primary
+                                            mod.isAlert -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+                                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                        },
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(mod.testTag),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                            mod.isAlert -> MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                                                            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+                                                        },
+                                                    ),
+                                            ) {
+                                                Icon(
+                                                    imageVector = mod.icon,
+                                                    contentDescription = mod.label,
+                                                    modifier = Modifier.size(18.dp),
+                                                    tint = when {
+                                                        selected -> MaterialTheme.colorScheme.primary
+                                                        mod.isAlert -> MaterialTheme.colorScheme.error
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                )
+                                            }
+                                            Text(
+                                                text = mod.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (!mod.badge.isNullOrBlank()) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (mod.isAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.align(Alignment.TopEnd),
+                                            ) {
+                                                Text(
+                                                    text = mod.badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (mod.isAlert) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

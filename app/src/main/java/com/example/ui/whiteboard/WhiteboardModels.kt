@@ -42,6 +42,11 @@ enum class WhiteboardTool(val labelAr: String) {
     TEXT("نص"),
 }
 
+enum class EraserMode(val labelAr: String, val hintAr: String) {
+    OBJECT("ممحاة كاملة", "يمسح الخط أو الشكل بالكامل"),
+    PRECISION("ممحاة دقيقة", "مسح ناعم وعريض"),
+}
+
 enum class BoardBackground(
     val labelAr: String,
     val bgColor: Int,
@@ -99,6 +104,8 @@ data class WhiteboardSlide(
     val background: BoardBackground = BoardBackground.WHITE,
     val elements: List<BoardElement> = emptyList(),
     val redoStack: List<BoardElement> = emptyList(),
+    val undoHistory: List<List<BoardElement>> = emptyList(),
+    val redoHistory: List<List<BoardElement>> = emptyList(),
     val backgroundImagePath: String? = null,
 )
 
@@ -109,7 +116,95 @@ data class WhiteboardRenderSnapshot(
     val activeShape: ShapeElement?,
     val laserPoints: List<LaserPoint>,
     val backgroundBitmap: Bitmap?,
+    val eraserCursor: NormalizedPoint? = null,
+    val eraserCursorRadiusRatio: Float = 0.055f,
 )
+
+private fun distToSegment(
+    px: Float,
+    py: Float,
+    ax: Float,
+    ay: Float,
+    bx: Float,
+    by: Float,
+): Float {
+    val vx = bx - ax
+    val vy = by - ay
+    val lenSq = vx * vx + vy * vy
+    if (lenSq <= 1e-8f) {
+        val dx = px - ax
+        val dy = py - ay
+        return kotlin.math.sqrt(dx * dx + dy * dy)
+    }
+    val t = (((px - ax) * vx + (py - ay) * vy) / lenSq).coerceIn(0f, 1f)
+    val projX = ax + t * vx
+    val projY = ay + t * vy
+    val dx = px - projX
+    val dy = py - projY
+    return kotlin.math.sqrt(dx * dx + dy * dy)
+}
+
+/** Smooth normalized-space hit testing for whole-object erasing. */
+fun hitTestBoardElement(
+    element: BoardElement,
+    pt: NormalizedPoint,
+    radius: Float,
+): Boolean = when (element) {
+    is StrokeElement -> {
+        if (element.isEraser || element.points.isEmpty()) {
+            false
+        } else {
+            val hitR = radius + element.widthRatio * (if (element.isHighlighter) 1.5f else 0.7f)
+            if (element.points.size == 1) {
+                val p0 = element.points[0]
+                val dx = pt.x - p0.x
+                val dy = pt.y - p0.y
+                kotlin.math.sqrt(dx * dx + dy * dy) <= hitR
+            } else {
+                var hit = false
+                for (i in 1 until element.points.size) {
+                    val a = element.points[i - 1]
+                    val b = element.points[i]
+                    if (distToSegment(pt.x, pt.y, a.x, a.y, b.x, b.y) <= hitR) {
+                        hit = true
+                        break
+                    }
+                }
+                hit
+            }
+        }
+    }
+    is ShapeElement -> {
+        val hitR = radius + element.widthRatio * 0.7f
+        when (element.tool) {
+            WhiteboardTool.LINE, WhiteboardTool.ARROW ->
+                distToSegment(
+                    pt.x, pt.y,
+                    element.start.x, element.start.y,
+                    element.end.x, element.end.y,
+                ) <= hitR
+            WhiteboardTool.RECTANGLE, WhiteboardTool.CIRCLE -> {
+                val left = min(element.start.x, element.end.x)
+                val right = maxOf(element.start.x, element.end.x)
+                val top = min(element.start.y, element.end.y)
+                val bottom = maxOf(element.start.y, element.end.y)
+                val nearEdge = (pt.x in (left - hitR)..(right + hitR) &&
+                    (kotlin.math.abs(pt.y - top) <= hitR || kotlin.math.abs(pt.y - bottom) <= hitR)) ||
+                    (pt.y in (top - hitR)..(bottom + hitR) &&
+                        (kotlin.math.abs(pt.x - left) <= hitR || kotlin.math.abs(pt.x - right) <= hitR))
+                val inside = pt.x in left..right && pt.y in top..bottom
+                nearEdge || inside
+            }
+            else -> false
+        }
+    }
+    is TextElement -> {
+        val approxW = (element.text.length.coerceIn(4, 24) * 0.022f).coerceAtLeast(0.14f)
+        val approxH = (element.text.lines().size.coerceIn(1, 5) * 0.068f).coerceAtLeast(0.075f)
+        pt.x in (element.position.x - radius)..(element.position.x + approxW + radius) &&
+            pt.y in (element.position.y - radius)..(element.position.y + approxH + radius)
+    }
+}
 
 val WHITEBOARD_COLORS = listOf(
     Color.rgb(15, 23, 42),     // Ink Dark
@@ -448,6 +543,30 @@ fun renderWhiteboardFrame(
                 glowPaint.color = Color.rgb(239, 68, 68)
             }
         }
+    }
+
+    // 6. Live glowing eraser cursor ring (only when actively erasing on screen)
+    snapshot.eraserCursor?.let { cursor ->
+        val cx = cursor.x * w
+        val cy = cursor.y * h
+        val r = (snapshot.eraserCursorRadiusRatio * minDim).coerceAtLeast(16f)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.argb(46, 56, 189, 248)
+        }
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = Color.argb(215, 56, 189, 248)
+        }
+        val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+            color = Color.argb(180, 255, 255, 255)
+        }
+        canvas.drawCircle(cx, cy, r, fillPaint)
+        canvas.drawCircle(cx, cy, r, ringPaint)
+        canvas.drawCircle(cx, cy, r + 2.5f, outerPaint)
     }
 }
 
