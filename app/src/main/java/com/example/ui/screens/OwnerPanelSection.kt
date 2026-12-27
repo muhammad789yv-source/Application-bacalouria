@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SupportAgent
@@ -81,18 +82,22 @@ import com.example.data.BaccalaureateDefaults
 import com.example.data.Competition
 import com.example.data.CompetitionEntry
 import com.example.data.CompetitionQuestion
+import com.example.data.CourseAccessCode
 import com.example.data.FileBlobRepository
 import com.example.data.ForumReport
 import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
+import com.example.data.StudyVideo
 import com.example.data.SupportMessage
 import com.example.data.SupportStatus
 import com.example.data.SupportTicket
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.data.VideoCourse
+import com.example.data.VideoUnit
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientStart
 import com.example.ui.theme.PriorityHigh
@@ -183,12 +188,28 @@ fun OwnerPanelSection(
     onUpdateSupportStatus: (String, SupportStatus) -> Unit = { _, _ -> },
     onDeleteSupportTicket: (String) -> Unit = {},
     onReloadSupportTickets: () -> Unit = {},
+    courses: List<VideoCourse> = emptyList(),
+    videoUnits: List<VideoUnit> = emptyList(),
+    videos: List<StudyVideo> = emptyList(),
+    videoSubjects: List<String> = emptyList(),
+    courseCodes: List<CourseAccessCode> = emptyList(),
+    codesError: String? = null,
+    coursesLoadError: String? = null,
+    onReloadCourses: () -> Unit = {},
+    onObserveCourseCodes: (String) -> Unit = {},
+    onAddCourseWithPricing: (String, String, String?, String?, String?, String?, Boolean, String, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onUpdateCoursePricing: (VideoCourse, Boolean, String, String) -> Unit = { _, _, _, _ -> },
+    onGenerateCourseCodes: (String, Int, Int, String, String) -> Unit = { _, _, _, _, _ -> },
+    onToggleCodeActive: (CourseAccessCode) -> Unit = {},
+    onDeleteCourseCode: (CourseAccessCode) -> Unit = {},
+    onDeleteCourse: (VideoCourse) -> Unit = {},
+    onOpenUnitsManager: () -> Unit = {},
     onNotify: (String) -> Unit = {},
 ) {
     var activeSection by remember { mutableIntStateOf(0) }
     LaunchedEffect(externalSectionRequest?.first, externalSectionRequest?.second) {
         externalSectionRequest?.let { (sec, _) ->
-            if (sec in 0..6) activeSection = sec
+            if (sec in 0..7) activeSection = sec
         }
     }
 
@@ -401,6 +422,65 @@ fun OwnerPanelSection(
                 }
 
                 HorizontalDivider()
+
+                // Prominent embedded Courses, Pricing & Codes module card
+                val coursesSelected = activeSection == 7
+                val paidCoursesCount = courses.count { it.paid }
+                Surface(
+                    onClick = { activeSection = 7 },
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (coursesSelected) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        Color(0xFF0284C7).copy(alpha = 0.08f)
+                    },
+                    border = BorderStroke(
+                        width = if (coursesSelected) 1.5.dp else 1.dp,
+                        color = if (coursesSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color(0xFF0284C7).copy(alpha = 0.35f)
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_tab_courses"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayCircle,
+                            contentDescription = null,
+                            tint = Color(0xFF0284C7),
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "الكورسات والأسعار وأكواد التفعيل",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "الكل: ${courses.size} • مدفوعة: $paidCoursesCount • إنشاء وتوليد الأكواد",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF0284C7),
+                        ) {
+                            Text(
+                                text = "${courses.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
 
                 // Full-width Support Center Admin Inbox Button
                 val supportSelected = activeSection == 6
@@ -661,6 +741,26 @@ fun OwnerPanelSection(
                         onUpdateStatus = onUpdateSupportStatus,
                         onDeleteTicket = onDeleteSupportTicket,
                         onReload = onReloadSupportTickets,
+                    )
+
+                    7 -> AdminCoursesSection(
+                        courses = courses,
+                        units = videoUnits,
+                        videos = videos,
+                        subjects = videoSubjects,
+                        courseCodes = courseCodes,
+                        codesError = codesError,
+                        coursesLoadError = coursesLoadError,
+                        onReloadCourses = onReloadCourses,
+                        onObserveCourseCodes = onObserveCourseCodes,
+                        onAddCourseWithPricing = onAddCourseWithPricing,
+                        onUpdateCoursePricing = onUpdateCoursePricing,
+                        onGenerateCourseCodes = onGenerateCourseCodes,
+                        onToggleCodeActive = onToggleCodeActive,
+                        onDeleteCourseCode = onDeleteCourseCode,
+                        onDeleteCourse = onDeleteCourse,
+                        onOpenUnitsManager = onOpenUnitsManager,
+                        onNotify = onNotify,
                     )
                 }
             }

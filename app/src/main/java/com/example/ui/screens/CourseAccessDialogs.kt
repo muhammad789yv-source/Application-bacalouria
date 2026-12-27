@@ -7,6 +7,8 @@ import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,32 +16,38 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PauseCircle
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -56,6 +64,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CourseAccessCode
@@ -75,6 +84,20 @@ private fun shareText(context: Context, title: String, text: String) {
     context.startActivity(Intent.createChooser(intent, title))
 }
 
+private val PAYMENT_METHOD_PRESETS = listOf(
+    "فودافون كاش",
+    "إنستاباي",
+    "أورنج كاش",
+    "اتصالات كاش",
+    "تحويل بنكي",
+    "كاش / سنتر",
+)
+
+private val QUICK_PRICE_PRESETS = listOf(50, 100, 150, 200, 300, 500)
+
+private fun extractDigitsFromPrice(label: String): String =
+    label.filter { it.isDigit() }
+
 @Composable
 fun RedeemCourseCodeDialog(
     course: VideoCourse,
@@ -86,6 +109,7 @@ fun RedeemCourseCodeDialog(
     var codeInput by remember { mutableStateOf("") }
     var submitting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var copiedHint by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!submitting) onDismiss() },
@@ -111,7 +135,10 @@ fun RedeemCourseCodeDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = course.title,
                     style = MaterialTheme.typography.titleSmall,
@@ -120,41 +147,78 @@ fun RedeemCourseCodeDialog(
                 )
                 if (course.priceLabel.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = Color(0xFFFEF3C7),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = "السعر: ${course.priceLabel}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF92400E),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Payments,
+                                contentDescription = null,
+                                tint = Color(0xFFB45309),
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Text(
+                                text = "سعر الكورس: ${course.priceLabel}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF92400E),
+                            )
+                        }
                     }
                 }
                 if (course.purchaseContact.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = course.purchaseContact,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
+                                text = "طريقة الدفع للحصول على الكود:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
                             )
-                            IconButton(
-                                onClick = { copyText(context, "بيانات شراء الكورس", course.purchaseContact) },
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    Icons.Filled.ContentCopy,
-                                    contentDescription = "نسخ بيانات التواصل",
-                                    modifier = Modifier.size(18.dp),
+                                Text(
+                                    text = course.purchaseContact,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = {
+                                        copyText(context, "بيانات دفع الكورس", course.purchaseContact)
+                                        copiedHint = true
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedHint) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
+                                        contentDescription = "نسخ بيانات الدفع",
+                                        tint = if (copiedHint) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            if (copiedHint) {
+                                Text(
+                                    text = "تم نسخ بيانات الدفع بنجاح.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF059669),
+                                    fontWeight = FontWeight.Bold,
                                 )
                             }
                         }
@@ -188,14 +252,17 @@ fun RedeemCourseCodeDialog(
                         )
                     }
                 }
-                TextButton(
+                OutlinedButton(
                     onClick = {
                         onDismiss()
                         onOpenSupport()
                     },
-                    modifier = Modifier.align(Alignment.End),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
                 ) {
-                    Text("مشكلة في الكود؟ تواصل مع الدعم الفني")
+                    Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("أرسل إيصال الدفع للدعم المباشر", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         },
@@ -235,6 +302,7 @@ fun RedeemCourseCodeDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CourseAccessCodesAdminCard(
     course: VideoCourse,
@@ -248,20 +316,31 @@ fun CourseAccessCodesAdminCard(
 ) {
     val context = LocalContext.current
     var paid by remember(course.id, course.paid) { mutableStateOf(course.paid) }
-    var priceLabel by remember(course.id, course.priceLabel) { mutableStateOf(course.priceLabel) }
-    var purchaseContact by remember(course.id, course.purchaseContact) { mutableStateOf(course.purchaseContact) }
+    var priceText by remember(course.id, course.priceLabel) {
+        mutableStateOf(course.priceLabel)
+    }
+    var purchaseContact by remember(course.id, course.purchaseContact) {
+        mutableStateOf(course.purchaseContact)
+    }
+    var selectedMethod by remember(course.id, course.purchaseContact) {
+        mutableStateOf(PAYMENT_METHOD_PRESETS.firstOrNull { course.purchaseContact.contains(it) }.orEmpty())
+    }
 
+    // 0 = auto-generate batch, 1 = create custom code
+    var codeMode by remember(course.id) { mutableIntStateOf(0) }
     var batchCount by remember { mutableIntStateOf(5) }
     var maxUsesText by remember { mutableStateOf("1") }
     var codeNote by remember { mutableStateOf("") }
     var customCode by remember { mutableStateOf("") }
+
+    val numericPrice = extractDigitsFromPrice(priceText)
 
     Card(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(
             1.dp,
-            if (paid) Color(0xFFF59E0B).copy(alpha = 0.45f)
+            if (paid) Color(0xFFF59E0B).copy(alpha = 0.5f)
             else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
         ),
         modifier = Modifier.fillMaxWidth(),
@@ -270,137 +349,262 @@ fun CourseAccessCodesAdminCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Free vs Paid Segmented Pills
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (paid) Color(0xFFF59E0B).copy(alpha = 0.16f) else Color(0xFF10B981).copy(alpha = 0.14f),
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        imageVector = if (paid) Icons.Filled.Lock else Icons.Filled.LockOpen,
-                        contentDescription = null,
-                        tint = if (paid) Color(0xFFD97706) else Color(0xFF059669),
-                        modifier = Modifier.padding(9.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (paid) "كورس مدفوع بأكواد تفعيل" else "كورس مجاني للجميع",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (paid) "الطالب لازم يدخل كود صالح عشان يفتح الدروس" else "متاح لكل الطلاب بدون كود",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = paid,
-                    onCheckedChange = { paid = it },
-                    modifier = Modifier.testTag("course_paid_switch"),
+                FilterChip(
+                    selected = !paid,
+                    onClick = { paid = false },
+                    label = { Text("مجاني للجميع", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.LockOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.weight(1f).testTag("course_free_chip"),
+                )
+                FilterChip(
+                    selected = paid,
+                    onClick = { paid = true },
+                    label = { Text("مدفوع بفلوس", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.weight(1f).testTag("course_paid_switch"),
                 )
             }
 
             if (paid) {
-                OutlinedTextField(
-                    value = priceLabel,
-                    onValueChange = { priceLabel = it },
-                    label = { Text("السعر (اختياري)") },
-                    placeholder = { Text("مثال: 150 جنيه") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                // Price section
+                Text(
+                    text = "سعر الكورس",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFB45309),
                 )
+                OutlinedTextField(
+                    value = numericPrice,
+                    onValueChange = { digits ->
+                        val clean = digits.filter(Char::isDigit).take(6)
+                        priceText = if (clean.isNotBlank()) "$clean جنيه" else ""
+                    },
+                    label = { Text("السعر بالجنيه المصري (ج.م)") },
+                    placeholder = { Text("مثال: 150") },
+                    leadingIcon = { Icon(Icons.Filled.Payments, contentDescription = null) },
+                    suffix = { Text("جنيه", fontWeight = FontWeight.Bold) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("course_price_input"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    QUICK_PRICE_PRESETS.forEach { preset ->
+                        FilterChip(
+                            selected = numericPrice == preset.toString(),
+                            onClick = { priceText = "$preset جنيه" },
+                            label = { Text("$preset ج") },
+                        )
+                    }
+                }
+
+                // Payment method presets & details
+                Text(
+                    text = "طريقة الدفع واستلام الكود",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    PAYMENT_METHOD_PRESETS.forEach { method ->
+                        FilterChip(
+                            selected = selectedMethod == method,
+                            onClick = {
+                                selectedMethod = method
+                                val stripped = PAYMENT_METHOD_PRESETS.fold(purchaseContact) { acc, preset ->
+                                    acc.removePrefix("$preset:").removePrefix(preset).trim()
+                                }
+                                purchaseContact = if (stripped.isNotBlank()) {
+                                    "$method: $stripped"
+                                } else {
+                                    "$method: "
+                                }
+                            },
+                            label = { Text(method, maxLines = 1) },
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = purchaseContact,
                     onValueChange = { purchaseContact = it },
-                    label = { Text("طريقة الحصول على الكود (واتساب / تعليمات)") },
-                    placeholder = { Text("مثال: تواصل واتساب 010xxxxxxxx للحصول على الكود") },
-                    minLines = 1,
-                    maxLines = 3,
+                    label = { Text("رقم المحفظة / الحساب وتعليمات الدفع") },
+                    placeholder = { Text("مثال: فودافون كاش 010xxxxxxxx ثم أرسل إيصال التحويل في الدعم المباشر") },
+                    minLines = 2,
+                    maxLines = 4,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().testTag("course_payment_info_input"),
                 )
+
+                // Student preview
+                if (priceText.isNotBlank() || purchaseContact.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFFEF3C7).copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "معاينة ما يراه الطالب:",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF92400E),
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    priceText.takeIf { it.isNotBlank() }?.let { "السعر: $it" },
+                                    purchaseContact.takeIf { it.isNotBlank() },
+                                ).joinToString(" • "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF78350F),
+                            )
+                        }
+                    }
+                }
             }
 
             Button(
-                onClick = { onSavePricing(paid, priceLabel.trim(), purchaseContact.trim()) },
+                onClick = { onSavePricing(paid, priceText.trim(), purchaseContact.trim()) },
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_course_pricing_button"),
             ) {
                 Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (paid) "حفظ إعدادات الكورس المدفوع" else "حفظ ككورس مجاني", fontWeight = FontWeight.Bold)
+                Text(if (paid) "حفظ السعر وطريقة الدفع" else "حفظ ككورس مجاني", fontWeight = FontWeight.Bold)
             }
 
             if (paid || codes.isNotEmpty()) {
-                Spacer(Modifier.height(2.dp))
+                HorizontalDivider()
                 Text(
-                    text = "توليد وإدارة أكواد التفعيل",
+                    text = "أكواد تفعيل الكورس",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                 )
+                // Mode switch: Auto-generate vs Custom code
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf(1, 5, 10, 25).forEach { count ->
-                        FilterChip(
-                            selected = batchCount == count && customCode.isBlank(),
-                            onClick = {
-                                batchCount = count
-                                customCode = ""
-                            },
-                            label = { Text("$count") },
-                        )
+                    FilterChip(
+                        selected = codeMode == 0,
+                        onClick = { codeMode = 0 },
+                        label = { Text("توليد تلقائي", maxLines = 1) },
+                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f).testTag("code_mode_auto_chip"),
+                    )
+                    FilterChip(
+                        selected = codeMode == 1,
+                        onClick = { codeMode = 1 },
+                        label = { Text("إنشاء كود مخصص", maxLines = 1) },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        modifier = Modifier.weight(1f).testTag("code_mode_custom_chip"),
+                    )
+                }
+
+                if (codeMode == 0) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf(1, 5, 10, 25).forEach { count ->
+                            FilterChip(
+                                selected = batchCount == count,
+                                onClick = { batchCount = count },
+                                label = { Text("$count") },
+                            )
+                        }
                     }
+                } else {
+                    OutlinedTextField(
+                        value = customCode,
+                        onValueChange = { customCode = it.uppercase().replace(" ", "") },
+                        label = { Text("اكتب الكود المخصص") },
+                        placeholder = { Text("مثال: ARABIC2027") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                        leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("custom_course_code_input"),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     OutlinedTextField(
                         value = maxUsesText,
                         onValueChange = { maxUsesText = it.filter(Char::isDigit).take(4) },
-                        label = { Text("مرات/كود") },
+                        label = { Text("عدد الطلاب لكل كود") },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = codeNote,
+                        onValueChange = { codeNote = it },
+                        label = { Text("ملاحظة (اختياري)") },
+                        placeholder = { Text("مجموعة أ") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f),
                     )
                 }
-                OutlinedTextField(
-                    value = customCode,
-                    onValueChange = { customCode = it.uppercase().replace(" ", "") },
-                    label = { Text("كود مخصص (اختياري)") },
-                    placeholder = { Text("مثل: RAMADAN2027") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = codeNote,
-                    onValueChange = { codeNote = it },
-                    label = { Text("ملاحظة للأكواد (اختياري)") },
-                    placeholder = { Text("مثال: دفعة أكتوبر - مجموعة أ") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = {
                             val maxUses = maxUsesText.toIntOrNull()?.coerceIn(1, 5000) ?: 1
-                            onGenerateCodes(batchCount, maxUses, codeNote, customCode)
-                            customCode = ""
-                            codeNote = ""
+                            if (codeMode == 1) {
+                                val clean = customCode.trim()
+                                if (clean.length < 4) {
+                                    onNotify("اكتب كود مخصص لا يقل عن 4 حروف أو أرقام.")
+                                    return@Button
+                                }
+                                onGenerateCodes(1, maxUses, codeNote, clean)
+                                customCode = ""
+                                codeNote = ""
+                            } else {
+                                onGenerateCodes(batchCount, maxUses, codeNote, "")
+                                codeNote = ""
+                            }
                         },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f).height(48.dp).testTag("generate_course_codes_button"),
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(if (customCode.isNotBlank()) "إنشاء الكود" else "توليد $batchCount كود", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (codeMode == 1) "إنشاء الكود المخصص" else "توليد $batchCount كود تلقائياً",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     val usableCodes = codes.filter { it.isUsable }
                     if (usableCodes.isNotEmpty()) {
@@ -441,7 +645,7 @@ fun CourseAccessCodesAdminCard(
 
                 if (codes.isEmpty()) {
                     Text(
-                        text = "مفيش أكواد للكورس ده لسه. ولّد أكواد من فوق عشان توزعها على الطلاب.",
+                        text = "لا توجد أكواد لهذا الكورس بعد. أنشئ كوداً مخصصاً أو ولّد أكواداً تلقائياً.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

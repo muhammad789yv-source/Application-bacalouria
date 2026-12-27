@@ -498,10 +498,10 @@ fun ControlPanelScreen(
                         ) {
                             QuickHubCard(
                                 title = "كورسات الفيديوهات",
-                                subtitle = "${courses.size} كورس • ${videos.size} درس",
+                                subtitle = "${courses.size} كورس • مدفوعة: ${courses.count { it.paid }}",
                                 icon = Icons.Filled.PlayCircle,
                                 accentColor = Color(0xFF0284C7),
-                                onClick = { showVideoUnitsAdmin = true },
+                                onClick = { jumpToOwnerSection(7) },
                                 modifier = Modifier.weight(1f).testTag("control_video_units_card"),
                             )
                             QuickHubCard(
@@ -642,6 +642,22 @@ fun ControlPanelScreen(
                         onUpdateSupportStatus = onUpdateSupportStatus,
                         onDeleteSupportTicket = onDeleteSupportTicket,
                         onReloadSupportTickets = onReloadSupportTickets,
+                        courses = courses,
+                        videoUnits = videoUnits,
+                        videos = videos,
+                        videoSubjects = videoSubjects,
+                        courseCodes = courseCodes,
+                        codesError = codesError,
+                        coursesLoadError = coursesLoadError,
+                        onReloadCourses = onReloadCourses,
+                        onObserveCourseCodes = onObserveCourseCodes,
+                        onAddCourseWithPricing = onAddCourseWithPricing,
+                        onUpdateCoursePricing = onUpdateCoursePricing,
+                        onGenerateCourseCodes = onGenerateCourseCodes,
+                        onToggleCodeActive = onToggleCodeActive,
+                        onDeleteCourseCode = onDeleteCourseCode,
+                        onDeleteCourse = onDeleteCourse,
+                        onOpenUnitsManager = { showVideoUnitsAdmin = true },
                         onNotify = onNotify,
                     )
                 }
