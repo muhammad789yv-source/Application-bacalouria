@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -79,6 +80,7 @@ import com.example.data.BaccalaureateDefaults
 import com.example.data.Competition
 import com.example.data.CompetitionEntry
 import com.example.data.CompetitionQuestion
+import com.example.data.CourseAccessCode
 import com.example.data.CourseAttachment
 import com.example.data.FileBlobRepository
 import com.example.data.ForumReport
@@ -88,6 +90,9 @@ import com.example.data.PublicResource
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
 import com.example.data.StudyVideo
+import com.example.data.SupportMessage
+import com.example.data.SupportStatus
+import com.example.data.SupportTicket
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.VideoCourse
@@ -213,6 +218,23 @@ fun ControlPanelScreen(
     videoUploadStatusLabel: String = "",
     coursesLoadError: String? = null,
     onReloadCourses: () -> Unit = {},
+    onAddCourseWithPricing: (String, String, String?, String?, String?, String?, Boolean, String, String) -> Unit = { t, s, c, d, tn, tb, _, _, _ -> onAddCourse(t, s, c, d, tn, tb) },
+    onUpdateCoursePricing: (VideoCourse, Boolean, String, String) -> Unit = { _, _, _, _ -> },
+    courseCodes: List<CourseAccessCode> = emptyList(),
+    codesError: String? = null,
+    onObserveCourseCodes: (String) -> Unit = {},
+    onGenerateCourseCodes: (String, Int, Int, String, String) -> Unit = { _, _, _, _, _ -> },
+    onToggleCodeActive: (CourseAccessCode) -> Unit = {},
+    onDeleteCourseCode: (CourseAccessCode) -> Unit = {},
+    supportTickets: List<SupportTicket> = emptyList(),
+    selectedSupportMessages: List<SupportMessage> = emptyList(),
+    supportTicketsError: String? = null,
+    onOpenSupportTicket: (String) -> Unit = {},
+    onSendAdminSupportReply: (SupportTicket, String, (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(false) },
+    onUpdateSupportStatus: (String, SupportStatus) -> Unit = { _, _ -> },
+    onDeleteSupportTicket: (String) -> Unit = {},
+    onReloadSupportTickets: () -> Unit = {},
+    onOpenSupport: () -> Unit = {},
     onShareReport: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
@@ -257,6 +279,14 @@ fun ControlPanelScreen(
             initialSubject = videoSubjects.firstOrNull().orEmpty(),
             courses = courses,
             onAddCourse = onAddCourse,
+            onAddCourseWithPricing = onAddCourseWithPricing,
+            onUpdateCoursePricing = onUpdateCoursePricing,
+            courseCodes = courseCodes,
+            codesError = codesError,
+            onObserveCourseCodes = onObserveCourseCodes,
+            onGenerateCourseCodes = onGenerateCourseCodes,
+            onToggleCodeActive = onToggleCodeActive,
+            onDeleteCourseCode = onDeleteCourseCode,
             onRenameCourse = onRenameCourse,
             onDeleteCourse = onDeleteCourse,
             onMoveCourse = onMoveCourse,
@@ -534,6 +564,35 @@ fun ControlPanelScreen(
                                 Text("الإعدادات", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                        val unreadSupport = supportTickets.count { it.unreadByAdmin }
+                        val openSupport = supportTickets.count { it.statusEnum != SupportStatus.RESOLVED }
+                        OutlinedButton(
+                            onClick = { jumpToOwnerSection(6) },
+                            shape = RoundedCornerShape(14.dp),
+                            border = if (unreadSupport > 0) BorderStroke(1.5.dp, Color(0xFFD97706)) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("control_quick_support"),
+                        ) {
+                            Icon(
+                                Icons.Filled.SupportAgent,
+                                contentDescription = null,
+                                tint = if (unreadSupport > 0) Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (openSupport > 0 || unreadSupport > 0) {
+                                    "صندوق الدعم الفني (مفتوحة: $openSupport • جديد: $unreadSupport)"
+                                } else {
+                                    "صندوق الدعم الفني (AI + بشري)"
+                                },
+                                fontWeight = if (unreadSupport > 0) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -575,6 +634,14 @@ fun ControlPanelScreen(
                         onDeleteLibraryBook = onDeleteLibraryBook,
                         blobRepository = blobRepository,
                         externalSectionRequest = ownerJumpRequest,
+                        supportTickets = supportTickets,
+                        selectedSupportMessages = selectedSupportMessages,
+                        supportTicketsError = supportTicketsError,
+                        onOpenSupportTicket = onOpenSupportTicket,
+                        onSendAdminSupportReply = onSendAdminSupportReply,
+                        onUpdateSupportStatus = onUpdateSupportStatus,
+                        onDeleteSupportTicket = onDeleteSupportTicket,
+                        onReloadSupportTickets = onReloadSupportTickets,
                         onNotify = onNotify,
                     )
                 }
@@ -738,6 +805,16 @@ fun ControlPanelScreen(
                         icon = Icons.Filled.Settings,
                         onClick = onOpenSettings,
                         testTag = "open_app_settings_button",
+                    )
+                }
+
+                item(key = "support_center_entry") {
+                    PanelActionCard(
+                        title = "الدعم الفني الذكي",
+                        subtitle = "مساعد فوري بالذكاء الاصطناعي + تحويل مباشر للدعم البشري",
+                        icon = Icons.Filled.SupportAgent,
+                        onClick = onOpenSupport,
+                        testTag = "open_support_center_button",
                     )
                 }
 

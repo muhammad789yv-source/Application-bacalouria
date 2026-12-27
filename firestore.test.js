@@ -942,4 +942,175 @@ test("Chunked file_blobs uploads and direct-uploaded library books/covers", asyn
   );
 });
 
+test("Paid course access codes and atomic student course enrollment rules", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  // Student cannot create or list course codes
+  await assertFails(
+    aliceDb.collection("course_codes").doc("BAC-FAKE-0001").set({
+      code: "BAC-FAKE-0001",
+      courseId: "course_math",
+      maxUses: 1,
+      usedCount: 0,
+      usedBy: [],
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(aliceDb.collection("course_codes").get());
+
+  // Owner creates a single-use code for course_math
+  await assertSucceeds(
+    ownerDb.collection("course_codes").doc("BAC-MATH-2027").set({
+      code: "BAC-MATH-2027",
+      courseId: "course_math",
+      maxUses: 1,
+      usedCount: 0,
+      usedBy: [],
+      active: true,
+      note: "دفعة أكتوبر",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice can look up exact code she typed, cannot enroll without redeeming code atomically
+  await assertSucceeds(aliceDb.collection("course_codes").doc("BAC-MATH-2027").get());
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("course_enrollments").doc("course_math").set({
+      userId: ALICE_UID,
+      courseId: "course_math",
+      codeId: "BAC-MATH-2027",
+      code: "BAC-MATH-2027",
+      redeemedAt: pastDate(2000),
+    })
+  );
+
+  // Atomic batch redemption succeeds for Alice
+  const aliceBatch = aliceDb.batch();
+  aliceBatch.update(aliceDb.collection("course_codes").doc("BAC-MATH-2027"), {
+    usedCount: 1,
+    usedBy: [ALICE_UID],
+    updatedAt: pastDate(2000),
+  });
+  aliceBatch.set(
+    aliceDb.collection("users").doc(ALICE_UID).collection("course_enrollments").doc("course_math"),
+    {
+      userId: ALICE_UID,
+      courseId: "course_math",
+      codeId: "BAC-MATH-2027",
+      code: "BAC-MATH-2027",
+      redeemedAt: pastDate(2000),
+    }
+  );
+  await assertSucceeds(aliceBatch.commit());
+
+  // Bob cannot reuse exhausted code or read Alice's enrollment
+  const bobBatch = bobDb.batch();
+  bobBatch.update(bobDb.collection("course_codes").doc("BAC-MATH-2027"), {
+    usedCount: 2,
+    usedBy: [ALICE_UID, BOB_UID],
+    updatedAt: pastDate(1000),
+  });
+  bobBatch.set(
+    bobDb.collection("users").doc(BOB_UID).collection("course_enrollments").doc("course_math"),
+    {
+      userId: BOB_UID,
+      courseId: "course_math",
+      codeId: "BAC-MATH-2027",
+      code: "BAC-MATH-2027",
+      redeemedAt: pastDate(1000),
+    }
+  );
+  await assertFails(bobBatch.commit());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("course_enrollments").get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("course_enrollments").get());
+});
+
+test("Support tickets and messages isolate students while allowing admin replies", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  // Alice creates a support ticket
+  await assertSucceeds(
+    aliceDb.collection("support_tickets").doc("tkt_1").set({
+      userId: ALICE_UID,
+      userName: "سارة",
+      userEmail: "sara@example.com",
+      subject: "مشكلة في كود كورس الفيزياء",
+      category: "CODES",
+      status: "OPEN",
+      aiSummary: "الكود يظهر غير صالح رغم إدخاله صحيحاً.",
+      lastMessagePreview: "أحتاج مساعدة في التفعيل",
+      unreadByAdmin: true,
+      unreadByUser: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Alice writes USER and AI context messages
+  await assertSucceeds(
+    aliceDb.collection("support_tickets").doc("tkt_1").collection("messages").doc("m_1").set({
+      ticketId: "tkt_1",
+      senderId: ALICE_UID,
+      senderName: "سارة",
+      senderRole: "USER",
+      text: "الكود مش شغال",
+      createdAt: created,
+    })
+  );
+  // Alice cannot spoof ADMIN role
+  await assertFails(
+    aliceDb.collection("support_tickets").doc("tkt_1").collection("messages").doc("m_spoof").set({
+      ticketId: "tkt_1",
+      senderId: ALICE_UID,
+      senderName: "الدعم",
+      senderRole: "ADMIN",
+      text: "تم الحل",
+      createdAt: created,
+    })
+  );
+
+  // Bob cannot read Alice's ticket or list all tickets
+  await assertFails(bobDb.collection("support_tickets").doc("tkt_1").get());
+  await assertFails(bobDb.collection("support_tickets").doc("tkt_1").collection("messages").get());
+  await assertFails(bobDb.collection("support_tickets").get());
+
+  // Admin can list tickets, reply as ADMIN, and resolve
+  await assertSucceeds(ownerDb.collection("support_tickets").get());
+  await assertSucceeds(
+    ownerDb.collection("support_tickets").doc("tkt_1").collection("messages").doc("m_admin").set({
+      ticketId: "tkt_1",
+      senderId: OWNER_UID,
+      senderName: "فريق الدعم الفني",
+      senderRole: "ADMIN",
+      text: "تم فحص الكود وتفعيله لك الآن.",
+      createdAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("support_tickets").doc("tkt_1").update({
+      status: "RESOLVED",
+      lastMessagePreview: "تم فحص الكود وتفعيله لك الآن.",
+      unreadByAdmin: false,
+      unreadByUser: true,
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("support_tickets").where("userId", "==", ALICE_UID).get());
+  await assertSucceeds(ownerDb.collection("support_tickets").doc("tkt_1").delete());
+});
+
+
 

@@ -1002,5 +1002,145 @@ service cloud.firestore {
           (existing().ownerId == request.auth.uid || isAdmin());
       }
     }
+
+    // --- Paid Course Access Codes (Admin creates/lists; students can lookup exact code and redeem once atomically) ---
+    match /course_codes/{codeId} {
+      allow get: if isSignedIn() && isValidId(codeId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(codeId) &&
+        incoming().code == codeId &&
+        incoming().courseId is string && isValidId(incoming().courseId) &&
+        incoming().maxUses is int && incoming().maxUses >= 1 && incoming().maxUses <= 5000 &&
+        incoming().usedCount == 0 &&
+        incoming().usedBy is list && incoming().usedBy.size() == 0 &&
+        incoming().active is bool &&
+        (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 160)) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().keys().hasAll(['code', 'courseId', 'maxUses', 'usedCount', 'usedBy', 'active', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['code', 'courseId', 'maxUses', 'usedCount', 'usedBy', 'active', 'note', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() && isValidId(codeId) &&
+        incoming().code == existing().code &&
+        incoming().courseId == existing().courseId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+          // Admin manages active status, note, or maxUses
+          (isAdmin() &&
+            incoming().maxUses is int && incoming().maxUses >= existing().usedCount && incoming().maxUses <= 5000 &&
+            incoming().active is bool &&
+            (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 160)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'maxUses', 'note', 'updatedAt'])) ||
+          // Active student redeems an exact valid code once
+          (isUserActiveForCommunity() &&
+            existing().active == true &&
+            existing().usedCount is int &&
+            existing().maxUses is int &&
+            existing().usedCount < existing().maxUses &&
+            existing().usedBy is list &&
+            !(request.auth.uid in existing().usedBy) &&
+            incoming().usedBy is list &&
+            incoming().usedCount == existing().usedCount + 1 &&
+            incoming().usedBy.size() == existing().usedBy.size() + 1 &&
+            request.auth.uid in incoming().usedBy &&
+            incoming().usedBy.hasAll(existing().usedBy) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'usedBy', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(codeId);
+    }
+
+    // --- Per-user Course Enrollments unlocked atomically via a valid course access code ---
+    match /users/{userId}/course_enrollments/{courseId} {
+      allow get, list: if isOwner(userId) || isAdmin();
+
+      allow create: if isValidId(userId) && isValidId(courseId) && (
+        isAdmin() || (
+          isOwner(userId) &&
+          isUserActiveForCommunity() &&
+          incoming().userId == request.auth.uid &&
+          incoming().courseId == courseId &&
+          incoming().codeId is string && isValidId(incoming().codeId) &&
+          incoming().code == incoming().codeId &&
+          incoming().redeemedAt is timestamp && incoming().redeemedAt <= request.time &&
+          incoming().keys().hasAll(['userId', 'courseId', 'codeId', 'code', 'redeemedAt']) &&
+          incoming().keys().hasOnly(['userId', 'courseId', 'codeId', 'code', 'redeemedAt']) &&
+          get(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.courseId == courseId &&
+          get(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.active == true &&
+          request.auth.uid in getAfter(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.usedBy
+        )
+      );
+
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // --- Technical Support Tickets (AI escalation + Human Admin replies) ---
+    match /support_tickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+        isValidId(ticketId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'OPEN' &&
+        incoming().category in ['TECHNICAL', 'COURSES', 'CODES', 'ACCOUNT', 'OTHER'] &&
+        incoming().subject is string && incoming().subject.size() >= 1 && incoming().subject.size() <= 140 &&
+        incoming().userName is string && incoming().userName.size() <= 80 &&
+        incoming().userEmail is string && incoming().userEmail.size() <= 120 &&
+        incoming().aiSummary is string && incoming().aiSummary.size() <= 2000 &&
+        incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 300 &&
+        incoming().unreadByAdmin is bool &&
+        incoming().unreadByUser is bool &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().keys().hasAll(['userId', 'userName', 'userEmail', 'subject', 'category', 'status', 'aiSummary', 'lastMessagePreview', 'unreadByAdmin', 'unreadByUser', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'userName', 'userEmail', 'subject', 'category', 'status', 'aiSummary', 'lastMessagePreview', 'unreadByAdmin', 'unreadByUser', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+        isValidId(ticketId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().lastMessagePreview is string && incoming().lastMessagePreview.size() <= 300 &&
+        incoming().unreadByAdmin is bool &&
+        incoming().unreadByUser is bool && (
+          (isAdmin() &&
+            incoming().status in ['OPEN', 'IN_PROGRESS', 'RESOLVED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessagePreview', 'unreadByAdmin', 'unreadByUser', 'updatedAt'])) ||
+          (existing().userId == request.auth.uid &&
+            (incoming().status == existing().status || incoming().status == 'OPEN') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessagePreview', 'unreadByAdmin', 'unreadByUser', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(ticketId);
+
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && isValidId(ticketId) &&
+          (isAdmin() || get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+          isValidId(ticketId) &&
+          isValidId(msgId) &&
+          incoming().ticketId == ticketId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().senderName is string && incoming().senderName.size() <= 80 &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 4000 &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().keys().hasAll(['ticketId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt']) &&
+          incoming().keys().hasOnly(['ticketId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt']) && (
+            (isAdmin() && incoming().senderRole in ['ADMIN', 'AI', 'USER']) ||
+            (get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid &&
+              incoming().senderRole in ['USER', 'AI'])
+          );
+
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(ticketId) && isValidId(msgId);
+      }
+    }
   }
 }

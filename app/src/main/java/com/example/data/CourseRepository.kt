@@ -48,6 +48,12 @@ data class VideoCourse(
     val order: Int = 0,
     /** ملفات وملازم وروابط الكورس القابلة للفتح أو التحميل للطالب. */
     val attachments: List<CourseAttachment> = emptyList(),
+    /** هل الكورس مدفوع ويحتاج كود تفعيل؟ (مخزن في Firestore باسم paid). */
+    val paid: Boolean = false,
+    /** نص السعر المعروض للطالب مثل «١٥٠ جنيه» أو «باقة الترم». */
+    val priceLabel: String = "",
+    /** وسيلة التواصل أو تعليمات الحصول على كود التفعيل. */
+    val purchaseContact: String = "",
 )
 
 class CourseRepository(private val db: FirebaseFirestore) {
@@ -103,6 +109,9 @@ class CourseRepository(private val db: FirebaseFirestore) {
                         teacherBio = doc.getString("teacherBio").orEmpty(),
                         order = (doc.getLong("order") ?: 0L).toInt(),
                         attachments = parseAttachments(doc.get("files")),
+                        paid = doc.getBoolean("paid") ?: false,
+                        priceLabel = doc.getString("priceLabel").orEmpty(),
+                        purchaseContact = doc.getString("purchaseContact").orEmpty(),
                     )
                 }.getOrNull()
             }.sortedWith(compareBy({ it.order }, { it.title }))
@@ -121,6 +130,9 @@ class CourseRepository(private val db: FirebaseFirestore) {
         teacherName: String? = null,
         teacherBio: String? = null,
         attachments: List<CourseAttachment> = emptyList(),
+        paid: Boolean = false,
+        priceLabel: String = "",
+        purchaseContact: String = "",
     ): Result<String> = runCatching {
         val doc = coursesCollection.document()
         doc.set(
@@ -134,6 +146,9 @@ class CourseRepository(private val db: FirebaseFirestore) {
                 if (!teacherName.isNullOrBlank()) put("teacherName", teacherName.trim())
                 if (!teacherBio.isNullOrBlank()) put("teacherBio", teacherBio.trim())
                 if (attachments.isNotEmpty()) put("files", attachments.map { it.toFirestoreMap() })
+                put("paid", paid)
+                if (priceLabel.isNotBlank()) put("priceLabel", priceLabel.trim())
+                if (purchaseContact.isNotBlank()) put("purchaseContact", purchaseContact.trim())
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             },
@@ -151,6 +166,9 @@ class CourseRepository(private val db: FirebaseFirestore) {
         description: String? = null,
         teacherName: String? = null,
         teacherBio: String? = null,
+        paid: Boolean? = null,
+        priceLabel: String? = null,
+        purchaseContact: String? = null,
     ): Result<Unit> = runCatching {
         val payload = buildMap<String, Any> {
             if (title != null) put("title", title.trim())
@@ -161,6 +179,9 @@ class CourseRepository(private val db: FirebaseFirestore) {
             if (coverData != null) put("coverData", coverData)
             if (teacherName != null) put("teacherName", teacherName.trim())
             if (teacherBio != null) put("teacherBio", teacherBio.trim())
+            if (paid != null) put("paid", paid)
+            if (priceLabel != null) put("priceLabel", priceLabel.trim())
+            if (purchaseContact != null) put("purchaseContact", purchaseContact.trim())
             put("updatedAt", FieldValue.serverTimestamp())
         }
         coursesCollection.document(courseId).update(payload).await()

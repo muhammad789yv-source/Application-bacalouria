@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Vibration
@@ -121,6 +122,7 @@ fun SettingsScreen(
     onCheckForUpdate: () -> Unit,
     onSignOut: () -> Unit,
     onNotify: (String) -> Unit,
+    onOpenSupport: () -> Unit = {},
     onSyncDarkModeToProfile: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -605,6 +607,19 @@ fun SettingsScreen(
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("التحديثات", maxLines = 1)
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenSupport,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_open_support_button"),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("الدعم الفني الذكي (AI + دعم بشري)")
                         }
 
                         OutlinedButton(

@@ -8,6 +8,8 @@ import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
 import com.example.data.BookCoverCatalog
 import com.example.data.CourseAttachment
+import com.example.data.CourseAccessCode
+import com.example.data.CourseCodeRepository
 import com.example.data.VideoCourse
 import com.example.data.CourseRepository
 import java.util.UUID
@@ -130,11 +132,121 @@ class VideoViewModel(
     private val _unitsError = MutableStateFlow<String?>(null)
     val unitsError: StateFlow<String?> = _unitsError.asStateFlow()
 
+    private val courseCodeRepository: CourseCodeRepository by lazy { CourseCodeRepository.create(db) }
+    private val _enrolledCourseIds = MutableStateFlow<Set<String>>(emptySet())
+    val enrolledCourseIds: StateFlow<Set<String>> = _enrolledCourseIds.asStateFlow()
+    private var enrollmentsJob: Job? = null
+
+    private val _selectedCourseCodes = MutableStateFlow<List<CourseAccessCode>>(emptyList())
+    val selectedCourseCodes: StateFlow<List<CourseAccessCode>> = _selectedCourseCodes.asStateFlow()
+    private var codesJob: Job? = null
+    private var observedCodesCourseId: String = ""
+
+    private val _codesError = MutableStateFlow<String?>(null)
+    val codesError: StateFlow<String?> = _codesError.asStateFlow()
+
     init {
         startObserving(isAdmin = false)
         refreshCatalogCovers()
         observeUnits()
         observeCourses()
+        observeEnrollments()
+    }
+
+    private fun observeEnrollments() {
+        enrollmentsJob?.cancel()
+        if (currentUserId.isBlank()) {
+            _enrolledCourseIds.value = emptySet()
+            return
+        }
+        enrollmentsJob = viewModelScope.launch {
+            courseCodeRepository.observeUserEnrollments(currentUserId)
+                .catch { /* keep existing set cleanly on transient error */ }
+                .collect { ids -> _enrolledCourseIds.value = ids }
+        }
+    }
+
+    fun observeCodesForCourse(courseId: String) {
+        if (!currentIsAdmin || courseId.isBlank()) {
+            codesJob?.cancel()
+            observedCodesCourseId = ""
+            _selectedCourseCodes.value = emptyList()
+            _codesError.value = null
+            return
+        }
+        if (observedCodesCourseId == courseId && codesJob?.isActive == true) return
+        observedCodesCourseId = courseId
+        codesJob?.cancel()
+        _codesError.value = null
+        codesJob = viewModelScope.launch {
+            courseCodeRepository.observeCodesForCourse(courseId)
+                .catch { err -> _codesError.value = userMessage(err, "تعذر تحميل الأكواد.", "أكواد") }
+                .collect { list ->
+                    _selectedCourseCodes.value = list
+                    _codesError.value = null
+                }
+        }
+    }
+
+    fun generateCourseCodes(
+        courseId: String,
+        count: Int,
+        maxUsesPerCode: Int = 1,
+        note: String = "",
+        customCode: String = "",
+        onResult: (Result<List<String>>) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            val result = guarded("أكواد") {
+                courseCodeRepository.generateCodes(courseId, count, maxUsesPerCode, note, customCode)
+            }
+            result
+                .onSuccess { created ->
+                    notify("تم توليد ${created.size} كود تفعيل بنجاح.")
+                }
+                .onFailure { err ->
+                    notify(userMessage(err, "تعذر توليد الأكواد.", "أكواد"))
+                }
+            onResult(result)
+        }
+    }
+
+    fun toggleCourseCodeActive(code: CourseAccessCode) {
+        viewModelScope.launch {
+            guarded("أكواد") { courseCodeRepository.toggleCodeActive(code.code, !code.active) }
+                .onSuccess {
+                    notify(if (!code.active) "تم تفعيل الكود ${code.code}." else "تم إيقاف الكود ${code.code}.")
+                }
+                .onFailure { notify(userMessage(it, "تعذر تحديث حالة الكود.", "أكواد")) }
+        }
+    }
+
+    fun deleteCourseCode(code: CourseAccessCode) {
+        viewModelScope.launch {
+            guarded("أكواد") { courseCodeRepository.deleteCode(code.code) }
+                .onSuccess { notify("تم حذف الكود ${code.code}.") }
+                .onFailure { notify(userMessage(it, "تعذر حذف الكود.", "أكواد")) }
+        }
+    }
+
+    fun redeemCourseCode(
+        courseId: String,
+        rawCode: String,
+        onComplete: (Boolean, String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = guarded("تفعيل") {
+                courseCodeRepository.redeemCode(currentUserId, courseId, rawCode)
+            }
+            res.onSuccess {
+                _enrolledCourseIds.value = _enrolledCourseIds.value + courseId
+                notify("تم تفعيل الكورس بنجاح! استمتع بالمشاهدة.")
+                onComplete(true, null)
+            }.onFailure { err ->
+                val msg = userMessage(err, "تعذر تفعيل الكود.", "تفعيل")
+                onComplete(false, msg)
+            }
+        }
     }
 
     private fun observeCourses() {
@@ -182,6 +294,9 @@ class VideoViewModel(
         description: String? = null,
         teacherName: String? = null,
         teacherBio: String? = null,
+        paid: Boolean = false,
+        priceLabel: String = "",
+        purchaseContact: String = "",
     ) {
         val clean = title.trim()
         if (clean.isEmpty()) {
@@ -200,6 +315,9 @@ class VideoViewModel(
                         description = description,
                         teacherName = teacherName,
                         teacherBio = teacherBio,
+                        paid = paid,
+                        priceLabel = priceLabel,
+                        purchaseContact = purchaseContact,
                     )
                 }
             } catch (e: TimeoutCancellationException) {
@@ -216,6 +334,9 @@ class VideoViewModel(
                         teacherName = teacherName.orEmpty(),
                         teacherBio = teacherBio.orEmpty(),
                         order = nextOrder,
+                        paid = paid,
+                        priceLabel = priceLabel.trim(),
+                        purchaseContact = purchaseContact.trim(),
                     )).distinctBy { it.id }.sortedWith(compareBy({ it.order }, { it.title }))
                     notify("اتعمل كورس «$clean».")
                 }
@@ -229,6 +350,9 @@ class VideoViewModel(
         description: String? = null,
         teacherName: String? = null,
         teacherBio: String? = null,
+        paid: Boolean? = null,
+        priceLabel: String? = null,
+        purchaseContact: String? = null,
     ) {
         val clean = title.trim()
         if (clean.isEmpty()) return
@@ -239,8 +363,33 @@ class VideoViewModel(
                 description = description,
                 teacherName = teacherName,
                 teacherBio = teacherBio,
+                paid = paid,
+                priceLabel = priceLabel,
+                purchaseContact = purchaseContact,
             )
                 .onFailure { notify(userMessage(it, "تعذر تعديل الكورس.", "كورس")) }
+        }
+    }
+
+    fun updateCoursePricing(
+        course: VideoCourse,
+        paid: Boolean,
+        priceLabel: String,
+        purchaseContact: String,
+    ) {
+        viewModelScope.launch {
+            guarded("كورس") {
+                courseRepository.updateCourse(
+                    course.id,
+                    paid = paid,
+                    priceLabel = priceLabel,
+                    purchaseContact = purchaseContact,
+                )
+            }
+                .onSuccess {
+                    notify(if (paid) "تم تحويل الكورس إلى مدفوع بكود تفعيل." else "تم تحويل الكورس إلى مجاني.")
+                }
+                .onFailure { notify(userMessage(it, "تعذر تحديث نظام الكورس.", "كورس")) }
         }
     }
 

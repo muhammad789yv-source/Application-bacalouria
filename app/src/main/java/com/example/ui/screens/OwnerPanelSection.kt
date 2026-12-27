@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -86,6 +87,9 @@ import com.example.data.LibraryBook
 import com.example.data.LiveAppConfig
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
+import com.example.data.SupportMessage
+import com.example.data.SupportStatus
+import com.example.data.SupportTicket
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
@@ -171,12 +175,20 @@ fun OwnerPanelSection(
     onDeleteLibraryBook: (String) -> Unit = {},
     blobRepository: FileBlobRepository? = null,
     externalSectionRequest: Pair<Int, Int>? = null,
+    supportTickets: List<SupportTicket> = emptyList(),
+    selectedSupportMessages: List<SupportMessage> = emptyList(),
+    supportTicketsError: String? = null,
+    onOpenSupportTicket: (String) -> Unit = {},
+    onSendAdminSupportReply: (SupportTicket, String, (Boolean) -> Unit) -> Unit = { _, _, cb -> cb(false) },
+    onUpdateSupportStatus: (String, SupportStatus) -> Unit = { _, _ -> },
+    onDeleteSupportTicket: (String) -> Unit = {},
+    onReloadSupportTickets: () -> Unit = {},
     onNotify: (String) -> Unit = {},
 ) {
     var activeSection by remember { mutableIntStateOf(0) }
     LaunchedEffect(externalSectionRequest?.first, externalSectionRequest?.second) {
         externalSectionRequest?.let { (sec, _) ->
-            if (sec in 0..5) activeSection = sec
+            if (sec in 0..6) activeSection = sec
         }
     }
 
@@ -289,6 +301,8 @@ fun OwnerPanelSection(
                     OwnerNavModule(4, "المسابقات", Icons.Filled.EmojiEvents, if (compCount > 0) "$compCount" else null, false, "owner_tab_competitions"),
                     OwnerNavModule(5, "مكتبة PDF", Icons.Filled.PictureAsPdf, if (booksCount > 0) "$booksCount" else null, false, "owner_tab_library"),
                 )
+                val openSupportCount = supportTickets.count { it.statusEnum != SupportStatus.RESOLVED }
+                val unreadSupportCount = supportTickets.count { it.unreadByAdmin }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     modules.chunked(3).forEach { rowItems ->
                         Row(
@@ -387,6 +401,67 @@ fun OwnerPanelSection(
                 }
 
                 HorizontalDivider()
+
+                // Full-width Support Center Admin Inbox Button
+                val supportSelected = activeSection == 6
+                val supportAlert = unreadSupportCount > 0 || openSupportCount > 0
+                Surface(
+                    onClick = { activeSection = 6 },
+                    shape = RoundedCornerShape(16.dp),
+                    color = when {
+                        supportSelected -> MaterialTheme.colorScheme.primaryContainer
+                        unreadSupportCount > 0 -> Color(0xFFFEF3C7)
+                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    },
+                    border = BorderStroke(
+                        width = if (supportSelected || unreadSupportCount > 0) 1.5.dp else 1.dp,
+                        color = when {
+                            supportSelected -> MaterialTheme.colorScheme.primary
+                            unreadSupportCount > 0 -> Color(0xFFD97706)
+                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_tab_support"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SupportAgent,
+                            contentDescription = null,
+                            tint = if (unreadSupportCount > 0) Color(0xFFB45309) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "صندوق الدعم الفني (AI + بشري)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (supportAlert) "مفتوحة: $openSupportCount • غير مقروءة: $unreadSupportCount" else "لا توجد تذاكر مفتوحة حالياً",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (unreadSupportCount > 0) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (openSupportCount > 0 || unreadSupportCount > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (unreadSupportCount > 0) Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
+                            ) {
+                                Text(
+                                    text = "${if (unreadSupportCount > 0) unreadSupportCount else openSupportCount}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
 
                 when (activeSection) {
                     0 -> {
@@ -575,6 +650,17 @@ fun OwnerPanelSection(
                         onDeleteBook = onDeleteLibraryBook,
                         blobRepository = blobRepository,
                         onNotify = onNotify,
+                    )
+
+                    6 -> AdminSupportSection(
+                        tickets = supportTickets,
+                        selectedMessages = selectedSupportMessages,
+                        ticketsError = supportTicketsError,
+                        onOpenTicket = onOpenSupportTicket,
+                        onSendAdminReply = onSendAdminSupportReply,
+                        onUpdateStatus = onUpdateSupportStatus,
+                        onDeleteTicket = onDeleteSupportTicket,
+                        onReload = onReloadSupportTickets,
                     )
                 }
             }

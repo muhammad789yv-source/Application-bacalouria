@@ -102,6 +102,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
 import com.example.data.BaccalaureateDefaults
+import com.example.data.CourseAccessCode
 import com.example.data.CourseAttachment
 import com.example.data.FileBlobRepository
 import com.example.data.LastWatched
@@ -198,8 +199,20 @@ fun VideosScreen(
     sheetMessage: String? = null,
     coursesLoadError: String? = null,
     onReloadCourses: () -> Unit = {},
+    enrolledCourseIds: Set<String> = emptySet(),
+    courseCodes: List<CourseAccessCode> = emptyList(),
+    codesError: String? = null,
+    onAddCourseWithPricing: (String, String, String?, String?, String?, String?, Boolean, String, String) -> Unit = { t, s, c, d, tn, tb, _, _, _ -> onAddCourse(t, s, c, d, tn, tb) },
+    onUpdateCoursePricing: (VideoCourse, Boolean, String, String) -> Unit = { _, _, _, _ -> },
+    onObserveCourseCodes: (String) -> Unit = {},
+    onGenerateCourseCodes: (String, Int, Int, String, String) -> Unit = { _, _, _, _, _ -> },
+    onToggleCodeActive: (CourseAccessCode) -> Unit = {},
+    onDeleteCourseCode: (CourseAccessCode) -> Unit = {},
+    onRedeemCourseCode: (String, String, (Boolean, String?) -> Unit) -> Unit = { _, _, cb -> cb(false, "الخدمة غير متاحة حالياً.") },
+    onOpenSupport: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    var lockedCoursePrompt by remember { mutableStateOf<VideoCourse?>(null) }
     val progressStore = remember(context) { VideoProgressStore.get(context) }
     val progressMap by progressStore.progressMap.collectAsStateWithLifecycle()
     var searchQuery by remember { mutableStateOf("") }
@@ -764,6 +777,7 @@ fun VideosScreen(
                                     val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
                                     val doneCount = courseVideos.count { progressMap[it.id]?.completed == true }
                                     val gradeLabel = courseVideos.firstOrNull { it.grade.isNotBlank() }?.grade.orEmpty()
+                                    val isUnlocked = isAdmin || !item.paid || item.id in enrolledCourseIds
                                     CourseCard(
                                         subject = item.title,
                                         lessonCount = courseVideos.size,
@@ -776,7 +790,16 @@ fun VideosScreen(
                                         completedCount = doneCount,
                                         gradeLabel = gradeLabel,
                                         attachmentCount = item.attachments.size,
-                                        onClick = { selectedCourseId = item.id },
+                                        isPaid = item.paid,
+                                        isUnlocked = isUnlocked,
+                                        priceLabel = item.priceLabel,
+                                        onClick = {
+                                            if (isUnlocked) {
+                                                selectedCourseId = item.id
+                                            } else {
+                                                lockedCoursePrompt = item
+                                            }
+                                        },
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                 }
@@ -872,6 +895,8 @@ fun VideosScreen(
                                         attachmentCount = activeCourse.attachments.size,
                                         nextLessonTitle = nextLesson?.title,
                                         onStartNext = nextLesson?.let { target -> { activeVideo = target } },
+                                        isPaid = activeCourse.paid,
+                                        priceLabel = activeCourse.priceLabel,
                                         onBack = { selectedCourseId = null },
                                     )
                                 }
@@ -1265,6 +1290,14 @@ fun VideosScreen(
             initialSubject = allSubjects.firstOrNull().orEmpty(),
             courses = courses,
             onAddCourse = onAddCourse,
+            onAddCourseWithPricing = onAddCourseWithPricing,
+            onUpdateCoursePricing = onUpdateCoursePricing,
+            courseCodes = courseCodes,
+            codesError = codesError,
+            onObserveCourseCodes = onObserveCourseCodes,
+            onGenerateCourseCodes = onGenerateCourseCodes,
+            onToggleCodeActive = onToggleCodeActive,
+            onDeleteCourseCode = onDeleteCourseCode,
             onRenameCourse = onRenameCourse,
             onDeleteCourse = onDeleteCourse,
             onMoveCourse = onMoveCourse,
@@ -1324,6 +1357,23 @@ fun VideosScreen(
                     Text("إلغاء")
                 }
             },
+        )
+    }
+
+    lockedCoursePrompt?.let { lockedCourse ->
+        RedeemCourseCodeDialog(
+            course = lockedCourse,
+            onRedeem = { code, onDone ->
+                onRedeemCourseCode(lockedCourse.id, code) { ok, err ->
+                    onDone(ok, err)
+                    if (ok) {
+                        lockedCoursePrompt = null
+                        selectedCourseId = lockedCourse.id
+                    }
+                }
+            },
+            onOpenSupport = onOpenSupport,
+            onDismiss = { lockedCoursePrompt = null },
         )
     }
 }

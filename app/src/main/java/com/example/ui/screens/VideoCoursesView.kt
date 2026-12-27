@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -80,6 +82,9 @@ fun CourseCard(
     completedCount: Int = 0,
     gradeLabel: String = "",
     attachmentCount: Int = 0,
+    isPaid: Boolean = false,
+    isUnlocked: Boolean = true,
+    priceLabel: String = "",
 ) {
     val accent = BaccalaureateDefaults.subjectColor(subtitle.ifBlank { subject })
     val completionFraction = if (lessonCount > 0) {
@@ -214,6 +219,49 @@ fun CourseCard(
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
+                        }
+                    } else if (isPaid) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isUnlocked) Color(0xFF059669) else Color(0xFFD97706),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isUnlocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = when {
+                                        isUnlocked -> "مفعّل"
+                                        priceLabel.isNotBlank() -> priceLabel
+                                        else -> "مدفوع • كود"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF10B981).copy(alpha = 0.92f),
+                        ) {
+                            Text(
+                                text = "مجاني",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
                         }
                     }
                 }
@@ -456,6 +504,8 @@ fun CourseHeroBanner(
     attachmentCount: Int = 0,
     nextLessonTitle: String? = null,
     onStartNext: (() -> Unit)? = null,
+    isPaid: Boolean = false,
+    priceLabel: String = "",
 ) {
     val accent = BaccalaureateDefaults.subjectColor(subtitle.ifBlank { title })
     val completionFraction = if (lessonCount > 0) {
@@ -592,6 +642,11 @@ fun CourseHeroBanner(
                             bg = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
                         )
                     }
+                    MetaBadge(
+                        text = if (isPaid) (priceLabel.ifBlank { "مدفوع • مفعّل" }) else "مجاني",
+                        color = if (isPaid) Color(0xFF92400E) else Color(0xFF047857),
+                        bg = if (isPaid) Color(0xFFFEF3C7) else Color(0xFFD1FAE5),
+                    )
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = if (lessonCount > 0) "$completedCount / $lessonCount منجز ($completionPct%)" else "قريباً",

@@ -89,6 +89,7 @@ import com.example.data.LibraryRepository
 import com.example.data.LiveAppConfig
 import com.example.data.ScheduleStatus
 import com.example.data.StudyStats
+import com.example.data.SupportRepository
 import com.example.data.UiState
 import com.example.data.UserRole
 import com.example.data.VideoRepository
@@ -107,6 +108,7 @@ import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.SavedItemsScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SupportCenterScreen
 import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VideosScreen
 import com.example.ui.whiteboard.WhiteboardScreen
@@ -116,6 +118,7 @@ import com.example.ui.viewmodel.ChallengeViewModel
 import com.example.ui.viewmodel.CompetitionViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.SupportViewModel
 import com.example.ui.viewmodel.VideoViewModel
 import com.example.update.AppUpdater
 import com.example.update.UpdateInfo
@@ -286,6 +289,33 @@ fun AppRoot(
     val videoUploading by videoViewModel.isUploading.collectAsStateWithLifecycle()
     val videoUploadProgress by videoViewModel.uploadProgress.collectAsStateWithLifecycle()
     val videoUploadStatus by videoViewModel.uploadStatusLabel.collectAsStateWithLifecycle()
+    val enrolledCourseIds by videoViewModel.enrolledCourseIds.collectAsStateWithLifecycle()
+    val selectedCourseCodes by videoViewModel.selectedCourseCodes.collectAsStateWithLifecycle()
+    val videoCodesError by videoViewModel.codesError.collectAsStateWithLifecycle()
+
+    val supportViewModel: SupportViewModel = viewModel(
+        key = "sup_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                SupportViewModel(
+                    aiRepository = aiRepository,
+                    supportRepository = SupportRepository.create(db),
+                    currentUserId = currentUserId,
+                    currentUserName = defaultDisplayName,
+                    currentUserEmail = Firebase.auth.currentUser?.email.orEmpty(),
+                    onNotify = { msg -> mainViewModel.showMessage(msg) },
+                )
+            }
+        },
+    )
+    val supportAdminTickets by supportViewModel.allTickets.collectAsStateWithLifecycle()
+    val supportSelectedMessages by supportViewModel.selectedTicketMessages.collectAsStateWithLifecycle()
+    val supportTicketsError by supportViewModel.ticketsError.collectAsStateWithLifecycle()
 
     val aiViewModel: AiViewModel = viewModel(
         key = "ai_$currentUserId",
@@ -324,6 +354,8 @@ fun AppRoot(
         communityViewModel.setAdminAccess(isAdmin)
         competitionViewModel.setAdminAccess(isAdmin)
         libraryViewModel.setAdminAccess(isAdmin)
+        videoViewModel.updateAdminStatus(isAdmin)
+        supportViewModel.updateAdminStatus(isAdmin)
     }
 
     val activeRoomId by communityViewModel.activeRoomId.collectAsStateWithLifecycle()
@@ -455,6 +487,7 @@ fun AppRoot(
     var showWhiteboard by remember { mutableStateOf(false) }
     var showSavedItems by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
+    var showSupportCenter by remember { mutableStateOf(false) }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
@@ -463,6 +496,15 @@ fun AppRoot(
     // لو التطبيق فتح قبل نص الليل وفضل مفتوح بعده، الخطة تتبع اليوم الجديد.
     LaunchedEffect(currentTab) {
         if (currentTab == AppTab.SCHEDULE) mainViewModel.refreshPlanDay()
+    }
+
+    // مركز الدعم الفني الذكي (AI + تحويل للدعم البشري) — شاشة كاملة فوق التطبيق.
+    if (showSupportCenter) {
+        SupportCenterScreen(
+            viewModel = supportViewModel,
+            onClose = { showSupportCenter = false },
+        )
+        return
     }
 
     // السبورة التفاعلية للمدرس — شاشة كاملة فوق التطبيق.
@@ -817,6 +859,25 @@ fun AppRoot(
                     sheetMessage = videoMessage,
                     coursesLoadError = videoDataLoadError,
                     onReloadCourses = { videoViewModel.reloadCoursesAndUnits() },
+                    enrolledCourseIds = enrolledCourseIds,
+                    courseCodes = selectedCourseCodes,
+                    codesError = videoCodesError,
+                    onAddCourseWithPricing = { title, subject, cover, description, teacher, teacherBio, paid, price, contact ->
+                        videoViewModel.addCourse(title, subject, cover, description, teacher, teacherBio, paid, price, contact)
+                    },
+                    onUpdateCoursePricing = { course, paid, price, contact ->
+                        videoViewModel.updateCoursePricing(course, paid, price, contact)
+                    },
+                    onObserveCourseCodes = { courseId -> videoViewModel.observeCodesForCourse(courseId) },
+                    onGenerateCourseCodes = { courseId, count, maxUses, note, customCode ->
+                        videoViewModel.generateCourseCodes(courseId, count, maxUses, note, customCode)
+                    },
+                    onToggleCodeActive = { code -> videoViewModel.toggleCourseCodeActive(code) },
+                    onDeleteCourseCode = { code -> videoViewModel.deleteCourseCode(code) },
+                    onRedeemCourseCode = { courseId, rawCode, cb ->
+                        videoViewModel.redeemCourseCode(courseId, rawCode, cb)
+                    },
+                    onOpenSupport = { showSupportCenter = true },
                 )
             }
 
@@ -1092,6 +1153,31 @@ fun AppRoot(
                 videoUploadStatusLabel = videoUploadStatus,
                 coursesLoadError = videoDataLoadError,
                 onReloadCourses = { videoViewModel.reloadCoursesAndUnits() },
+                onAddCourseWithPricing = { title, subject, cover, description, teacher, teacherBio, paid, price, contact ->
+                    videoViewModel.addCourse(title, subject, cover, description, teacher, teacherBio, paid, price, contact)
+                },
+                onUpdateCoursePricing = { course, paid, price, contact ->
+                    videoViewModel.updateCoursePricing(course, paid, price, contact)
+                },
+                courseCodes = selectedCourseCodes,
+                codesError = videoCodesError,
+                onObserveCourseCodes = { courseId -> videoViewModel.observeCodesForCourse(courseId) },
+                onGenerateCourseCodes = { courseId, count, maxUses, note, customCode ->
+                    videoViewModel.generateCourseCodes(courseId, count, maxUses, note, customCode)
+                },
+                onToggleCodeActive = { code -> videoViewModel.toggleCourseCodeActive(code) },
+                onDeleteCourseCode = { code -> videoViewModel.deleteCourseCode(code) },
+                supportTickets = supportAdminTickets,
+                selectedSupportMessages = supportSelectedMessages,
+                supportTicketsError = supportTicketsError,
+                onOpenSupportTicket = { ticketId -> supportViewModel.openTicket(ticketId, asAdmin = true) },
+                onSendAdminSupportReply = { ticket, text, cb ->
+                    supportViewModel.sendTicketReply(ticket, text, asAdmin = true, onDone = cb)
+                },
+                onUpdateSupportStatus = { id, status -> supportViewModel.updateTicketStatus(id, status) },
+                onDeleteSupportTicket = { id -> supportViewModel.deleteTicket(id) },
+                onReloadSupportTickets = { supportViewModel.reloadTickets() },
+                onOpenSupport = { showSupportCenter = true },
                 onOpenWhiteboard = { showWhiteboard = true },
                 liveConfigState = liveConfigState,
                 resourcesState = resourcesState,
@@ -1273,6 +1359,7 @@ fun AppRoot(
                     }
                 },
                 onNotify = { mainViewModel.showMessage(it) },
+                onOpenSupport = { showSupportCenter = true },
                 onSyncDarkModeToProfile = { dark ->
                     mainViewModel.toggleDarkMode(dark)
                 },

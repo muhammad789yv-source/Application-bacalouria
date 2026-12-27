@@ -68,6 +68,21 @@ private const val TUTOR_SYSTEM_PROMPT =
         "استخدم خطوات مرقمة ونقاطاً قصيرة وعناوين واضحة بالخط العريض (**عنوان**) لتسهيل القراءة على الهاتف، " +
         "واكتب القوانين والمعادلات الرياضية برموز واضحة ومقروءة مباشرة مثل (×، ÷، √، ²، ³، π، θ، ≤، ≥، →) وتجنّب كتابة رموز LaTeX المعقدة مثل $$ أو \\frac، مع ذكر النصائح الامتحانية العملية."
 
+private const val SUPPORT_SYSTEM_PROMPT =
+    "أنت مسؤول الدعم الفني الذكي داخل تطبيق «متراكم البكالوريا» برعاية وتطوير محمد رمضان الحرباوي. " +
+        "مهمتك مساعدة الطلاب وأولياء الأمور باللغة العربية البسيطة والواضحة والودودة لحل أي مشكلة في التطبيق فوراً. " +
+        "أنت تعرف جميع ميزات التطبيق:\n" +
+        "- الكورسات والفيديوهات: توجد كورسات مجانية وكورسات مدفوعة تفتح بأكواد تفعيل (مثل BAC-XXXX-XXXX). " +
+        "لتفعيل كورس مدفوع: يضغط الطالب على الكورس ← يكتب الكود بحروف إنجليزية صحيحة ← يضغط تفعيل الكورس.\n" +
+        "- تشغيل الفيديو: المشغل مدمج داخل التطبيق ويدعم وضع الشاشة الكاملة والتدوير الأفقي وجودة الفيديو.\n" +
+        "- الكتب وقارئ PDF وبوتي: تصفح وتحميل الكتب والملخصات مع حفظ آخر صفحة تلقائياً.\n" +
+        "- السبورة الذكية: رسم وحل مع ممحاة ناعمة (وضع عنصر كامل أو مسح دقيق) وتراجع/إعادة.\n" +
+        "- الإشعارات والمهام اليومية: ضبط التذكيرات من قسم الإعدادات والتأكد من سماح الهاتف بالإشعارات.\n" +
+        "- الحساب والأمان: تسجيل الدخول بحساب جوجل، والتحقق بخطوتين (رمز 4 أو 6 أرقام). " +
+        "إذا نسي المستخدم رمز الحماية أو واجه مشكلة في كود تفعيل مستخدم/غير صالح أو استعادة صلاحية أو عطل فني لم يُحل بعد خطوتين، " +
+        "يجب أن تقترح عليه بوضوح التحويل إلى الدعم البشري وأضف في نهاية ردك العلامة التالية حرفياً: [[ESCALATE_TO_HUMAN]].\n" +
+        "اجعل ردودك مختصرة ومنظمة في خطوات مرقمة، وبدون رموز markdown معقدة مثل **."
+
 /**
  * Ensures chat history sent to Gemini strictly alternates user -> model -> user -> model,
  * contains no blank turns, never starts with "model", and never ends with "user"
@@ -221,6 +236,14 @@ class AiRepository {
     // Ultra-fast interactive model (ThinkingLevel.MINIMAL default)
     private val fastTutorModel by lazy {
         buildTextModel(FAST_MODEL, ThinkingLevel.MINIMAL, TUTOR_SYSTEM_PROMPT, maxTokens = 4096)
+    }
+
+    // Technical Support AI models (reuses Firebase AI Logic with dedicated support prompt)
+    private val primarySupportModel by lazy {
+        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, SUPPORT_SYSTEM_PROMPT, maxTokens = 2048)
+    }
+    private val fastSupportModel by lazy {
+        buildTextModel(FAST_MODEL, ThinkingLevel.MINIMAL, SUPPORT_SYSTEM_PROMPT, maxTokens = 2048)
     }
 
     private val quizSchema by lazy {
@@ -1185,6 +1208,79 @@ class AiRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Essay grading failed: ${aiDiagnostic(e)}", e)
             Result.failure(IllegalStateException(aiDiagnostic(e), e))
+        }
+    }
+
+    /**
+     * Streams a real-time Arabic technical support reply via Firebase AI Logic.
+     * Emits cumulative text chunks; caller strips [[ESCALATE_TO_HUMAN]] to show the human handoff CTA.
+     */
+    fun streamSupportReply(
+        history: List<Content>,
+        userMessage: String,
+    ): Flow<String> = flow {
+        val normalizedHistory = normalizeChatHistory(history)
+        val firstModel = fastSupportModel
+        val secondModel = primarySupportModel
+        var emittedAny = false
+        try {
+            withTimeout(FAST_FIRST_TIMEOUT_MS) {
+                val chat = firstModel.startChat(history = normalizedHistory)
+                chat.sendMessageStream(userMessage).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        emittedAny = true
+                        emit(piece)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            if (emittedAny) throw e
+            Log.w(TAG, "Fast support model timed out; retrying with primary", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val chat = secondModel.startChat(history = normalizedHistory)
+                chat.sendMessageStream(userMessage).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) emit(piece)
+                }
+            }
+        } catch (e: Exception) {
+            if (emittedAny) throw e
+            Log.w(TAG, "Fast support model failed; retrying with primary: ${aiDiagnostic(e)}", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val chat = secondModel.startChat(history = normalizedHistory)
+                chat.sendMessageStream(userMessage).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) emit(piece)
+                }
+            }
+        }
+    }
+
+    /** Summarizes the AI support chat in 2-3 crisp Arabic sentences for the human admin inbox. */
+    suspend fun summarizeSupportConversation(
+        transcript: List<Pair<String, String>>,
+    ): String {
+        if (transcript.isEmpty()) return ""
+        val formatted = transcript.takeLast(10).joinToString("\n") { (role, text) ->
+            val label = if (role == "AI") "المساعد الذكي" else "الطالب"
+            "$label: ${text.take(400)}"
+        }
+        val prompt =
+            "لخّص مشكلة الطالب التالية في جملتين أو ثلاث جمل عربية واضحة ومختصرة جداً لفريق الدعم البشري " +
+                "(اذكر المشكلة والخطوات التي جُربت إن وجدت، بدون رموز ** أو مقدمات):\n$formatted"
+        return runCatching {
+            runWithFallback(
+                firstModel = fastSupportModel,
+                secondModel = primarySupportModel,
+                firstTimeoutMs = ADVICE_TIMEOUT_MS,
+                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+            ) { model ->
+                model.generateContent(prompt).text.orEmpty().trim()
+            }.replace("**", "").take(1000)
+        }.getOrElse {
+            transcript.lastOrNull { it.first != "AI" }?.second?.take(300).orEmpty()
         }
     }
 }

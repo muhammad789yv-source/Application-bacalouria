@@ -82,6 +82,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import androidx.compose.ui.platform.testTag
+import com.example.data.CourseAccessCode
 import com.example.data.CourseAttachment
 import com.example.data.StudyVideo
 import com.example.data.VideoCourse
@@ -107,6 +108,14 @@ fun VideoUnitsAdminSheet(
     units: List<VideoUnit>,
     videos: List<StudyVideo>,
     onAddCourse: (title: String, subject: String, coverData: String?, description: String?, teacherName: String?, teacherBio: String?) -> Unit,
+    onAddCourseWithPricing: (title: String, subject: String, coverData: String?, description: String?, teacherName: String?, teacherBio: String?, paid: Boolean, priceLabel: String, purchaseContact: String) -> Unit = { t, s, c, d, tn, tb, _, _, _ -> onAddCourse(t, s, c, d, tn, tb) },
+    onUpdateCoursePricing: (VideoCourse, Boolean, String, String) -> Unit = { _, _, _, _ -> },
+    courseCodes: List<CourseAccessCode> = emptyList(),
+    codesError: String? = null,
+    onObserveCourseCodes: (String) -> Unit = {},
+    onGenerateCourseCodes: (courseId: String, count: Int, maxUses: Int, note: String, customCode: String) -> Unit = { _, _, _, _, _ -> },
+    onToggleCodeActive: (CourseAccessCode) -> Unit = {},
+    onDeleteCourseCode: (CourseAccessCode) -> Unit = {},
     onRenameCourse: (VideoCourse, String, String, String, String) -> Unit,
     onDeleteCourse: (VideoCourse) -> Unit,
     onMoveCourse: (VideoCourse, Boolean) -> Unit,
@@ -145,8 +154,14 @@ fun VideoUnitsAdminSheet(
     var newCourseSubject by remember(initialSubject) { mutableStateOf(initialSubject) }
     var newCourseTeacher by remember { mutableStateOf("") }
     var newCourseTeacherBio by remember { mutableStateOf("") }
+    var newCoursePaid by remember { mutableStateOf(false) }
+    var newCoursePriceLabel by remember { mutableStateOf("") }
+    var newCoursePurchaseContact by remember { mutableStateOf("") }
     var editingTeacher by remember { mutableStateOf("") }
     var editingTeacherBio by remember { mutableStateOf("") }
+    LaunchedEffect(selectedCourseId) {
+        onObserveCourseCodes(selectedCourseId.orEmpty())
+    }
     // تأكيد الحذف: مش بنمسح كورس أو وحدة على طول.
     var pendingDeleteCourse by remember { mutableStateOf<VideoCourse?>(null) }
     var pendingDeleteUnit by remember { mutableStateOf<VideoUnit?>(null) }
@@ -682,6 +697,42 @@ fun VideoUnitsAdminSheet(
                         } else {
                             TextButton(onClick = { showAddSubject = true }) { Text("＋ مادة جديدة") }
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilterChip(
+                                selected = !newCoursePaid,
+                                onClick = { newCoursePaid = false },
+                                label = { Text("كورس مجاني") },
+                            )
+                            FilterChip(
+                                selected = newCoursePaid,
+                                onClick = { newCoursePaid = true },
+                                label = { Text("مدفوع بكود تفعيل") },
+                            )
+                        }
+                        if (newCoursePaid) {
+                            OutlinedTextField(
+                                value = newCoursePriceLabel,
+                                onValueChange = { newCoursePriceLabel = it },
+                                label = { Text("السعر المعروض (اختياري)") },
+                                placeholder = { Text("مثال: 150 جنيه") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = newCoursePurchaseContact,
+                                onValueChange = { newCoursePurchaseContact = it },
+                                label = { Text("طريقة الحصول على الكود (اختياري)") },
+                                placeholder = { Text("واتساب أو تعليمات التفعيل") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { courseCoverPicker.launch("image/*") },
@@ -695,18 +746,24 @@ fun VideoUnitsAdminSheet(
                             Button(
                                 onClick = {
                                     pending = true
-                                    onAddCourse(
+                                    onAddCourseWithPricing(
                                         newCourseTitle,
                                         newCourseSubject,
                                         newCourseCover?.base64,
                                         newCourseDescription,
                                         newCourseTeacher,
                                         newCourseTeacherBio,
+                                        newCoursePaid,
+                                        newCoursePriceLabel,
+                                        newCoursePurchaseContact,
                                     )
                                     newCourseTitle = ""
                                     newCourseDescription = ""
                                     newCourseTeacher = ""
                                     newCourseTeacherBio = ""
+                                    newCoursePaid = false
+                                    newCoursePriceLabel = ""
+                                    newCoursePurchaseContact = ""
                                     newCourseCover = null
                                     newCoursePreview = null
                                 },
@@ -828,7 +885,13 @@ fun VideoUnitsAdminSheet(
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
-                                                    text = "${item.subject.ifBlank { "عام" }} • ${units.count { u -> u.courseId == item.id }} وحدة • ${videos.count { v -> units.any { u -> u.courseId == item.id && u.id == v.unitId } }} درس",
+                                                    text = buildString {
+                                                        append(item.subject.ifBlank { "عام" })
+                                                        append(" • ")
+                                                        append(if (item.paid) "مدفوع بكود" else "مجاني")
+                                                        if (item.paid && item.priceLabel.isNotBlank()) append(" (${item.priceLabel})")
+                                                        append(" • ${units.count { u -> u.courseId == item.id }} وحدة • ${videos.count { v -> units.any { u -> u.courseId == item.id && u.id == v.unitId } }} درس")
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
@@ -974,6 +1037,25 @@ fun VideoUnitsAdminSheet(
                                     modifier = Modifier.height(48.dp),
                                 ) { Text("ضيف") }
                             }
+                        }
+                        // نظام التسعير وأكواد التفعيل (مجاني أو مدفوع بكود)
+                        item(key = "course_access_codes_admin") {
+                            CourseAccessCodesAdminCard(
+                                course = course,
+                                codes = courseCodes.filter { it.courseId == course.id },
+                                codesError = codesError,
+                                onSavePricing = { paid, price, contact ->
+                                    pending = true
+                                    onUpdateCoursePricing(course, paid, price, contact)
+                                },
+                                onGenerateCodes = { count, maxUses, note, customCode ->
+                                    pending = true
+                                    onGenerateCourseCodes(course.id, count, maxUses, note, customCode)
+                                },
+                                onToggleCodeActive = onToggleCodeActive,
+                                onDeleteCode = onDeleteCourseCode,
+                                onNotify = { shownMessage = it },
+                            )
                         }
                         // ملفات وملازم وروابط الكورس (رفع من الجهاز أو رابط مباشر)
                         item(key = "course_attachments_admin") {
