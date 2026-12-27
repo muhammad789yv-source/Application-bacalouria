@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -124,6 +125,8 @@ fun HomeDashboardScreen(
     onGoToSettings: () -> Unit = {},
     onGoToNotifications: () -> Unit = {},
     unreadNotificationsCount: Int = 0,
+    onGoToSupport: () -> Unit = {},
+    unreadSupportCount: Int = 0,
     onGoToUser: () -> Unit = {},
     onStartFocusForLesson: (BacklogLesson) -> Unit = {},
     onAskAiAboutLesson: (BacklogLesson) -> Unit = {},
@@ -200,7 +203,7 @@ fun HomeDashboardScreen(
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(bottom = 24.dp),
+            contentPadding = PaddingValues(bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             // Sleek Curved Indigo Gradient Hero + Overlapping Quick-Action Dock
@@ -292,6 +295,26 @@ fun HomeDashboardScreen(
                                             .clickable(onClick = onGoToControlPanel)
                                             .testTag("live_cloud_badge"),
                                     )
+                                    IconButton(
+                                        onClick = onGoToSupport,
+                                        modifier = Modifier.testTag("home_support_button"),
+                                    ) {
+                                        if (unreadSupportCount > 0) {
+                                            BadgedBox(badge = { Badge { Text(unreadSupportCount.coerceAtMost(9).toString()) } }) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.SupportAgent,
+                                                    contentDescription = "الدعم الفني المباشر",
+                                                    tint = Color.White,
+                                                )
+                                            }
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.SupportAgent,
+                                                contentDescription = "الدعم الفني المباشر",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                    }
                                     IconButton(
                                         onClick = onGoToNotifications,
                                         modifier = Modifier.testTag("home_notifications_button"),
@@ -447,6 +470,126 @@ fun HomeDashboardScreen(
                                     bg = Color(0xFFEDE9FE),
                                     onClick = onGoToFocus,
                                     modifier = Modifier.weight(1f).testTag("quick_focus_timer"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Prominent Direct Support Banner
+            item(key = "home_direct_support_banner") {
+                val hasUnreadSupport = unreadSupportCount > 0
+                val bannerBorderColor = if (hasUnreadSupport) Color(0xFFD97706) else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                val bannerBg = if (hasUnreadSupport) {
+                    Color(0xFFFEF3C7).copy(alpha = 0.65f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                }
+                val bannerAccent = if (hasUnreadSupport) Color(0xFFB45309) else MaterialTheme.colorScheme.primary
+                Surface(
+                    onClick = onGoToSupport,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_direct_support_card"),
+                    shape = RoundedCornerShape(22.dp),
+                    color = bannerBg,
+                    border = BorderStroke(if (hasUnreadSupport) 1.5.dp else 1.dp, bannerBorderColor),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bannerAccent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (hasUnreadSupport) {
+                                BadgedBox(badge = { Badge { Text(unreadSupportCount.coerceAtMost(9).toString()) } }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SupportAgent,
+                                        contentDescription = "الدعم الفني المباشر",
+                                        tint = bannerAccent,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.SupportAgent,
+                                    contentDescription = "الدعم الفني المباشر",
+                                    tint = bannerAccent,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "الدعم الفني المباشر",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = bannerAccent,
+                                ) {
+                                    Text(
+                                        text = if (hasUnreadSupport) "رد جديد" else "مباشر",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (hasUnreadSupport) {
+                                    "لديك رد جديد من فريق الدعم — اضغط للمتابعة الآن"
+                                } else {
+                                    "رسائل فورية مع المساعد الذكي أو فريق الدعم"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = bannerAccent,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = if (hasUnreadSupport) "افتح" else "تواصل",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp),
                                 )
                             }
                         }

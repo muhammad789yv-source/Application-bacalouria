@@ -3,22 +3,20 @@ package com.example.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -46,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.SupportMessage
 import com.example.data.SupportStatus
 import com.example.data.SupportTicket
+import com.example.ui.components.AuthorAvatarCircle
 
 @Composable
 fun AdminSupportSection(
@@ -58,64 +57,65 @@ fun AdminSupportSection(
     onDeleteTicket: (String) -> Unit,
     onReload: () -> Unit,
 ) {
-    var filterStatus by remember { mutableStateOf<String>("ALL") }
-    var activeTicketId by remember { mutableStateOf<String?>(null) }
-    var pendingDeleteTicket by remember { mutableStateOf<SupportTicket?>(null) }
+    var filterStatus by remember { mutableStateOf("ALL") }
+    var activeConvId by remember { mutableStateOf<String?>(null) }
+    var pendingDeleteConv by remember { mutableStateOf<SupportTicket?>(null) }
 
-    val activeTicket = tickets.firstOrNull { it.id == activeTicketId }
+    val activeConv = tickets.firstOrNull { it.id == activeConvId }
 
-    LaunchedEffect(activeTicketId) {
-        onOpenTicket(activeTicketId.orEmpty())
+    LaunchedEffect(activeConvId) {
+        onOpenTicket(activeConvId.orEmpty())
     }
 
     val filtered = remember(tickets, filterStatus) {
         when (filterStatus) {
-            "OPEN" -> tickets.filter { it.statusEnum == SupportStatus.OPEN }
+            "OPEN" -> tickets.filter { it.statusEnum == SupportStatus.OPEN || it.unreadByAdmin }
             "IN_PROGRESS" -> tickets.filter { it.statusEnum == SupportStatus.IN_PROGRESS }
             "RESOLVED" -> tickets.filter { it.statusEnum == SupportStatus.RESOLVED }
             else -> tickets
         }
     }
 
-    if (activeTicket != null) {
+    if (activeConv != null) {
         Card(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             modifier = Modifier.fillMaxWidth().height(580.dp),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        IconButton(onClick = { activeTicketId = null }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع للتذاكر")
+                        IconButton(onClick = { activeConvId = null }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع للمحادثات")
                         }
+                        AuthorAvatarCircle(name = activeConv.userName.ifBlank { "طالب" }, size = 38.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = activeTicket.subject,
+                                text = activeConv.userName.ifBlank { "طالب" },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${activeTicket.userName} • ${activeTicket.categoryEnum.labelAr}",
+                                text = activeConv.userEmail.ifBlank { "محادثة مباشرة" },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        IconButton(onClick = { pendingDeleteTicket = activeTicket }) {
+                        IconButton(onClick = { pendingDeleteConv = activeConv }) {
                             Icon(
                                 Icons.Filled.Delete,
-                                contentDescription = "حذف التذكرة",
+                                contentDescription = "حذف المحادثة",
                                 tint = MaterialTheme.colorScheme.error,
                             )
                         }
@@ -125,22 +125,27 @@ fun AdminSupportSection(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 ) {
-                    items(SupportStatus.entries) { st ->
+                    val statuses = listOf(
+                        SupportStatus.OPEN to "بانتظار رد",
+                        SupportStatus.IN_PROGRESS to "جارية",
+                        SupportStatus.RESOLVED to "مكتملة",
+                    )
+                    items(statuses) { (st, label) ->
                         FilterChip(
-                            selected = activeTicket.statusEnum == st,
-                            onClick = { onUpdateStatus(activeTicket.id, st) },
-                            label = { Text(st.labelAr) },
-                            leadingIcon = if (activeTicket.statusEnum == st) {
+                            selected = activeConv.statusEnum == st,
+                            onClick = { onUpdateStatus(activeConv.id, st) },
+                            label = { Text(label) },
+                            leadingIcon = if (activeConv.statusEnum == st) {
                                 { Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             } else null,
                         )
                     }
                 }
-                SupportTicketThreadPane(
-                    ticket = activeTicket,
+                SupportDirectChatPane(
+                    conversation = activeConv,
                     messages = selectedMessages,
                     asAdmin = true,
-                    onSendReply = { text, cb -> onSendAdminReply(activeTicket, text, cb) },
+                    onSendMessage = { text, cb -> onSendAdminReply(activeConv, text, cb) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -152,24 +157,23 @@ fun AdminSupportSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Filled.SupportAgent, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Filled.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "صندوق الدعم الفني",
+                        text = "الرسائل المباشرة — محادثات الدعم",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
                     )
-                    val openCount = tickets.count { it.statusEnum == SupportStatus.OPEN }
-                    val unreadCount = tickets.count { it.unreadByAdmin }
+                    val waitingCount = tickets.count { it.statusEnum == SupportStatus.OPEN || it.unreadByAdmin }
                     Text(
-                        text = "مفتوحة: $openCount • غير مقروءة: $unreadCount • الإجمالي: ${tickets.size}",
+                        text = "رسائل جديدة/بانتظار رد: $waitingCount • إجمالي المحادثات: ${tickets.size}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (unreadCount > 0) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (unreadCount > 0) FontWeight.Bold else FontWeight.Normal,
+                        color = if (waitingCount > 0) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (waitingCount > 0) FontWeight.Bold else FontWeight.Normal,
                     )
                 }
                 IconButton(onClick = onReload) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "تحديث التذاكر")
+                    Icon(Icons.Filled.Refresh, contentDescription = "تحديث المحادثات")
                 }
             }
 
@@ -185,21 +189,21 @@ fun AdminSupportSection(
                     FilterChip(
                         selected = filterStatus == "OPEN",
                         onClick = { filterStatus = "OPEN" },
-                        label = { Text("مفتوحة (${tickets.count { it.statusEnum == SupportStatus.OPEN }})") },
+                        label = { Text("بانتظار رد (${tickets.count { it.statusEnum == SupportStatus.OPEN || it.unreadByAdmin }})") },
                     )
                 }
                 item {
                     FilterChip(
                         selected = filterStatus == "IN_PROGRESS",
                         onClick = { filterStatus = "IN_PROGRESS" },
-                        label = { Text("قيد المتابعة (${tickets.count { it.statusEnum == SupportStatus.IN_PROGRESS }})") },
+                        label = { Text("جارية (${tickets.count { it.statusEnum == SupportStatus.IN_PROGRESS }})") },
                     )
                 }
                 item {
                     FilterChip(
                         selected = filterStatus == "RESOLVED",
                         onClick = { filterStatus = "RESOLVED" },
-                        label = { Text("تم الحل (${tickets.count { it.statusEnum == SupportStatus.RESOLVED }})") },
+                        label = { Text("مكتملة (${tickets.count { it.statusEnum == SupportStatus.RESOLVED }})") },
                     )
                 }
             }
@@ -223,44 +227,43 @@ fun AdminSupportSection(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("لا توجد تذاكر دعم في هذا القسم", fontWeight = FontWeight.Bold)
+                        Text("لا توجد محادثات دعم حالياً", fontWeight = FontWeight.Bold)
                         Text(
-                            "عندما يحوّل أي طالب محادثته من المساعد الذكي للدعم البشري ستظهر هنا فوراً.",
+                            "أول ما أي طالب يبعت رسالة للدعم الفني المباشر هتظهر هنا وتقدر ترد عليه فوراً.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             } else {
-                filtered.forEach { ticket ->
-                    SupportTicketSummaryCard(
-                        ticket = ticket,
-                        highlightUnread = ticket.unreadByAdmin,
-                        showStudentInfo = true,
-                        onClick = { activeTicketId = ticket.id },
+                filtered.forEach { conv ->
+                    SupportConversationRow(
+                        conversation = conv,
+                        highlightUnread = conv.unreadByAdmin,
+                        onClick = { activeConvId = conv.id },
                     )
                 }
             }
         }
     }
 
-    pendingDeleteTicket?.let { target ->
+    pendingDeleteConv?.let { target ->
         AlertDialog(
-            onDismissRequest = { pendingDeleteTicket = null },
-            title = { Text("حذف تذكرة الدعم") },
-            text = { Text("هل تريد حذف تذكرة «${target.subject}» وجميع رسائلها نهائياً؟") },
+            onDismissRequest = { pendingDeleteConv = null },
+            title = { Text("حذف المحادثة") },
+            text = { Text("هل تريد حذف محادثة «${target.userName}» وجميع رسائلها نهائياً؟") },
             confirmButton = {
                 Button(
                     onClick = {
                         onDeleteTicket(target.id)
-                        if (activeTicketId == target.id) activeTicketId = null
-                        pendingDeleteTicket = null
+                        if (activeConvId == target.id) activeConvId = null
+                        pendingDeleteConv = null
                     },
-                    modifier = Modifier.testTag("admin_confirm_delete_ticket"),
+                    modifier = Modifier.testTag("admin_confirm_delete_conv"),
                 ) { Text("حذف") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteTicket = null }) { Text("إلغاء") }
+                TextButton(onClick = { pendingDeleteConv = null }) { Text("إلغاء") }
             },
         )
     }

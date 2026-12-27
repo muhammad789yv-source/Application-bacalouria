@@ -584,9 +584,9 @@ fun ControlPanelScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (openSupport > 0 || unreadSupport > 0) {
-                                    "صندوق الدعم الفني (مفتوحة: $openSupport • جديد: $unreadSupport)"
+                                    "رسائل الدعم المباشرة (بانتظار رد: $openSupport • جديد: $unreadSupport)"
                                 } else {
-                                    "صندوق الدعم الفني (AI + بشري)"
+                                    "رسائل الدعم المباشرة — المحادثات"
                                 },
                                 fontWeight = if (unreadSupport > 0) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
@@ -810,8 +810,8 @@ fun ControlPanelScreen(
 
                 item(key = "support_center_entry") {
                     PanelActionCard(
-                        title = "الدعم الفني الذكي",
-                        subtitle = "مساعد فوري بالذكاء الاصطناعي + تحويل مباشر للدعم البشري",
+                        title = "الدعم الفني المباشر",
+                        subtitle = "رسائل مباشرة فورية مع المساعد الذكي أو فريق الدعم",
                         icon = Icons.Filled.SupportAgent,
                         onClick = onOpenSupport,
                         testTag = "open_support_center_button",

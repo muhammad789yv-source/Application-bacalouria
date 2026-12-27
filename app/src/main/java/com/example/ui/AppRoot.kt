@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -316,6 +319,8 @@ fun AppRoot(
     val supportAdminTickets by supportViewModel.allTickets.collectAsStateWithLifecycle()
     val supportSelectedMessages by supportViewModel.selectedTicketMessages.collectAsStateWithLifecycle()
     val supportTicketsError by supportViewModel.ticketsError.collectAsStateWithLifecycle()
+    val activeSupportConv by supportViewModel.activeUserConversation.collectAsStateWithLifecycle()
+    val unreadSupportForUser = if (activeSupportConv?.unreadByUser == true) 1 else 0
 
     val aiViewModel: AiViewModel = viewModel(
         key = "ai_$currentUserId",
@@ -488,6 +493,11 @@ fun AppRoot(
     var showSavedItems by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
     var showSupportCenter by remember { mutableStateOf(false) }
+    var supportInitialTab by remember { mutableIntStateOf(0) }
+    val openDirectSupport: () -> Unit = {
+        supportInitialTab = if (unreadSupportForUser > 0) 1 else 0
+        showSupportCenter = true
+    }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
     var prefilledChatPrompt by remember { mutableStateOf<String?>(null) }
@@ -498,10 +508,11 @@ fun AppRoot(
         if (currentTab == AppTab.SCHEDULE) mainViewModel.refreshPlanDay()
     }
 
-    // مركز الدعم الفني الذكي (AI + تحويل للدعم البشري) — شاشة كاملة فوق التطبيق.
+    // مركز الدعم الفني المباشر (المساعد الذكي + رسائل مباشرة مع الفريق البشري) — شاشة كاملة فوق التطبيق.
     if (showSupportCenter) {
         SupportCenterScreen(
             viewModel = supportViewModel,
+            initialTab = supportInitialTab,
             onClose = { showSupportCenter = false },
         )
         return
@@ -707,6 +718,8 @@ fun AppRoot(
                 onGoToSettings = { currentTab = AppTab.SETTINGS },
                 onGoToNotifications = { showNotifications = true },
                 unreadNotificationsCount = unreadNotifCount,
+                onGoToSupport = openDirectSupport,
+                unreadSupportCount = unreadSupportForUser,
                 onGoToUser = { currentTab = AppTab.USER },
                 onStartFocusForLesson = { lesson ->
                     prefilledSubject = lesson.subject
@@ -877,7 +890,7 @@ fun AppRoot(
                     onRedeemCourseCode = { courseId, rawCode, cb ->
                         videoViewModel.redeemCourseCode(courseId, rawCode, cb)
                     },
-                    onOpenSupport = { showSupportCenter = true },
+                    onOpenSupport = openDirectSupport,
                 )
             }
 
@@ -1177,7 +1190,7 @@ fun AppRoot(
                 onUpdateSupportStatus = { id, status -> supportViewModel.updateTicketStatus(id, status) },
                 onDeleteSupportTicket = { id -> supportViewModel.deleteTicket(id) },
                 onReloadSupportTickets = { supportViewModel.reloadTickets() },
-                onOpenSupport = { showSupportCenter = true },
+                onOpenSupport = openDirectSupport,
                 onOpenWhiteboard = { showWhiteboard = true },
                 liveConfigState = liveConfigState,
                 resourcesState = resourcesState,
@@ -1359,12 +1372,43 @@ fun AppRoot(
                     }
                 },
                 onNotify = { mainViewModel.showMessage(it) },
-                onOpenSupport = { showSupportCenter = true },
+                onOpenSupport = openDirectSupport,
                 onSyncDarkModeToProfile = { dark ->
                     mainViewModel.toggleDarkMode(dark)
                 },
             )
         }
+    }
+
+    val showFloatingSupport = currentTab !in setOf(AppTab.AI, AppTab.FORUM, AppTab.CONTROL)
+    val floatingSupportButton: @Composable () -> Unit = {
+        ExtendedFloatingActionButton(
+            onClick = openDirectSupport,
+            containerColor = if (unreadSupportForUser > 0) androidx.compose.ui.graphics.Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
+            contentColor = androidx.compose.ui.graphics.Color.White,
+            icon = {
+                if (unreadSupportForUser > 0) {
+                    BadgedBox(badge = { Badge { Text(unreadSupportForUser.coerceAtMost(9).toString()) } }) {
+                        Icon(
+                            imageVector = Icons.Filled.SupportAgent,
+                            contentDescription = "الدعم الفني المباشر",
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.SupportAgent,
+                        contentDescription = "الدعم الفني المباشر",
+                    )
+                }
+            },
+            text = {
+                Text(
+                    text = if (unreadSupportForUser > 0) "رد الدعم" else "الدعم",
+                    maxLines = 1,
+                )
+            },
+            modifier = Modifier.testTag("floating_support_button"),
+        )
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1375,6 +1419,9 @@ fun AppRoot(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
+                floatingActionButton = {
+                    if (showFloatingSupport) floatingSupportButton()
+                },
             ) { innerPadding ->
                 Row(
                     modifier = Modifier
@@ -1421,6 +1468,9 @@ fun AppRoot(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
+                floatingActionButton = {
+                    if (showFloatingSupport) floatingSupportButton()
+                },
                 bottomBar = {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,

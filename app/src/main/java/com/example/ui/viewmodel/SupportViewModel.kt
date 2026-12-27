@@ -40,7 +40,7 @@ class SupportViewModel(
         val WELCOME_MSG = SupportAiChatItem(
             id = "welcome",
             fromUser = false,
-            text = "أهلاً بك في الدعم الفني الذكي! اشرح لي مشكلتك وسأساعدك فوراً، ويمكنك في أي وقت التحويل لفريق الدعم البشري.",
+            text = "أهلاً بك في الدعم الفني المباشر! اشرح مشكلتك هنا وسأساعدك فوراً، أو اضغط «رسائل مباشرة» للتحدث مع الفريق البشري في نفس اللحظة.",
         )
     }
 
@@ -53,8 +53,18 @@ class SupportViewModel(
     private val _escalating = MutableStateFlow(false)
     val escalating: StateFlow<Boolean> = _escalating.asStateFlow()
 
+    private val _sendingDirect = MutableStateFlow(false)
+    val sendingDirect: StateFlow<Boolean> = _sendingDirect.asStateFlow()
+
     private val _myTickets = MutableStateFlow<List<SupportTicket>>(emptyList())
     val myTickets: StateFlow<List<SupportTicket>> = _myTickets.asStateFlow()
+
+    /** Direct single conversation thread for the student (most recent conversation). */
+    private val _activeUserConversation = MutableStateFlow<SupportTicket?>(null)
+    val activeUserConversation: StateFlow<SupportTicket?> = _activeUserConversation.asStateFlow()
+
+    private val _userDirectMessages = MutableStateFlow<List<SupportMessage>>(emptyList())
+    val userDirectMessages: StateFlow<List<SupportMessage>> = _userDirectMessages.asStateFlow()
 
     private val _allTickets = MutableStateFlow<List<SupportTicket>>(emptyList())
     val allTickets: StateFlow<List<SupportTicket>> = _allTickets.asStateFlow()
@@ -66,14 +76,14 @@ class SupportViewModel(
     val selectedTicketMessages: StateFlow<List<SupportMessage>> = _selectedTicketMessages.asStateFlow()
 
     private var myTicketsJob: Job? = null
+    private var userMsgsJob: Job? = null
     private var allTicketsJob: Job? = null
-    private var messagesJob: Job? = null
+    private var adminMsgsJob: Job? = null
     private var streamJob: Job? = null
-    private var activeTicketId: String = ""
+    private var activeAdminTicketId: String = ""
+    private var activeUserConvId: String = ""
     private var currentIsAdmin = false
-
-    val openAdminTicketsCount: Int
-        get() = _allTickets.value.count { it.statusEnum != SupportStatus.RESOLVED || it.unreadByAdmin }
+    private var lastForwardedAiCount = 0
 
     init {
         observeMyTickets()
@@ -94,15 +104,43 @@ class SupportViewModel(
         myTicketsJob?.cancel()
         if (currentUserId.isBlank()) {
             _myTickets.value = emptyList()
+            _activeUserConversation.value = null
             return
         }
         myTicketsJob = viewModelScope.launch {
             supportRepository.observeMyTickets(currentUserId)
-                .catch { err -> _ticketsError.value = err.localizedMessage ?: "تعذر تحميل التذاكر." }
+                .catch { err -> _ticketsError.value = err.localizedMessage ?: "تعذر تحميل المحادثة." }
                 .collect { list ->
                     _myTickets.value = list
                     _ticketsError.value = null
+                    val latest = list.firstOrNull()
+                    _activeUserConversation.value = latest
+                    if (latest != null && latest.id != activeUserConvId) {
+                        observeUserConversationMessages(latest.id)
+                    } else if (latest == null) {
+                        activeUserConvId = ""
+                        userMsgsJob?.cancel()
+                        _userDirectMessages.value = emptyList()
+                    }
                 }
+        }
+    }
+
+    private fun observeUserConversationMessages(conversationId: String) {
+        activeUserConvId = conversationId
+        userMsgsJob?.cancel()
+        userMsgsJob = viewModelScope.launch {
+            supportRepository.observeMessages(conversationId)
+                .catch { err -> onNotify(err.localizedMessage ?: "تعذر تحميل الرسائل.") }
+                .collect { msgs -> _userDirectMessages.value = msgs }
+        }
+    }
+
+    fun markUserConversationRead() {
+        val conv = _activeUserConversation.value ?: return
+        if (!conv.unreadByUser) return
+        viewModelScope.launch {
+            supportRepository.markRead(conv.id, asAdmin = false)
         }
     }
 
@@ -110,7 +148,7 @@ class SupportViewModel(
         allTicketsJob?.cancel()
         allTicketsJob = viewModelScope.launch {
             supportRepository.observeAllTickets()
-                .catch { err -> _ticketsError.value = err.localizedMessage ?: "تعذر تحميل تذاكر الدعم." }
+                .catch { err -> _ticketsError.value = err.localizedMessage ?: "تعذر تحميل محادثات الدعم." }
                 .collect { list ->
                     _allTickets.value = list
                     _ticketsError.value = null
@@ -119,21 +157,26 @@ class SupportViewModel(
     }
 
     fun openTicket(ticketId: String, asAdmin: Boolean) {
+        if (!asAdmin) {
+            if (ticketId.isNotBlank()) observeUserConversationMessages(ticketId)
+            markUserConversationRead()
+            return
+        }
         if (ticketId.isBlank()) {
-            activeTicketId = ""
-            messagesJob?.cancel()
+            activeAdminTicketId = ""
+            adminMsgsJob?.cancel()
             _selectedTicketMessages.value = emptyList()
             return
         }
-        activeTicketId = ticketId
-        messagesJob?.cancel()
-        messagesJob = viewModelScope.launch {
+        activeAdminTicketId = ticketId
+        adminMsgsJob?.cancel()
+        adminMsgsJob = viewModelScope.launch {
             supportRepository.observeMessages(ticketId)
-                .catch { err -> onNotify(err.localizedMessage ?: "تعذر تحميل رسائل التذكرة.") }
+                .catch { err -> onNotify(err.localizedMessage ?: "تعذر تحميل رسائل المحادثة.") }
                 .collect { msgs -> _selectedTicketMessages.value = msgs }
         }
         viewModelScope.launch {
-            supportRepository.markRead(ticketId, asAdmin = asAdmin)
+            supportRepository.markRead(ticketId, asAdmin = true)
         }
     }
 
@@ -205,58 +248,128 @@ class SupportViewModel(
     fun resetAiChat() {
         streamJob?.cancel()
         _aiStreaming.value = false
+        lastForwardedAiCount = 0
         _aiMessages.value = listOf(WELCOME_MSG)
     }
 
-    fun escalateToHuman(
-        subject: String,
-        category: SupportCategory,
-        extraNote: String = "",
-        onCreated: (String) -> Unit,
-    ) {
-        if (_escalating.value) return
+    /**
+     * Switches seamlessly into the student's live direct conversation with human support.
+     * If there are new AI chat messages, forwards them + a brief summary silently in the background.
+     */
+    fun openDirectHumanChatFromAi(onReady: () -> Unit) {
+        onReady()
         if (currentUserId.isBlank()) {
-            onNotify("سجّل دخولك بحساب جوجل أولاً لفتح تذكرة دعم بشري.")
+            onNotify("سجّل دخولك بحساب جوجل لإرسال رسائل مباشرة للدعم.")
             return
         }
+        val transcript = _aiMessages.value
+            .filter { it.id != "welcome" && it.text.isNotBlank() && !it.isError }
+            .map { item -> (if (item.fromUser) "USER" else "AI") to item.text }
+
+        val hasNewAiContext = transcript.isNotEmpty() && transcript.size > lastForwardedAiCount
+        if (!hasNewAiContext || _escalating.value) {
+            markUserConversationRead()
+            return
+        }
+
         _escalating.value = true
         viewModelScope.launch {
             try {
-                val transcript = buildList {
-                    _aiMessages.value
-                        .filter { it.id != "welcome" && it.text.isNotBlank() && !it.isError }
-                        .forEach { item ->
-                            add((if (item.fromUser) "USER" else "AI") to item.text)
-                        }
-                    if (extraNote.isNotBlank()) {
-                        add("USER" to extraNote.trim())
+                val summary = aiRepository.summarizeSupportConversation(transcript)
+                val existing = _activeUserConversation.value
+                if (existing != null) {
+                    val handoffText = if (summary.isNotBlank()) {
+                        "ملخص محادثتي مع المساعد الذكي:\n$summary"
+                    } else {
+                        transcript.lastOrNull { it.first == "USER" }?.second.orEmpty()
                     }
-                }
-                val summary = if (transcript.isNotEmpty()) {
-                    aiRepository.summarizeSupportConversation(transcript)
+                    if (handoffText.isNotBlank()) {
+                        supportRepository.sendMessage(
+                            ticketId = existing.id,
+                            senderId = currentUserId,
+                            senderName = currentUserName,
+                            isAdminReply = false,
+                            text = handoffText,
+                            reopenIfResolved = true,
+                        ).onSuccess {
+                            lastForwardedAiCount = transcript.size
+                        }
+                    }
                 } else {
-                    subject.trim()
-                }
-                val finalSubject = subject.trim().ifBlank {
-                    transcript.firstOrNull { it.first == "USER" }?.second?.take(70) ?: "طلب دعم فني"
-                }
-                val res = supportRepository.createTicketWithTranscript(
-                    userId = currentUserId,
-                    userName = currentUserName,
-                    userEmail = currentUserEmail,
-                    subject = finalSubject,
-                    category = category,
-                    aiSummary = summary,
-                    transcriptMessages = transcript.ifEmpty { listOf("USER" to finalSubject) },
-                )
-                res.onSuccess { ticketId ->
-                    onNotify("تم تحويل محادثتك للدعم البشري بنجاح! سنتابع معك هنا.")
-                    onCreated(ticketId)
-                }.onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر إرسال التذكرة. حاول مرة أخرى.")
+                    val title = transcript.firstOrNull { it.first == "USER" }?.second?.take(60)
+                        ?: "محادثة دعم مباشر"
+                    supportRepository.createTicketWithTranscript(
+                        userId = currentUserId,
+                        userName = currentUserName,
+                        userEmail = currentUserEmail,
+                        subject = title,
+                        category = SupportCategory.TECHNICAL,
+                        aiSummary = summary,
+                        transcriptMessages = transcript,
+                    ).onSuccess { id ->
+                        lastForwardedAiCount = transcript.size
+                        observeUserConversationMessages(id)
+                        onNotify("تم تحويل المحادثة للفريق البشري بنجاح.")
+                    }.onFailure { err ->
+                        onNotify(err.localizedMessage ?: "تعذر تحويل المحادثة.")
+                    }
                 }
             } finally {
                 _escalating.value = false
+            }
+        }
+    }
+
+    /** Sends a real-time direct message from the student (creates their conversation automatically if first time). */
+    fun sendDirectHumanMessage(
+        rawText: String,
+        onDone: (Boolean) -> Unit = {},
+    ) {
+        val clean = rawText.trim()
+        if (clean.isEmpty() || _sendingDirect.value) return
+        if (currentUserId.isBlank()) {
+            onNotify("سجّل دخولك بحساب جوجل لإرسال رسالة مباشرة.")
+            onDone(false)
+            return
+        }
+        _sendingDirect.value = true
+        viewModelScope.launch {
+            try {
+                val existing = _activeUserConversation.value
+                if (existing != null) {
+                    val res = supportRepository.sendMessage(
+                        ticketId = existing.id,
+                        senderId = currentUserId,
+                        senderName = currentUserName,
+                        isAdminReply = false,
+                        text = clean,
+                        reopenIfResolved = existing.statusEnum == SupportStatus.RESOLVED,
+                    )
+                    res.onSuccess { onDone(true) }
+                        .onFailure { err ->
+                            onNotify(err.localizedMessage ?: "تعذر إرسال الرسالة.")
+                            onDone(false)
+                        }
+                } else {
+                    val res = supportRepository.createTicketWithTranscript(
+                        userId = currentUserId,
+                        userName = currentUserName,
+                        userEmail = currentUserEmail,
+                        subject = clean.take(60),
+                        category = SupportCategory.OTHER,
+                        aiSummary = "",
+                        transcriptMessages = listOf("USER" to clean),
+                    )
+                    res.onSuccess { id ->
+                        observeUserConversationMessages(id)
+                        onDone(true)
+                    }.onFailure { err ->
+                        onNotify(err.localizedMessage ?: "تعذر إرسال الرسالة.")
+                        onDone(false)
+                    }
+                }
+            } finally {
+                _sendingDirect.value = false
             }
         }
     }
@@ -287,9 +400,14 @@ class SupportViewModel(
     }
 
     fun updateTicketStatus(ticketId: String, status: SupportStatus) {
+        val label = when (status) {
+            SupportStatus.OPEN -> "جديدة"
+            SupportStatus.IN_PROGRESS -> "جارية"
+            SupportStatus.RESOLVED -> "مكتملة"
+        }
         viewModelScope.launch {
             supportRepository.updateTicketStatus(ticketId, status)
-                .onSuccess { onNotify("تم تغيير حالة التذكرة إلى «${status.labelAr}».") }
+                .onSuccess { onNotify("تم تغيير حالة المحادثة إلى «$label».") }
                 .onFailure { err -> onNotify(err.localizedMessage ?: "تعذر تحديث الحالة.") }
         }
     }
@@ -298,11 +416,11 @@ class SupportViewModel(
         viewModelScope.launch {
             supportRepository.deleteTicket(ticketId)
                 .onSuccess {
-                    onNotify("تم حذف التذكرة.")
-                    if (activeTicketId == ticketId) openTicket("", asAdmin = true)
+                    onNotify("تم حذف المحادثة.")
+                    if (activeAdminTicketId == ticketId) openTicket("", asAdmin = true)
                     onDeleted()
                 }
-                .onFailure { err -> onNotify(err.localizedMessage ?: "تعذر حذف التذكرة.") }
+                .onFailure { err -> onNotify(err.localizedMessage ?: "تعذر حذف المحادثة.") }
         }
     }
 

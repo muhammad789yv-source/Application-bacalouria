@@ -619,7 +619,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("الدعم الفني الذكي (AI + دعم بشري)")
+                            Text("الدعم الفني المباشر (رسائل فورية)")
                         }
 
                         OutlinedButton(

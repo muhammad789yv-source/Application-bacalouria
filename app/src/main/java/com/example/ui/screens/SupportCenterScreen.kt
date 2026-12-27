@@ -31,10 +31,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SupportAgent
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,13 +42,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,10 +64,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.SupportCategory
 import com.example.data.SupportMessage
 import com.example.data.SupportStatus
 import com.example.data.SupportTicket
+import com.example.ui.components.AuthorAvatarCircle
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientMid
 import com.example.ui.theme.HeroGradientStart
@@ -84,47 +81,44 @@ private val QUICK_SUPPORT_ISSUES = listOf(
     "مشكلة في تفعيل كود كورس",
     "الفيديو مش بيشتغل عندي",
     "نسيت رمز التحقق بخطوتين",
-    "مشكلة في تحميل أو فتح كتاب PDF",
+    "مشكلة في تحميل كتاب PDF",
     "الإشعارات مش بتوصلني",
 )
 
-private fun formatSupportTime(ms: Long): String {
+private val DIRECT_STARTER_MESSAGES = listOf(
+    "السلام عليكم، عندي مشكلة محتاج مساعدة",
+    "محتاج مساعدة في كود كورس",
+    "الفيديو أو الكتاب مش بيفتح معايا",
+)
+
+internal fun formatSupportTime(ms: Long): String {
     if (ms <= 0L) return ""
     return runCatching {
-        SimpleDateFormat("d MMM • h:mm a", Locale("ar")).format(Date(ms))
+        SimpleDateFormat("h:mm a", Locale("ar")).format(Date(ms))
     }.getOrDefault("")
 }
 
 @Composable
 fun SupportCenterScreen(
     viewModel: SupportViewModel,
+    initialTab: Int = 0,
     onClose: () -> Unit,
 ) {
     val aiMessages by viewModel.aiMessages.collectAsStateWithLifecycle()
     val aiStreaming by viewModel.aiStreaming.collectAsStateWithLifecycle()
     val escalating by viewModel.escalating.collectAsStateWithLifecycle()
-    val myTickets by viewModel.myTickets.collectAsStateWithLifecycle()
-    val ticketMessages by viewModel.selectedTicketMessages.collectAsStateWithLifecycle()
+    val sendingDirect by viewModel.sendingDirect.collectAsStateWithLifecycle()
+    val activeConv by viewModel.activeUserConversation.collectAsStateWithLifecycle()
+    val directMessages by viewModel.userDirectMessages.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = AI, 1 = Human Tickets
-    var activeTicketId by remember { mutableStateOf<String?>(null) }
-    var showEscalateDialog by remember { mutableStateOf(false) }
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
+    val hasUnreadReply = activeConv?.unreadByUser == true
 
-    val unreadUserCount = myTickets.count { it.unreadByUser }
-    val activeTicket = myTickets.firstOrNull { it.id == activeTicketId }
+    BackHandler(onBack = onClose)
 
-    BackHandler {
-        if (activeTicketId != null) {
-            activeTicketId = null
-            viewModel.openTicket("", asAdmin = false)
-        } else {
-            onClose()
-        }
-    }
-
-    LaunchedEffect(activeTicketId) {
-        if (!activeTicketId.isNullOrBlank()) {
-            viewModel.openTicket(activeTicketId.orEmpty(), asAdmin = false)
+    LaunchedEffect(selectedTab, activeConv?.id, hasUnreadReply) {
+        if (selectedTab == 1 && hasUnreadReply) {
+            viewModel.markUserConversationRead()
         }
     }
 
@@ -155,14 +149,7 @@ fun SupportCenterScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     IconButton(
-                        onClick = {
-                            if (activeTicketId != null) {
-                                activeTicketId = null
-                                viewModel.openTicket("", asAdmin = false)
-                            } else {
-                                onClose()
-                            }
-                        },
+                        onClick = onClose,
                         modifier = Modifier.testTag("support_back_button"),
                     ) {
                         Icon(
@@ -172,9 +159,9 @@ fun SupportCenterScreen(
                         )
                     }
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White.copy(alpha = 0.2f),
-                        modifier = Modifier.size(42.dp),
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.22f),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.SupportAgent,
@@ -185,26 +172,37 @@ fun SupportCenterScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (activeTicket != null) activeTicket.subject else "الدعم الفني الذكي",
+                            text = "الدعم الفني المباشر",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = if (activeTicket != null) {
-                                "الحالة: ${activeTicket.statusEnum.labelAr}"
-                            } else {
-                                "رد فوري بالذكاء الاصطناعي + تحويل للدعم البشري"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.88f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF34D399)),
+                            )
+                            Text(
+                                text = if (selectedTab == 0) {
+                                    "مساعد ذكي فوري + تحويل مباشر للفريق"
+                                } else {
+                                    "رسائل مباشرة مع فريق الدعم الفني"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
-                    if (selectedTab == 0 && activeTicketId == null) {
+                    if (selectedTab == 0) {
                         IconButton(onClick = { viewModel.resetAiChat() }) {
                             Icon(
                                 imageVector = Icons.Filled.Refresh,
@@ -216,87 +214,71 @@ fun SupportCenterScreen(
                 }
             }
 
-            if (activeTicket == null) {
-                TabRow(selectedTabIndex = selectedTab) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text("المساعد الذكي (AI)", fontWeight = FontWeight.Bold) },
-                        icon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.testTag("support_tab_ai"),
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text("تذاكري (${myTickets.size})", fontWeight = FontWeight.Bold)
-                                if (unreadUserCount > 0) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.error,
-                                    ) {
-                                        Text(
-                                            text = "$unreadUserCount",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onError,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
-                                    }
+            TabRow(selectedTabIndex = selectedTab) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("المساعد الذكي", fontWeight = FontWeight.Bold) },
+                    icon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.testTag("support_tab_ai"),
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("رسائل مباشرة", fontWeight = FontWeight.Bold)
+                            if (hasUnreadReply) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFFD97706),
+                                ) {
+                                    Text(
+                                        text = "جديد",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
                                 }
                             }
-                        },
-                        icon = { Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        modifier = Modifier.testTag("support_tab_tickets"),
-                    )
-                }
+                        }
+                    },
+                    icon = { Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.testTag("support_tab_direct"),
+                )
+            }
 
-                if (selectedTab == 0) {
-                    SupportAiChatPane(
-                        messages = aiMessages,
-                        streaming = aiStreaming,
-                        escalating = escalating,
-                        onSend = { viewModel.sendAiSupportMessage(it) },
-                        onEscalateClick = { showEscalateDialog = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                } else {
-                    MySupportTicketsPane(
-                        tickets = myTickets,
-                        onOpenTicket = { activeTicketId = it.id },
-                        onNewTicket = { showEscalateDialog = true },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+            if (selectedTab == 0) {
+                SupportAiChatPane(
+                    messages = aiMessages,
+                    streaming = aiStreaming,
+                    escalating = escalating,
+                    onSend = { viewModel.sendAiSupportMessage(it) },
+                    onSwitchToHuman = {
+                        viewModel.openDirectHumanChatFromAi {
+                            selectedTab = 1
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
             } else {
-                SupportTicketThreadPane(
-                    ticket = activeTicket,
-                    messages = ticketMessages,
+                SupportDirectChatPane(
+                    conversation = activeConv,
+                    messages = directMessages,
                     asAdmin = false,
-                    onSendReply = { text, cb ->
-                        viewModel.sendTicketReply(activeTicket, text, asAdmin = false, onDone = cb)
+                    sending = sendingDirect,
+                    forwardingAi = escalating,
+                    onSendMessage = { text, cb ->
+                        viewModel.sendDirectHumanMessage(text, cb)
                     },
                     modifier = Modifier.weight(1f),
                 )
             }
         }
-    }
-
-    if (showEscalateDialog) {
-        EscalateSupportDialog(
-            escalating = escalating,
-            onSubmit = { subject, category, note ->
-                viewModel.escalateToHuman(subject, category, note) { ticketId ->
-                    showEscalateDialog = false
-                    selectedTab = 1
-                    activeTicketId = ticketId
-                }
-            },
-            onDismiss = { if (!escalating) showEscalateDialog = false },
-        )
     }
 }
 
@@ -306,7 +288,7 @@ private fun SupportAiChatPane(
     streaming: Boolean,
     escalating: Boolean,
     onSend: (String) -> Unit,
-    onEscalateClick: () -> Unit,
+    onSwitchToHuman: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var input by remember { mutableStateOf("") }
@@ -319,9 +301,9 @@ private fun SupportAiChatPane(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Quick handoff bar
+        // Prominent direct human chat banner
         Surface(
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -329,19 +311,27 @@ private fun SupportAiChatPane(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Icon(
+                    imageVector = Icons.Filled.SupportAgent,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
                 Text(
-                    text = "مش لاقي حل؟ حوّل المحادثة لفريق الدعم البشري",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "عايز تراسل فريق الدعم مباشرة؟",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedButton(
-                    onClick = onEscalateClick,
+                Button(
+                    onClick = onSwitchToHuman,
                     enabled = !escalating,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.height(48.dp).testTag("support_escalate_top_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.height(48.dp).testTag("support_switch_human_button"),
                 ) {
-                    Text(if (escalating) "جاري التحويل..." else "دعم بشري", fontWeight = FontWeight.Bold)
+                    Text(if (escalating) "جاري..." else "رسالة مباشرة", fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -395,7 +385,7 @@ private fun SupportAiChatPane(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text("جاري التفكير...", style = MaterialTheme.typography.bodySmall)
+                                Text("جاري الرد...", style = MaterialTheme.typography.bodySmall)
                             }
                         } else {
                             Text(
@@ -412,14 +402,14 @@ private fun SupportAiChatPane(
                     }
                     if (item.suggestEscalation && !item.fromUser) {
                         Button(
-                            onClick = onEscalateClick,
+                            onClick = onSwitchToHuman,
                             enabled = !escalating,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.height(48.dp).testTag("support_escalate_suggestion_button"),
                         ) {
-                            Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("تحويل الآن للدعم البشري", fontWeight = FontWeight.Bold)
+                            Text("تحدث مع الدعم البشري الآن", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -427,10 +417,7 @@ private fun SupportAiChatPane(
         }
 
         // Composer
-        Surface(
-            tonalElevation = 3.dp,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+        Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -439,7 +426,7 @@ private fun SupportAiChatPane(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("اكتب مشكلتك هنا...") },
+                    placeholder = { Text("اكتب مشكلتك للمساعد الذكي...") },
                     maxLines = 3,
                     shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.weight(1f).testTag("support_ai_input"),
@@ -470,177 +457,125 @@ private fun SupportAiChatPane(
 }
 
 @Composable
-private fun MySupportTicketsPane(
-    tickets: List<SupportTicket>,
-    onOpenTicket: (SupportTicket) -> Unit,
-    onNewTicket: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item(key = "new_ticket_cta") {
-            Button(
-                onClick = onNewTicket,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("support_new_ticket_button"),
-            ) {
-                Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("فتح تذكرة جديدة للدعم البشري", fontWeight = FontWeight.Bold)
-            }
-        }
-        if (tickets.isEmpty()) {
-            item(key = "empty_tickets") {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.Forum,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(36.dp),
-                        )
-                        Text("لا توجد تذاكر دعم حالياً", fontWeight = FontWeight.Bold)
-                        Text(
-                            "جرّب المساعد الذكي أولاً أو افتح تذكرة مباشرة وسيرد عليك فريقنا.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        } else {
-            items(tickets, key = { it.id }) { ticket ->
-                SupportTicketSummaryCard(
-                    ticket = ticket,
-                    highlightUnread = ticket.unreadByUser,
-                    showStudentInfo = false,
-                    onClick = { onOpenTicket(ticket) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun SupportTicketSummaryCard(
-    ticket: SupportTicket,
+fun SupportConversationRow(
+    conversation: SupportTicket,
     highlightUnread: Boolean,
-    showStudentInfo: Boolean,
     onClick: () -> Unit,
 ) {
-    val statusColor = when (ticket.statusEnum) {
-        SupportStatus.OPEN -> Color(0xFFD97706)
-        SupportStatus.IN_PROGRESS -> Color(0xFF2563EB)
-        SupportStatus.RESOLVED -> Color(0xFF059669)
+    val (statusLabel, statusColor) = when (conversation.statusEnum) {
+        SupportStatus.OPEN -> "بانتظار رد" to Color(0xFFD97706)
+        SupportStatus.IN_PROGRESS -> "جارية" to Color(0xFF2563EB)
+        SupportStatus.RESOLVED -> "مكتملة" to Color(0xFF059669)
     }
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (highlightUnread) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.32f)
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
             } else {
                 MaterialTheme.colorScheme.surface
             },
         ),
         border = BorderStroke(
             width = if (highlightUnread) 1.5.dp else 1.dp,
-            color = if (highlightUnread) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            color = if (highlightUnread) Color(0xFFD97706)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
         ),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .testTag("support_ticket_card_${ticket.id}"),
+            .testTag("support_conv_row_${conversation.id}"),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = ticket.subject,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = statusColor.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        text = ticket.statusEnum.labelAr,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = statusColor,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+            Box {
+                AuthorAvatarCircle(name = conversation.userName.ifBlank { "طالب" }, size = 48.dp)
+                if (highlightUnread) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFD97706)),
                     )
                 }
             }
-            if (showStudentInfo) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = conversation.userName.ifBlank { "طالب" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (highlightUnread) FontWeight.ExtraBold else FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = formatSupportTime(conversation.updatedAtMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (highlightUnread) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (highlightUnread) FontWeight.Bold else FontWeight.Normal,
+                    )
+                }
                 Text(
-                    text = "${ticket.userName}${if (ticket.userEmail.isNotBlank()) " • ${ticket.userEmail}" else ""}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = conversation.lastMessagePreview.ifBlank { conversation.subject },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (highlightUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (highlightUnread) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-            if (ticket.lastMessagePreview.isNotBlank()) {
-                Text(
-                    text = ticket.lastMessagePreview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = ticket.categoryEnum.labelAr,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = formatSupportTime(ticket.updatedAtMs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = statusColor.copy(alpha = 0.14f),
+                    ) {
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (conversation.userEmail.isNotBlank()) {
+                        Text(
+                            text = conversation.userEmail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun SupportTicketThreadPane(
-    ticket: SupportTicket,
+fun SupportDirectChatPane(
+    conversation: SupportTicket?,
     messages: List<SupportMessage>,
     asAdmin: Boolean,
-    onSendReply: (String, (Boolean) -> Unit) -> Unit,
+    sending: Boolean = false,
+    forwardingAi: Boolean = false,
+    onSendMessage: (String, (Boolean) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var reply by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
+    var localSending by remember { mutableStateOf(false) }
+    val isBusy = sending || localSending
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size) {
@@ -648,17 +583,36 @@ fun SupportTicketThreadPane(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
+        if (forwardingAi) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "جاري إرسال ملخص محادثتك مع المساعد الذكي للفريق...",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (ticket.aiSummary.isNotBlank()) {
+            if (!conversation?.aiSummary.isNullOrBlank() && asAdmin) {
                 item(key = "ai_summary") {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -683,7 +637,7 @@ fun SupportTicketThreadPane(
                                 )
                             }
                             Text(
-                                text = ticket.aiSummary,
+                                text = conversation?.aiSummary.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                             )
@@ -691,42 +645,98 @@ fun SupportTicketThreadPane(
                     }
                 }
             }
-            items(messages, key = { it.id }) { msg ->
-                val isMine = if (asAdmin) msg.senderRole == "ADMIN" else msg.senderRole == "USER"
-                val roleLabel = when (msg.senderRole) {
-                    "ADMIN" -> "فريق الدعم الفني"
-                    "AI" -> "المساعد الذكي (AI)"
-                    else -> msg.senderName.ifBlank { "الطالب" }
-                }
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
-                ) {
-                    Text(
-                        text = "$roleLabel • ${formatSupportTime(msg.createdAtMs)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+
+            if (messages.isEmpty()) {
+                item(key = "direct_welcome") {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = when {
-                            isMine -> MaterialTheme.colorScheme.primary
-                            msg.senderRole == "AI" -> MaterialTheme.colorScheme.secondaryContainer
-                            else -> MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        modifier = Modifier.widthIn(max = 320.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Chat,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                text = "ابدأ المحادثة المباشرة الآن",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "اكتب رسالتك مباشرة وستصل لفريق الدعم فوراً في نفس الشات.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (!asAdmin) {
+                    item(key = "direct_starters") {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(DIRECT_STARTER_MESSAGES) { starter ->
+                                FilterChip(
+                                    selected = false,
+                                    enabled = !isBusy,
+                                    onClick = {
+                                        localSending = true
+                                        onSendMessage(starter) { localSending = false }
+                                    },
+                                    label = { Text(starter) },
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(messages, key = { it.id }) { msg ->
+                    val isMine = if (asAdmin) msg.senderRole == "ADMIN" else msg.senderRole == "USER"
+                    val roleLabel = when (msg.senderRole) {
+                        "ADMIN" -> "فريق الدعم"
+                        "AI" -> "المساعد الذكي"
+                        else -> msg.senderName.ifBlank { "الطالب" }
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
                     ) {
                         Text(
-                            text = msg.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = when {
-                                isMine -> MaterialTheme.colorScheme.onPrimary
-                                msg.senderRole == "AI" -> MaterialTheme.colorScheme.onSecondaryContainer
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            text = "$roleLabel • ${formatSupportTime(msg.createdAtMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
+                        Surface(
+                            shape = RoundedCornerShape(
+                                topStart = 18.dp,
+                                topEnd = 18.dp,
+                                bottomStart = if (isMine) 18.dp else 4.dp,
+                                bottomEnd = if (isMine) 4.dp else 18.dp,
+                            ),
+                            color = when {
+                                isMine -> MaterialTheme.colorScheme.primary
+                                msg.senderRole == "AI" -> MaterialTheme.colorScheme.secondaryContainer
+                                else -> MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            modifier = Modifier.widthIn(max = 320.dp),
+                        ) {
+                            Text(
+                                text = msg.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = when {
+                                    isMine -> MaterialTheme.colorScheme.onPrimary
+                                    msg.senderRole == "AI" -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -741,28 +751,28 @@ fun SupportTicketThreadPane(
                 OutlinedTextField(
                     value = reply,
                     onValueChange = { reply = it },
-                    placeholder = { Text(if (asAdmin) "اكتب رد الدعم للطالب..." else "اكتب متابعة أو استفسار إضافي...") },
+                    placeholder = { Text(if (asAdmin) "اكتب ردك المباشر للطالب..." else "اكتب رسالتك المباشرة لفريق الدعم...") },
                     maxLines = 3,
                     shape = RoundedCornerShape(22.dp),
-                    modifier = Modifier.weight(1f).testTag("support_ticket_reply_input"),
+                    modifier = Modifier.weight(1f).testTag("support_direct_input"),
                 )
                 Surface(
                     shape = CircleShape,
-                    color = if (reply.isNotBlank() && !sending) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    color = if (reply.isNotBlank() && !isBusy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
-                        .clickable(enabled = reply.isNotBlank() && !sending) {
-                            sending = true
+                        .clickable(enabled = reply.isNotBlank() && !isBusy) {
+                            localSending = true
                             val toSend = reply
-                            onSendReply(toSend) { ok ->
-                                sending = false
+                            onSendMessage(toSend) { ok ->
+                                localSending = false
                                 if (ok) reply = ""
                             }
                         }
-                        .testTag("support_ticket_reply_send_button"),
+                        .testTag("support_direct_send_button"),
                 ) {
-                    if (sending) {
+                    if (isBusy) {
                         CircularProgressIndicator(
                             modifier = Modifier.padding(12.dp).size(20.dp),
                             strokeWidth = 2.dp,
@@ -771,7 +781,7 @@ fun SupportTicketThreadPane(
                     } else {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "إرسال الرد",
+                            contentDescription = "إرسال الرسالة",
                             tint = if (reply.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp),
                         )
@@ -780,78 +790,4 @@ fun SupportTicketThreadPane(
             }
         }
     }
-}
-
-@Composable
-private fun EscalateSupportDialog(
-    escalating: Boolean,
-    onSubmit: (subject: String, category: SupportCategory, extraNote: String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var subject by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(SupportCategory.TECHNICAL) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("تحويل للدعم البشري", fontWeight = FontWeight.ExtraBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "سنرفق ملخص محادثتك مع المساعد الذكي تلقائياً ليصل فريقنا للحل أسرع.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = subject,
-                    onValueChange = { subject = it },
-                    label = { Text("عنوان المشكلة") },
-                    placeholder = { Text("مثال: الكود مش راضي يفعّل الكورس") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("escalate_subject_input"),
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(SupportCategory.entries) { item ->
-                        FilterChip(
-                            selected = category == item,
-                            onClick = { category = item },
-                            label = { Text(item.labelAr) },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("تفاصيل إضافية (اختياري)") },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onSubmit(subject, category, note) },
-                enabled = !escalating,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("escalate_submit_button"),
-            ) {
-                if (escalating) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(if (escalating) "جاري التحويل..." else "إرسال لفريق الدعم", fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !escalating) { Text("إلغاء") }
-        },
-    )
 }

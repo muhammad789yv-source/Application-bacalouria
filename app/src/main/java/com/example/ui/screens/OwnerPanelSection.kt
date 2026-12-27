@@ -436,12 +436,12 @@ fun OwnerPanelSection(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "صندوق الدعم الفني (AI + بشري)",
+                                text = "الرسائل المباشرة — الدعم الفني",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = if (supportAlert) "مفتوحة: $openSupportCount • غير مقروءة: $unreadSupportCount" else "لا توجد تذاكر مفتوحة حالياً",
+                                text = if (supportAlert) "بانتظار رد: $openSupportCount • غير مقروءة: $unreadSupportCount" else "لا توجد رسائل جديدة حالياً",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (unreadSupportCount > 0) Color(0xFFB45309) else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
