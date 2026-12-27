@@ -800,6 +800,16 @@ fun AppRoot(
                     onAddUploadedLessonToUnit = { course, unit, title, ctx, uri, name, mime, duration ->
                         videoViewModel.addUploadedLessonToUnit(ctx, course, unit, title, uri, name, mime, duration)
                     },
+                    onAddCourseAttachmentUrl = { course, title, url ->
+                        videoViewModel.addCourseAttachmentUrl(course, title, url)
+                    },
+                    onUploadCourseAttachmentFile = { ctx, course, uri, title, fileName, mime ->
+                        videoViewModel.uploadCourseAttachmentFile(ctx, course, uri, title, fileName, mime)
+                    },
+                    onDeleteCourseAttachment = { course, attachment ->
+                        videoViewModel.deleteCourseAttachment(course, attachment)
+                    },
+                    onImportBac2027Pack = { videoViewModel.importBaccalaureate2027Pack() },
                     onUpdateVideo = { video, edit, cover, removeCover, onComplete ->
                         videoViewModel.updateVideoDetails(video, edit, cover, removeCover, onComplete)
                     },

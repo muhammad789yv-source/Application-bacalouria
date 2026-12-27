@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Link
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -79,6 +81,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import androidx.compose.ui.platform.testTag
+import com.example.data.CourseAttachment
 import com.example.data.StudyVideo
 import com.example.data.VideoCourse
 import com.example.data.VideoUnit
@@ -117,6 +121,10 @@ fun VideoUnitsAdminSheet(
     onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
     /** رفع فيديو من الجهاز وربطه بوحدة: (الكورس، الوحدة، الاسم، الملف، اسم الملف، نوعه، المدة). */
     onUploadLessonToUnit: (VideoCourse, VideoUnit, String, Uri, String, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onAddCourseAttachmentUrl: (VideoCourse, String, String) -> Unit = { _, _, _ -> },
+    onUploadCourseAttachmentFile: (VideoCourse, Uri, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onDeleteCourseAttachment: (VideoCourse, CourseAttachment) -> Unit = { _, _ -> },
+    onImportBac2027Pack: () -> Unit = {},
     isUploading: Boolean = false,
     uploadProgress: Float? = null,
     uploadStatusLabel: String = "",
@@ -151,6 +159,27 @@ fun VideoUnitsAdminSheet(
     // إضافة مادة جديدة من جوه إدارة الكورسات (نفس فكرة شيت تعديل الفيديو).
     var showAddSubject by remember { mutableStateOf(false) }
     var newSubjectName by remember { mutableStateOf("") }
+    // ملفات وملازم الكورس + باقة بكالوريا 2027
+    var showBac2027Dialog by remember { mutableStateOf(false) }
+    var attachTitle by remember { mutableStateOf("") }
+    var attachUrl by remember { mutableStateOf("") }
+    var attachMode by remember { mutableIntStateOf(0) } // 0 = رابط, 1 = رفع ملف
+    var pickedAttachUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedAttachName by remember { mutableStateOf("") }
+    var pickedAttachMime by remember { mutableStateOf("application/pdf") }
+    val courseFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            pickedAttachUri = uri
+            val resolvedName = resolvePickedVideoName(context, uri)
+            pickedAttachName = resolvedName
+            pickedAttachMime = context.contentResolver.getType(uri).orEmpty().ifBlank { "application/octet-stream" }
+            if (attachTitle.isBlank()) {
+                attachTitle = resolvedName.substringBeforeLast('.').ifBlank { resolvedName }
+            }
+        }
+    }
     // لما نغيّر غلاف كورس موجود بدل ما نختار غلاف كورس جديد.
     var coverTargetCourse by remember { mutableStateOf<VideoCourse?>(null) }
     // رد فعل فوري على أي ضغطة: «بيتحفظ…» لحد ما القايمة تتغير أو توصل رسالة.
@@ -656,6 +685,56 @@ fun VideoUnitsAdminSheet(
                     }
 
                     if (course == null) {
+                        item(key = "bac_2027_seed_card") {
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(44.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.School,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "باقة كورسات بكالوريا 2027",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "عربي • إنجليزي • فيزياء • كيمياء • رياضيات • أحياء (قنوات موثقة + محاضرات)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { showBac2027Dialog = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.testTag("import_bac_2027_button"),
+                                    ) {
+                                        Text("إضافة", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
                         items(courses, key = { it.id }) { item ->
                             Card(
                                 shape = RoundedCornerShape(18.dp),
@@ -856,6 +935,157 @@ fun VideoUnitsAdminSheet(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.height(48.dp),
                                 ) { Text("ضيف") }
+                            }
+                        }
+                        // ملفات وملازم وروابط الكورس (رفع من الجهاز أو رابط مباشر)
+                        item(key = "course_attachments_admin") {
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Filled.AttachFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            text = "ملفات وملازم الكورس (${course.attachments.size})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        FilterChip(
+                                            selected = attachMode == 0,
+                                            onClick = { attachMode = 0 },
+                                            label = { Text("إضافة رابط") },
+                                            leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        )
+                                        FilterChip(
+                                            selected = attachMode == 1,
+                                            onClick = { attachMode = 1 },
+                                            label = { Text("رفع ملف من الجهاز") },
+                                            leadingIcon = { Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = attachTitle,
+                                        onValueChange = { attachTitle = it },
+                                        label = { Text("عنوان الملف أو الملزمة") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    if (attachMode == 0) {
+                                        OutlinedTextField(
+                                            value = attachUrl,
+                                            onValueChange = { attachUrl = it },
+                                            label = { Text("الرابط (PDF أو قناة يوتيوب أو ملف)") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Button(
+                                            onClick = {
+                                                pending = true
+                                                onAddCourseAttachmentUrl(course, attachTitle, attachUrl)
+                                                attachTitle = ""
+                                                attachUrl = ""
+                                            },
+                                            enabled = attachTitle.isNotBlank() && attachUrl.isNotBlank(),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("حفظ الرابط في الكورس", fontWeight = FontWeight.Bold)
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { courseFilePicker.launch(arrayOf("application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.*", "image/*", "*/*")) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        ) {
+                                            Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = pickedAttachName.ifBlank { "اختر PDF أو ملف (حتى 50MB)" },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                val targetUri = pickedAttachUri ?: return@Button
+                                                pending = true
+                                                onUploadCourseAttachmentFile(course, targetUri, attachTitle, pickedAttachName, pickedAttachMime)
+                                                attachTitle = ""
+                                                pickedAttachUri = null
+                                                pickedAttachName = ""
+                                            },
+                                            enabled = pickedAttachUri != null && !isUploading,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        ) {
+                                            Text(if (isUploading) "جاري الرفع..." else "رفع وإضافة للكورس", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    if (course.attachments.isNotEmpty()) {
+                                        course.attachments.forEach { file ->
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (file.isUploadedFile) Icons.Filled.AttachFile else Icons.Filled.Link,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = file.title,
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        if (file.sizeLabel.isNotBlank()) {
+                                                            Text(
+                                                                text = file.sizeLabel,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                    }
+                                                    IconButton(onClick = { onDeleteCourseAttachment(course, file) }) {
+                                                        Icon(
+                                                            Icons.Filled.Delete,
+                                                            contentDescription = "حذف الملف",
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         val courseUnitsList = units.filter { it.courseId == course.id }.sortedBy { it.order }
@@ -1167,6 +1397,39 @@ fun VideoUnitsAdminSheet(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteUnit = null }) { Text("إلغاء") }
+            },
+        )
+    }
+
+    if (showBac2027Dialog) {
+        AlertDialog(
+            onDismissRequest = { showBac2027Dialog = false },
+            title = { Text("إضافة باقة كورسات بكالوريا 2027", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "سيتم إنشاء 6 كورسات منظمة بالوحدات والمدرسين دون تكرار الموجود:\n" +
+                        "• اللغة العربية — أ/ محمد صلاح (بسطتهالك) + 3 محاضرات موثقة\n" +
+                        "• اللغة الإنجليزية — مستر عمرو رجب • دليلك للإنجليزي\n" +
+                        "• الفيزياء — أ/ محمد عبد المعبود • م/ محمود مجدي\n" +
+                        "• الكيمياء — م/ خالد صقر • أ/ محمد عبد الجواد\n" +
+                        "• الرياضيات — مستر لطفي زهران\n" +
+                        "• الأحياء — د/ أحمد الجوهري • د/ محمد أيمن\n\n" +
+                        "كل كورس يضم روابط القنوات الرسمية الموثقة في قسم الملفات، ويمكنك إضافة أي محاضرة أو PDF بضغطة واحدة.",
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBac2027Dialog = false
+                        pending = true
+                        onImportBac2027Pack()
+                    },
+                ) {
+                    Text("إضافة الكورسات الآن", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBac2027Dialog = false }) { Text("إلغاء") }
             },
         )
     }

@@ -1346,10 +1346,10 @@ private fun CustomVideoControlsOverlay(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.65f),
-                            0.35f to Color.Black.copy(alpha = 0.18f),
-                            0.65f to Color.Black.copy(alpha = 0.22f),
-                            1.0f to Color.Black.copy(alpha = 0.85f),
+                            0.0f to Color.Black.copy(alpha = 0.72f),
+                            0.3f to Color.Black.copy(alpha = 0.14f),
+                            0.7f to Color.Black.copy(alpha = 0.18f),
+                            1.0f to Color.Black.copy(alpha = 0.88f),
                         ),
                     ),
             ) {
@@ -1359,7 +1359,7 @@ private fun CustomVideoControlsOverlay(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -1378,16 +1378,27 @@ private fun CustomVideoControlsOverlay(
                     } else {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                            color = Color.Black.copy(alpha = 0.52f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                             modifier = Modifier.padding(start = 4.dp),
                         ) {
-                            Text(
-                                text = "مشغل البكالوريا",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
+                            Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(Color(0xFF38BDF8), CircleShape),
+                                )
+                                Text(
+                                    text = "مشغل البكالوريا HD",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                         Spacer(Modifier.weight(1f))
                     }
@@ -1437,18 +1448,19 @@ private fun CustomVideoControlsOverlay(
                     }
                 }
 
-                // Center Play / Pause + ±10s controls
+                // Center Play / Pause + ±10s frosted studio controls
                 Row(
                     modifier = Modifier.align(Alignment.Center),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(26.dp),
                 ) {
                     Surface(
                         onClick = { onSkipBy(-10) },
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.55f),
+                        color = Color.Black.copy(alpha = 0.52f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(50.dp)
                             .testTag("video_overlay_back10_button"),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1464,10 +1476,10 @@ private fun CustomVideoControlsOverlay(
                     Surface(
                         onClick = onTogglePlayPause,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
-                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f)),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.96f),
+                        border = BorderStroke(2.dp, Color.White.copy(alpha = 0.78f)),
                         modifier = Modifier
-                            .size(62.dp)
+                            .size(66.dp)
                             .testTag("video_overlay_play_pause_button"),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1475,14 +1487,14 @@ private fun CustomVideoControlsOverlay(
                                 CircularProgressIndicator(
                                     color = Color.White,
                                     strokeWidth = 3.dp,
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(30.dp),
                                 )
                             } else {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                                     contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
                                     tint = Color.White,
-                                    modifier = Modifier.size(34.dp),
+                                    modifier = Modifier.size(36.dp),
                                 )
                             }
                         }
@@ -1491,9 +1503,10 @@ private fun CustomVideoControlsOverlay(
                     Surface(
                         onClick = { onSkipBy(10) },
                         shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.55f),
+                        color = Color.Black.copy(alpha = 0.52f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(50.dp)
                             .testTag("video_overlay_forward10_button"),
                     ) {
                         Box(contentAlignment = Alignment.Center) {

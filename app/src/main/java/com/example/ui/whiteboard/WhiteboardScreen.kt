@@ -10,7 +10,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -37,8 +43,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -49,12 +57,14 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Circle
+import androidx.compose.material.icons.filled.CropLandscape
+import androidx.compose.material.icons.filled.CropPortrait
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -65,22 +75,29 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Rectangle
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -99,7 +116,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -109,6 +129,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -119,6 +141,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+
+private val StudioBackdropTop = Color(0xFF070C17)
+private val StudioBackdropBottom = Color(0xFF0F172A)
+private val StudioSurface = Color(0xFF131C2E)
+private val StudioSurfaceElevated = Color(0xFF1B2740)
+private val StudioAccent = Color(0xFF38BDF8)
+private val StudioTeal = Color(0xFF14B8A6)
+private val StudioBorder = Color(0x28FFFFFF)
 
 @Composable
 fun WhiteboardScreen(
@@ -140,6 +170,10 @@ fun WhiteboardScreen(
     var showStrokePanel by remember { mutableStateOf(false) }
     var showBgMenu by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showRecSettings by remember { mutableStateOf(false) }
+
+    // Recording preferences (persisted)
+    var recConfig by remember { mutableStateOf(loadWhiteboardRecordingConfig(context)) }
 
     // Live drawing states
     var activeStroke by remember { mutableStateOf<StrokeElement?>(null) }
@@ -156,11 +190,10 @@ fun WhiteboardScreen(
     var textInput by remember { mutableStateOf("") }
 
     // Video Recording states
-    var micEnabled by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
-        )
+    val hasMicPermission = {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     }
+    var micGranted by remember { mutableStateOf(hasMicPermission()) }
     var activeRecorder by remember { mutableStateOf<WhiteboardVideoRecorder?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
@@ -168,15 +201,20 @@ fun WhiteboardScreen(
     var elapsedSec by remember { mutableLongStateOf(0L) }
     var savedResult by remember { mutableStateOf<RecordedVideoResult?>(null) }
     var showExitConfirm by remember { mutableStateOf(false) }
+    var lastCanvasIsLandscape by remember { mutableStateOf(false) }
 
-    val hasMicPermission = {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    }
+    // Keep thread-safe live getters for the encoder thread
+    val liveSlideLabel by rememberUpdatedState("${safeIndex + 1}/${slides.size}")
+    val liveToolLabel by rememberUpdatedState(selectedTool.labelAr)
+    val liveColor by rememberUpdatedState(selectedColor)
 
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        micEnabled = granted
+        micGranted = granted
+        val updated = recConfig.copy(withAudio = granted)
+        recConfig = updated
+        saveWhiteboardRecordingConfig(context, updated)
         onNotify(
             if (granted) "تم تفعيل الميكروفون لتسجيل صوتك مع الشرح"
             else "سيتم تسجيل الفيديو بدون صوت (يمكنك السماح لاحقاً من الإعدادات).",
@@ -288,16 +326,25 @@ fun WhiteboardScreen(
 
     val startRecording: () -> Unit = {
         if (!isRecording && !isFinalizingVideo) {
-            val useAudio = micEnabled && hasMicPermission()
+            val useAudio = recConfig.withAudio && hasMicPermission()
+            val (encW, encH) = recConfig.resolveDimensions(lastCanvasIsLandscape)
             val initialSnap = currentSnapshot()
             isFinalizingVideo = true
             scope.launch {
                 val recorder = WhiteboardVideoRecorder(
                     context = context,
-                    width = 720,
-                    height = 1280,
-                    fps = 15,
+                    width = encW,
+                    height = encH,
+                    fps = recConfig.fps,
+                    bitrate = recConfig.resolvedBitrate(),
                     withAudio = useAudio,
+                    captureFullStudio = recConfig.captureFullStudio,
+                    showSlideBadge = recConfig.showSlideBadge,
+                    showTimerBadge = recConfig.showTimerBadge,
+                    showBrandTag = recConfig.showBrandTag,
+                    slideLabelProvider = { liveSlideLabel },
+                    activeToolLabelProvider = { liveToolLabel },
+                    activeColorProvider = { liveColor },
                 )
                 val result = withContext(Dispatchers.IO) {
                     recorder.start(initialSnap)
@@ -308,7 +355,8 @@ fun WhiteboardScreen(
                     isRecording = true
                     isPaused = false
                     elapsedSec = 0L
-                    onNotify(if (useAudio) "بدأ تسجيل الفيديو بالصوت..." else "بدأ تسجيل الفيديو (صامت)...")
+                    val modeText = if (recConfig.captureFullStudio) "كامل الشاشة" else "السبورة فقط"
+                    onNotify("بدأ التسجيل (${encW}×${encH} • $modeText${if (useAudio) " • صوت" else " • صامت"})")
                 }.onFailure { err ->
                     onNotify(err.localizedMessage ?: "تعذر بدء مسجل الفيديو على هذا الجهاز.")
                 }
@@ -340,28 +388,43 @@ fun WhiteboardScreen(
     }
 
     val recPulseColor by animateColorAsState(
-        targetValue = if (isRecording && !isPaused) Color(0xFFDC2626) else Color(0xFF334155),
+        targetValue = if (isRecording && !isPaused) Color(0xFFDC2626) else Color(0xFFB45309),
         label = "rec_pulse",
     )
+    val infiniteTransition = rememberInfiniteTransition(label = "rec_blink")
+    val blinkAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "blink",
+    )
+
+    val effectiveMicOn = recConfig.withAudio && micGranted
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0F172A))
+            .background(
+                Brush.verticalGradient(listOf(StudioBackdropTop, StudioBackdropBottom)),
+            )
             .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
-        // Top Teacher Studio Bar
+        // Floating Modern Studio Header
         Surface(
-            color = Color(0xFF111827),
-            tonalElevation = 4.dp,
-            modifier = Modifier.fillMaxWidth(),
+            color = StudioSurface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, StudioBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .shadow(10.dp, RoundedCornerShape(22.dp), clip = false),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 IconButton(
                     onClick = { if (isRecording) showExitConfirm = true else onBack() },
@@ -374,22 +437,28 @@ fun WhiteboardScreen(
                     )
                 }
 
-                // Compact Slide Switcher
+                // Sleek Slide Switcher Pill
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color.White.copy(alpha = 0.1f),
+                    color = StudioSurfaceElevated,
+                    border = BorderStroke(1.dp, StudioBorder),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
                             onClick = { if (safeIndex > 0) currentSlideIndex = safeIndex - 1 },
                             enabled = safeIndex > 0,
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الشريحة السابقة", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "الشريحة السابقة",
+                                tint = if (safeIndex > 0) Color.White else Color.White.copy(alpha = 0.35f),
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                         Text(
-                            text = "${safeIndex + 1}/${slides.size}",
+                            text = "${safeIndex + 1} / ${slides.size}",
                             color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Ltr),
                             fontWeight = FontWeight.Bold,
                         )
                         IconButton(
@@ -406,7 +475,7 @@ fun WhiteboardScreen(
                             Icon(
                                 if (safeIndex < slides.lastIndex) Icons.AutoMirrored.Filled.ArrowBack else Icons.Filled.Add,
                                 contentDescription = if (safeIndex < slides.lastIndex) "الشريحة التالية" else "شريحة جديدة",
-                                tint = Color.White,
+                                tint = StudioAccent,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -415,34 +484,51 @@ fun WhiteboardScreen(
 
                 Spacer(Modifier.weight(1f))
 
+                // Recording Settings Gear
+                IconButton(
+                    onClick = { showRecSettings = true },
+                    enabled = !isRecording,
+                    modifier = Modifier.testTag("whiteboard_rec_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = "إعدادات تسجيل الفيديو",
+                        tint = if (isRecording) Color.White.copy(alpha = 0.3f) else StudioAccent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+
                 // Mic Toggle
                 IconButton(
                     onClick = {
-                        if (!micEnabled && !hasMicPermission()) {
+                        if (!effectiveMicOn && !hasMicPermission()) {
                             micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         } else {
-                            micEnabled = !micEnabled
-                            onNotify(if (micEnabled) "الميكروفون مفعّل" else "الميكروفون مكتوم")
+                            val next = !recConfig.withAudio
+                            recConfig = recConfig.copy(withAudio = next)
+                            saveWhiteboardRecordingConfig(context, recConfig)
+                            onNotify(if (next) "الميكروفون مفعّل" else "الميكروفون مكتوم")
                         }
                     },
                     enabled = !isRecording,
                     modifier = Modifier.testTag("whiteboard_mic_button"),
                 ) {
                     Icon(
-                        imageVector = if (micEnabled && hasMicPermission()) Icons.Filled.Mic else Icons.Filled.MicOff,
+                        imageVector = if (effectiveMicOn) Icons.Filled.Mic else Icons.Filled.MicOff,
                         contentDescription = "تبديل الميكروفون",
-                        tint = if (micEnabled && hasMicPermission()) Color(0xFF34D399) else Color.White.copy(alpha = 0.6f),
+                        tint = if (effectiveMicOn) Color(0xFF34D399) else Color.White.copy(alpha = 0.55f),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
 
-                // Recording Controls
+                // Record / Live Control Pill
                 if (!isRecording) {
                     Button(
                         onClick = startRecording,
                         enabled = !isFinalizingVideo,
                         shape = RoundedCornerShape(999.dp),
-                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFFDC2626),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFEF4444),
                             contentColor = Color.White,
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -450,8 +536,8 @@ fun WhiteboardScreen(
                             .height(48.dp)
                             .testTag("whiteboard_record_button"),
                     ) {
-                        Icon(Icons.Filled.FiberManualRecord, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Filled.FiberManualRecord, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text("تسجيل", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     }
                 } else {
@@ -461,12 +547,19 @@ fun WhiteboardScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(start = 8.dp, end = 2.dp),
+                            modifier = Modifier.padding(start = 10.dp, end = 2.dp),
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .alpha(if (isPaused) 1f else blinkAlpha)
+                                    .background(Color.White, CircleShape),
+                            )
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = formatMmSs(elapsedSec),
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(textDirection = TextDirection.Ltr),
                                 fontWeight = FontWeight.Bold,
                             )
                             IconButton(
@@ -499,7 +592,7 @@ fun WhiteboardScreen(
                     }
                 }
 
-                // Overflow menu for background, image import, snapshot, clear
+                // Overflow Menu
                 Box {
                     IconButton(onClick = { showOverflowMenu = true }) {
                         Icon(Icons.Filled.MoreVert, contentDescription = "خيارات السبورة", tint = Color.White)
@@ -508,6 +601,14 @@ fun WhiteboardScreen(
                         expanded = showOverflowMenu,
                         onDismissRequest = { showOverflowMenu = false },
                     ) {
+                        DropdownMenuItem(
+                            text = { Text("إعدادات تسجيل الفيديو") },
+                            leadingIcon = { Icon(Icons.Filled.Videocam, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                showRecSettings = true
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("تغيير خلفية السبورة") },
                             leadingIcon = { Icon(Icons.Filled.Wallpaper, contentDescription = null) },
@@ -531,12 +632,13 @@ fun WhiteboardScreen(
                             leadingIcon = { Icon(Icons.Filled.CameraAlt, contentDescription = null) },
                             onClick = {
                                 showOverflowMenu = false
+                                val (pw, ph) = recConfig.resolveDimensions(lastCanvasIsLandscape)
                                 scope.launch {
                                     val res = withContext(Dispatchers.IO) {
-                                        saveWhiteboardSnapshotPng(context, currentSnapshot())
+                                        saveWhiteboardSnapshotPng(context, currentSnapshot(), width = pw, height = ph)
                                     }
                                     res.onSuccess {
-                                        onNotify("تم حفظ صورة السبورة في معرض الهاتف.")
+                                        onNotify("تم حفظ صورة السبورة (${pw}×${ph}) في المعرض.")
                                     }.onFailure { err ->
                                         onNotify(err.localizedMessage ?: "تعذر حفظ الصورة.")
                                     }
@@ -556,7 +658,9 @@ fun WhiteboardScreen(
                         if (slides.size > 1) {
                             DropdownMenuItem(
                                 text = { Text("حذف الشريحة") },
-                                leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                },
                                 onClick = {
                                     showOverflowMenu = false
                                     slideBitmaps.remove(currentSlide.id)
@@ -570,12 +674,11 @@ fun WhiteboardScreen(
             }
         }
 
-        // Quick Background & Slide Tools Strip
+        // Background Chips + Quick Recording Profile Badge
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0B1220))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -592,10 +695,10 @@ fun WhiteboardScreen(
                             selectedColor = bg.defaultInk
                         },
                         shape = RoundedCornerShape(999.dp),
-                        color = if (selected) Color(0xFF1E293B) else Color.White.copy(alpha = 0.05f),
+                        color = if (selected) StudioSurfaceElevated else Color.White.copy(alpha = 0.04f),
                         border = BorderStroke(
                             1.dp,
-                            if (selected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.14f),
+                            if (selected) StudioAccent else StudioBorder,
                         ),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -609,37 +712,60 @@ fun WhiteboardScreen(
                             Surface(
                                 shape = CircleShape,
                                 color = Color(bg.bgColor),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
                                 modifier = Modifier.size(12.dp),
                             ) {}
                             Text(
                                 text = bg.labelAr,
-                                color = Color.White,
+                                color = if (selected) Color.White else Color.White.copy(alpha = 0.78f),
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                             )
                         }
                     }
                 }
             }
-            if (isRecording) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isPaused) Color(0xFFD97706) else Color(0xFFDC2626),
+
+            // Clickable Recording Mode/Aspect Summary Chip
+            Surface(
+                onClick = { if (!isRecording) showRecSettings = true },
+                shape = RoundedCornerShape(999.dp),
+                color = if (isRecording) Color(0xFFDC2626).copy(alpha = 0.25f) else StudioAccent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, if (isRecording) Color(0xFFEF4444) else StudioAccent.copy(alpha = 0.45f)),
+                modifier = Modifier.minimumInteractiveComponentSize(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
+                    Icon(
+                        imageVector = when (recConfig.orientation) {
+                            WhiteboardRecOrientation.LANDSCAPE -> Icons.Filled.CropLandscape
+                            WhiteboardRecOrientation.PORTRAIT -> Icons.Filled.CropPortrait
+                            WhiteboardRecOrientation.AUTO -> Icons.Filled.ScreenRotation
+                        },
+                        contentDescription = null,
+                        tint = if (isRecording) Color(0xFFFCA5A5) else StudioAccent,
+                        modifier = Modifier.size(14.dp),
+                    )
                     Text(
-                        text = if (isPaused) "مؤقت" else "● مباشر",
+                        text = if (isRecording) {
+                            if (isPaused) "مؤقت" else "مباشر"
+                        } else {
+                            "${recConfig.orientation.shortLabelAr} • ${if (recConfig.captureFullStudio) "كامل" else "سبورة"}"
+                        },
                         color = Color.White,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        maxLines = 1,
                     )
                 }
             }
         }
 
-        // Main Interactive Drawing Stage
+        // Main Interactive Drawing Stage (respects 16:9 / 9:16 preview framing!)
         val latestTool by rememberUpdatedState(selectedTool)
         val latestColor by rememberUpdatedState(selectedColor)
         val latestWidthRatio by rememberUpdatedState(strokeWidthRatio)
@@ -648,21 +774,49 @@ fun WhiteboardScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            val canvasWidth = maxWidth
-            val canvasHeight = maxHeight
+            val availW = maxWidth
+            val availH = maxHeight
+            lastCanvasIsLandscape = availW > availH
+
+            val (frameW, frameH) = remember(availW, availH, recConfig.orientation) {
+                when (recConfig.orientation) {
+                    WhiteboardRecOrientation.AUTO -> availW to availH
+                    WhiteboardRecOrientation.LANDSCAPE -> {
+                        val targetRatio = 16f / 9f
+                        val wVal = availW.value
+                        val hVal = availH.value
+                        if (wVal / hVal > targetRatio) {
+                            (hVal * targetRatio).dp to availH
+                        } else {
+                            availW to (wVal / targetRatio).dp
+                        }
+                    }
+                    WhiteboardRecOrientation.PORTRAIT -> {
+                        val targetRatio = 9f / 16f
+                        val wVal = availW.value
+                        val hVal = availH.value
+                        if (wVal / hVal > targetRatio) {
+                            (hVal * targetRatio).dp to availH
+                        } else {
+                            availW to (wVal / targetRatio).dp
+                        }
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
-                    .width(canvasWidth)
-                    .height(canvasHeight)
-                    .clip(RoundedCornerShape(18.dp))
+                    .width(frameW)
+                    .height(frameH)
+                    .shadow(14.dp, RoundedCornerShape(22.dp), clip = false)
+                    .clip(RoundedCornerShape(22.dp))
                     .border(
-                        width = if (isRecording && !isPaused) 2.5.dp else 1.dp,
-                        color = if (isRecording && !isPaused) Color(0xFFDC2626) else Color.White.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(18.dp),
+                        width = if (isRecording && !isPaused) 2.5.dp else 1.2.dp,
+                        color = if (isRecording && !isPaused) Color(0xFFEF4444) else StudioAccent.copy(alpha = 0.28f),
+                        shape = RoundedCornerShape(22.dp),
                     )
                     .pointerInput(safeIndex) {
                         awaitEachGesture {
@@ -743,7 +897,6 @@ fun WhiteboardScreen(
                                     activeShape = null
                                 }
                             } else {
-                                // Instant tap commits a clean dot (great for Arabic diacritics / punctuation)
                                 activeStroke?.let { st ->
                                     updateSlide { it.copy(elements = it.elements + st, redoStack = emptyList()) }
                                 }
@@ -754,7 +907,6 @@ fun WhiteboardScreen(
                     },
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    // Read tick & version so Compose redraws laser fades & imported worksheet backgrounds
                     val nowMs = if (laserTick > 0L) laserTick else System.currentTimeMillis()
                     @Suppress("UNUSED_EXPRESSION")
                     bitmapVersion
@@ -776,28 +928,40 @@ fun WhiteboardScreen(
                     }
                 }
 
-                // Helpful hint when board is empty
+                // Refined empty state overlay
                 if (currentSlide.elements.isEmpty() && activeStroke == null && activeShape == null && !slideBitmaps.containsKey(currentSlide.id)) {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f),
+                        modifier = Modifier.align(Alignment.Center).padding(16.dp),
                     ) {
-                        Icon(
-                            Icons.Filled.Draw,
-                            contentDescription = null,
-                            tint = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.2f),
-                            modifier = Modifier.size(44.dp),
-                        )
-                        Text(
-                            text = if (selectedTool == WhiteboardTool.TEXT) {
-                                "اضغط في أي مكان لإضافة نص"
-                            } else {
-                                "ابدأ الرسم أو اضغط تسجيل لحفظ الشرح فيديو"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.35f),
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                Icons.Filled.Draw,
+                                contentDescription = null,
+                                tint = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.5f) else Color.Black.copy(alpha = 0.35f),
+                                modifier = Modifier.size(36.dp),
+                            )
+                            Text(
+                                text = if (selectedTool == WhiteboardTool.TEXT) {
+                                    "اضغط في أي مكان لكتابة نص أو معادلة"
+                                } else {
+                                    "مساحتك جاهزة للشرح والتسجيل"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.65f) else Color.Black.copy(alpha = 0.55f),
+                            )
+                            Text(
+                                text = "اضغط على أيقونة الإعدادات لاختيار أفقي أو تصوير كامل",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (currentSlide.background.isDark) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.4f),
+                            )
+                        }
                     }
                 }
 
@@ -806,16 +970,16 @@ fun WhiteboardScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.65f)),
+                            .background(Color.Black.copy(alpha = 0.72f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            CircularProgressIndicator(color = Color.White)
+                            CircularProgressIndicator(color = StudioAccent)
                             Text(
-                                text = "جاري حفظ الفيديو MP4 على هاتفك...",
+                                text = "جاري تجهيز وحفظ الفيديو MP4...",
                                 color = Color.White,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
@@ -826,61 +990,91 @@ fun WhiteboardScreen(
             }
         }
 
-        // Bottom Floating Teacher Tool Dock
+        // Sleek Floating Bottom Studio Tool Dock
         Surface(
-            color = Color(0xFF111827),
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth(),
+            color = StudioSurface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, StudioBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .shadow(12.dp, RoundedCornerShape(24.dp), clip = false),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Stroke Width Slider when expanded
-                if (showStrokePanel) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text("سُمك الخط", color = Color.White, style = MaterialTheme.typography.labelSmall)
+                // Expandable Stroke Thickness Bar with quick presets
+                AnimatedVisibility(visible = showStrokePanel) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("سُمك الخط", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            listOf("رفيع" to 0.0045f, "متوسط" to 0.0085f, "عريض" to 0.0155f).forEach { (label, ratio) ->
+                                val active = kotlin.math.abs(strokeWidthRatio - ratio) < 0.0015f
+                                Surface(
+                                    onClick = { strokeWidthRatio = ratio },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) StudioTeal else StudioSurfaceElevated,
+                                    border = BorderStroke(1.dp, if (active) Color(0xFF5EEAD4) else StudioBorder),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(selectedColor),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.5f)),
+                                modifier = Modifier.size((strokeWidthRatio * 1200f).coerceIn(8f, 26f).dp),
+                            ) {}
+                        }
                         Slider(
                             value = strokeWidthRatio,
                             onValueChange = { strokeWidthRatio = it },
                             valueRange = 0.003f..0.024f,
-                            modifier = Modifier.weight(1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = StudioAccent,
+                                activeTrackColor = StudioAccent,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.16f),
+                            ),
+                            modifier = Modifier.fillMaxWidth().height(28.dp),
                         )
-                        Surface(
-                            shape = CircleShape,
-                            color = Color(selectedColor),
-                            modifier = Modifier.size((strokeWidthRatio * 1200f).coerceIn(8f, 28f).dp),
-                        ) {}
                     }
                 }
 
-                // Color Palette + Undo / Redo Row
+                // Color Palette + Stroke Toggle + Undo/Redo
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     LazyRow(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         items(WHITEBOARD_COLORS) { colorInt ->
                             val isSelected = selectedColor == colorInt
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(34.dp)
+                                    .size(if (isSelected) 34.dp else 28.dp)
                                     .clip(CircleShape)
                                     .background(Color(colorInt))
                                     .border(
-                                        width = if (isSelected) 3.dp else 1.dp,
-                                        color = if (isSelected) Color(0xFF38BDF8) else Color.White.copy(alpha = 0.35f),
+                                        width = if (isSelected) 3.dp else 1.2.dp,
+                                        color = if (isSelected) StudioAccent else Color.White.copy(alpha = 0.4f),
                                         shape = CircleShape,
                                     )
                                     .clickable {
@@ -893,15 +1087,22 @@ fun WhiteboardScreen(
                         }
                     }
 
-                    IconButton(
-                        onClick = { showStrokePanel = !showStrokePanel },
-                    ) {
-                        Icon(
-                            Icons.Filled.Circle,
-                            contentDescription = "سُمك الخط",
-                            tint = if (showStrokePanel) Color(0xFF38BDF8) else Color.White,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    // Stroke preview dot button
+                    IconButton(onClick = { showStrokePanel = !showStrokePanel }) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (showStrokePanel) StudioAccent.copy(alpha = 0.25f) else StudioSurfaceElevated,
+                            border = BorderStroke(1.dp, if (showStrokePanel) StudioAccent else StudioBorder),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier
+                                        .size((strokeWidthRatio * 1000f).coerceIn(7f, 18f).dp)
+                                        .background(Color.White, CircleShape),
+                                )
+                            }
+                        }
                     }
                     IconButton(
                         onClick = {
@@ -917,7 +1118,11 @@ fun WhiteboardScreen(
                         },
                         enabled = currentSlide.elements.isNotEmpty(),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "تراجع", tint = if (currentSlide.elements.isNotEmpty()) Color.White else Color.Gray)
+                        Icon(
+                            Icons.AutoMirrored.Filled.Undo,
+                            contentDescription = "تراجع",
+                            tint = if (currentSlide.elements.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.28f),
+                        )
                     }
                     IconButton(
                         onClick = {
@@ -933,11 +1138,15 @@ fun WhiteboardScreen(
                         },
                         enabled = currentSlide.redoStack.isNotEmpty(),
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "إعادة", tint = if (currentSlide.redoStack.isNotEmpty()) Color.White else Color.Gray)
+                        Icon(
+                            Icons.AutoMirrored.Filled.Redo,
+                            contentDescription = "إعادة",
+                            tint = if (currentSlide.redoStack.isNotEmpty()) Color.White else Color.White.copy(alpha = 0.28f),
+                        )
                     }
                 }
 
-                // Tools Strip
+                // Elevated Tool Selector Strip
                 val toolItems: List<Triple<WhiteboardTool, ImageVector, String>> = remember {
                     listOf(
                         Triple(WhiteboardTool.PEN, Icons.Filled.Brush, "قلم"),
@@ -959,21 +1168,31 @@ fun WhiteboardScreen(
                         val active = selectedTool == tool
                         Surface(
                             onClick = { selectedTool = tool },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (active) Color(0xFF0F766E) else Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (active) StudioTeal else StudioSurfaceElevated,
                             border = BorderStroke(
-                                1.dp,
-                                if (active) Color(0xFF5EEAD4) else Color.Transparent,
+                                1.2.dp,
+                                if (active) Color(0xFF5EEAD4) else StudioBorder,
                             ),
                             modifier = Modifier.height(48.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp),
+                                modifier = Modifier.padding(horizontal = 13.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Icon(icon, contentDescription = label, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
+                                Icon(
+                                    icon,
+                                    contentDescription = label,
+                                    tint = if (active) Color.White else Color.White.copy(alpha = 0.82f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                )
                             }
                         }
                     }
@@ -982,23 +1201,41 @@ fun WhiteboardScreen(
         }
     }
 
+    // Recording Settings Dialog
+    if (showRecSettings) {
+        WhiteboardRecordingSettingsDialog(
+            config = recConfig,
+            hasMicPermission = micGranted,
+            isScreenLandscape = lastCanvasIsLandscape,
+            onRequestMic = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            onSave = { updated ->
+                recConfig = updated
+                saveWhiteboardRecordingConfig(context, updated)
+                showRecSettings = false
+                onNotify("تم حفظ إعدادات التسجيل: ${updated.summaryAr()}")
+            },
+            onDismiss = { showRecSettings = false },
+        )
+    }
+
     // Background Style Picker Dialog
     if (showBgMenu) {
         AlertDialog(
             onDismissRequest = { showBgMenu = false },
-            title = { Text("اختر خلفية السبورة") },
+            title = { Text("اختر خلفية السبورة", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     BoardBackground.entries.forEach { bg ->
+                        val selected = currentSlide.background == bg
                         Surface(
                             onClick = {
                                 updateSlide { it.copy(background = bg) }
                                 selectedColor = bg.defaultInk
                                 showBgMenu = false
                             },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = if (currentSlide.background == bg) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                            border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
@@ -1028,7 +1265,7 @@ fun WhiteboardScreen(
     pendingTextPos?.let { pos ->
         AlertDialog(
             onDismissRequest = { pendingTextPos = null },
-            title = { Text("إضافة نص على السبورة") },
+            title = { Text("إضافة نص على السبورة", fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = textInput,
@@ -1036,6 +1273,7 @@ fun WhiteboardScreen(
                     label = { Text("اكتب الشرح أو المعادلة...") },
                     minLines = 2,
                     maxLines = 4,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -1153,7 +1391,7 @@ fun WhiteboardScreen(
     if (showExitConfirm) {
         AlertDialog(
             onDismissRequest = { showExitConfirm = false },
-            title = { Text("إيقاف التسجيل والخروج؟") },
+            title = { Text("إيقاف التسجيل والخروج؟", fontWeight = FontWeight.Bold) },
             text = { Text("التسجيل يعمل الآن. هل تريد حفظ الفيديو قبل الخروج أم إلغاؤه؟") },
             confirmButton = {
                 Button(
@@ -1179,6 +1417,265 @@ fun WhiteboardScreen(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun WhiteboardRecordingSettingsDialog(
+    config: WhiteboardRecordingConfig,
+    hasMicPermission: Boolean,
+    isScreenLandscape: Boolean,
+    onRequestMic: () -> Unit,
+    onSave: (WhiteboardRecordingConfig) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(config) { mutableStateOf(config) }
+    val (previewW, previewH) = draft.resolveDimensions(isScreenLandscape)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("إعدادات تسجيل الفيديو", fontWeight = FontWeight.Bold)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Capture Mode
+                Text("منطقة التصوير", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SettingsOptionCard(
+                        title = "الشاشة كاملة",
+                        subtitle = "السبورة + الأدوات والمؤقت",
+                        icon = Icons.Filled.Fullscreen,
+                        selected = draft.captureFullStudio,
+                        onClick = { draft = draft.copy(captureFullStudio = true) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsOptionCard(
+                        title = "السبورة فقط",
+                        subtitle = "لوحة شرح نظيفة بدون أشرطة",
+                        icon = Icons.Filled.Draw,
+                        selected = !draft.captureFullStudio,
+                        onClick = { draft = draft.copy(captureFullStudio = false) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                // Orientation
+                Text("الاتجاه والأبعاد", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    WhiteboardRecOrientation.entries.forEach { orient ->
+                        val active = draft.orientation == orient
+                        Surface(
+                            onClick = { draft = draft.copy(orientation = orient) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = orient.labelAr,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Quality
+                Text("جودة الفيديو", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WhiteboardRecQuality.entries.forEach { qual ->
+                        val active = draft.quality == qual
+                        Surface(
+                            onClick = { draft = draft.copy(quality = qual) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = qual.labelAr,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // FPS
+                Text("نعومة الحركة (الإطارات)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(15, 24, 30).forEach { fps ->
+                        val active = draft.fps == fps
+                        Surface(
+                            onClick = { draft = draft.copy(fps = fps) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "$fps إطار",
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Toggles
+                SettingSwitchRow(
+                    title = "تسجيل صوت الميكروفون",
+                    subtitle = if (hasMicPermission) "يسجّل شرحك الصوتي مع الفيديو" else "اضغط للسماح بالوصول للميكروفون",
+                    checked = draft.withAudio && hasMicPermission,
+                    onCheckedChange = { want ->
+                        if (want && !hasMicPermission) {
+                            onRequestMic()
+                        } else {
+                            draft = draft.copy(withAudio = want)
+                        }
+                    },
+                )
+                SettingSwitchRow(
+                    title = "إظهار رقم الشريحة",
+                    subtitle = "شارة 1/N أعلى الفيديو",
+                    checked = draft.showSlideBadge,
+                    onCheckedChange = { draft = draft.copy(showSlideBadge = it) },
+                )
+                SettingSwitchRow(
+                    title = "إظهار مؤقت التسجيل",
+                    subtitle = "عداد الوقت المنقضي أثناء الشرح",
+                    checked = draft.showTimerBadge,
+                    onCheckedChange = { draft = draft.copy(showTimerBadge = it) },
+                )
+                SettingSwitchRow(
+                    title = "إظهار اسم الاستوديو",
+                    subtitle = "علامة خفيفة «استوديو البكالوريا»",
+                    checked = draft.showBrandTag,
+                    onCheckedChange = { draft = draft.copy(showBrandTag = it) },
+                )
+
+                // Summary Preview Chip
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "الدقة النهائية: ${previewW}×${previewH} • ${draft.fps} إطار/ث • ${if (draft.captureFullStudio) "كامل الشاشة" else "السبورة فقط"}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(draft) },
+                modifier = Modifier.testTag("whiteboard_rec_settings_save"),
+            ) {
+                Text("حفظ الإعدادات")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("إلغاء") }
+        },
+    )
+}
+
+@Composable
+private fun SettingsOptionCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        border = BorderStroke(
+            width = if (selected) 2.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 

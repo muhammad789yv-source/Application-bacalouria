@@ -15,6 +15,26 @@ import kotlinx.coroutines.tasks.await
  * الغلاف بيتخزّن على الكورس نفسه (coverUrl رابط، أو coverData صورة مضغوطة
  * base64 لحد ما السيرفر يبقى عنده مسار أغلفة للكورسات).
  */
+data class CourseAttachment(
+    val id: String = "",
+    val title: String = "",
+    val url: String = "",
+    val blobId: String = "",
+    val fileName: String = "",
+    val mimeType: String = "",
+    val sizeLabel: String = "",
+    val createdAtMs: Long = 0L,
+) {
+    val isUploadedFile: Boolean get() = blobId.isNotBlank()
+    val isPdf: Boolean
+        get() = mimeType.contains("pdf", ignoreCase = true) ||
+            fileName.endsWith(".pdf", ignoreCase = true) ||
+            url.substringBefore('?').endsWith(".pdf", ignoreCase = true)
+    val isYouTubeChannelOrLink: Boolean
+        get() = url.contains("youtube.com", ignoreCase = true) ||
+            url.contains("youtu.be", ignoreCase = true)
+}
+
 data class VideoCourse(
     val id: String = "",
     val title: String = "",
@@ -26,11 +46,43 @@ data class VideoCourse(
     val teacherName: String = "",
     val teacherBio: String = "",
     val order: Int = 0,
+    /** ملفات وملازم وروابط الكورس القابلة للفتح أو التحميل للطالب. */
+    val attachments: List<CourseAttachment> = emptyList(),
 )
 
 class CourseRepository(private val db: FirebaseFirestore) {
 
     private val coursesCollection = db.collection("courses")
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseAttachments(raw: Any?): List<CourseAttachment> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapNotNull { entry ->
+            val map = entry as? Map<String, Any?> ?: return@mapNotNull null
+            val id = (map["id"] as? String).orEmpty().ifBlank { return@mapNotNull null }
+            CourseAttachment(
+                id = id,
+                title = (map["title"] as? String).orEmpty().ifBlank { "ملف مرفق" },
+                url = (map["url"] as? String).orEmpty(),
+                blobId = (map["blobId"] as? String).orEmpty(),
+                fileName = (map["fileName"] as? String).orEmpty(),
+                mimeType = (map["mimeType"] as? String).orEmpty(),
+                sizeLabel = (map["sizeLabel"] as? String).orEmpty(),
+                createdAtMs = (map["createdAtMs"] as? Number)?.toLong() ?: 0L,
+            )
+        }.sortedByDescending { it.createdAtMs }
+    }
+
+    private fun CourseAttachment.toFirestoreMap(): Map<String, Any> = buildMap {
+        put("id", id)
+        put("title", title.trim())
+        if (url.isNotBlank()) put("url", url.trim())
+        if (blobId.isNotBlank()) put("blobId", blobId.trim())
+        if (fileName.isNotBlank()) put("fileName", fileName.trim())
+        if (mimeType.isNotBlank()) put("mimeType", mimeType.trim())
+        if (sizeLabel.isNotBlank()) put("sizeLabel", sizeLabel.trim())
+        put("createdAtMs", createdAtMs)
+    }
 
     fun observeCourses(): Flow<List<VideoCourse>> = callbackFlow {
         val registration = coursesCollection.addSnapshotListener { snapshot, error ->
@@ -50,6 +102,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
                         teacherName = doc.getString("teacherName").orEmpty(),
                         teacherBio = doc.getString("teacherBio").orEmpty(),
                         order = (doc.getLong("order") ?: 0L).toInt(),
+                        attachments = parseAttachments(doc.get("files")),
                     )
                 }.getOrNull()
             }.sortedWith(compareBy({ it.order }, { it.title }))
@@ -67,6 +120,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
         description: String? = null,
         teacherName: String? = null,
         teacherBio: String? = null,
+        attachments: List<CourseAttachment> = emptyList(),
     ): Result<String> = runCatching {
         val doc = coursesCollection.document()
         doc.set(
@@ -79,6 +133,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
                 if (!coverData.isNullOrBlank()) put("coverData", coverData)
                 if (!teacherName.isNullOrBlank()) put("teacherName", teacherName.trim())
                 if (!teacherBio.isNullOrBlank()) put("teacherBio", teacherBio.trim())
+                if (attachments.isNotEmpty()) put("files", attachments.map { it.toFirestoreMap() })
                 put("createdAt", FieldValue.serverTimestamp())
                 put("updatedAt", FieldValue.serverTimestamp())
             },
@@ -109,6 +164,19 @@ class CourseRepository(private val db: FirebaseFirestore) {
             put("updatedAt", FieldValue.serverTimestamp())
         }
         coursesCollection.document(courseId).update(payload).await()
+        Unit
+    }
+
+    suspend fun setCourseAttachments(
+        courseId: String,
+        attachments: List<CourseAttachment>,
+    ): Result<Unit> = runCatching {
+        coursesCollection.document(courseId).update(
+            mapOf(
+                "files" to attachments.map { it.toFirestoreMap() },
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
         Unit
     }
 

@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
+import android.app.DownloadManager
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -72,7 +77,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +102,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
 import com.example.data.BaccalaureateDefaults
+import com.example.data.CourseAttachment
 import com.example.data.FileBlobRepository
 import com.example.data.LastWatched
 import com.example.data.LastWatchedStore
@@ -103,6 +111,7 @@ import com.example.data.StudyVideo
 import com.example.data.VideoCourse
 import com.example.data.VideoUnit
 import com.example.data.groupVideosByUnit
+import com.example.utils.SafeUrl
 import com.example.data.UiState
 import com.example.data.YouTubeUrlHelper
 import com.example.ui.theme.HeroGradientEnd
@@ -174,6 +183,10 @@ fun VideosScreen(
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit = { _, _ -> },
     onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onAddUploadedLessonToUnit: (VideoCourse, VideoUnit, String, Context, Uri, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onAddCourseAttachmentUrl: (VideoCourse, String, String) -> Unit = { _, _, _ -> },
+    onUploadCourseAttachmentFile: (Context, VideoCourse, Uri, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
+    onDeleteCourseAttachment: (VideoCourse, CourseAttachment) -> Unit = { _, _ -> },
+    onImportBac2027Pack: () -> Unit = {},
     onUpdateVideo: (
         StudyVideo,
         VideoAdminApi.VideoEdit,
@@ -195,13 +208,16 @@ fun VideosScreen(
     var selectedTerm by remember { mutableStateOf("الكل") }
     var showFilters by remember { mutableStateOf(false) }
 
+    val scope = rememberCoroutineScope()
     var activeVideo by remember { mutableStateOf<StudyVideo?>(null) }
+    var activePdfPreview by remember { mutableStateOf<Triple<Uri, String, String>?>(null) }
+    var busyAttachmentId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteVideo by remember { mutableStateOf<StudyVideo?>(null) }
     var editingVideo by remember { mutableStateOf<StudyVideo?>(null) }
     // null = قايمة الكورسات، وإلا اسم المادة اللي فاتحة جواها الوحدات والدروس.
     var selectedCourse by remember { mutableStateOf<String?>(null) }
     var selectedCourseId by remember { mutableStateOf<String?>(null) }
-    // تصميم شاشة الكورس: قسم ظاهر (الوحدات / عن الكورس) ووحدة مفتوحة.
+    // تصميم شاشة الكورس: قسم ظاهر (المنهج / الملفات / عن الكورس) ووحدة مفتوحة.
     var courseSection by remember { mutableStateOf(0) }
     var expandedUnitKey by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedCourseId) {
@@ -759,6 +775,7 @@ fun VideosScreen(
                                         teacherName = item.teacherName,
                                         completedCount = doneCount,
                                         gradeLabel = gradeLabel,
+                                        attachmentCount = item.attachments.size,
                                         onClick = { selectedCourseId = item.id },
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
@@ -852,6 +869,7 @@ fun VideosScreen(
                                         coverData = activeCourse.coverData,
                                         coverKey = activeCourse.id,
                                         completedCount = completedInCourse,
+                                        attachmentCount = activeCourse.attachments.size,
                                         nextLessonTitle = nextLesson?.title,
                                         onStartNext = nextLesson?.let { target -> { activeVideo = target } },
                                         onBack = { selectedCourseId = null },
@@ -869,29 +887,163 @@ fun VideosScreen(
                                     CourseSectionNav(
                                         selected = courseSection,
                                         onSelect = { courseSection = it },
+                                        filesCount = activeCourse.attachments.size,
                                     )
                                 }
                                 if (courseSection == 1) {
+                                    if (activeCourse.attachments.isEmpty()) {
+                                        item(key = "course_files_empty") {
+                                            Surface(
+                                                shape = RoundedCornerShape(18.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(20.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text("لا توجد ملفات مرفقة حالياً", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        text = if (isAdmin) "اضغط زر «إدارة» لإضافة ملازم PDF أو روابط مباشرة لهذا الكورس." else "سيتم إضافة الملازم والملخصات هنا قريباً.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        items(activeCourse.attachments, key = { it.id }) { att ->
+                                            CourseAttachmentCard(
+                                                attachment = att,
+                                                isBusy = busyAttachmentId == att.id,
+                                                onOpen = {
+                                                    if (att.isUploadedFile) {
+                                                        busyAttachmentId = att.id
+                                                        scope.launch {
+                                                            val res = blobRepository.downloadBlobToCache(
+                                                                context = context,
+                                                                blobId = att.blobId,
+                                                                fileNameHint = att.fileName.ifBlank { att.title },
+                                                            )
+                                                            busyAttachmentId = null
+                                                            res.onSuccess { file ->
+                                                                val contentUri = runCatching {
+                                                                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                                                }.getOrNull() ?: return@onSuccess
+                                                                if (att.isPdf) {
+                                                                    activePdfPreview = Triple(contentUri, att.title, activeCourse.subject)
+                                                                } else {
+                                                                    runCatching {
+                                                                        context.startActivity(
+                                                                            Intent(Intent.ACTION_VIEW).apply {
+                                                                                setDataAndType(contentUri, att.mimeType.ifBlank { "*/*" })
+                                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                            },
+                                                                        )
+                                                                    }.onFailure { onNotify("لا يوجد تطبيق مناسب لفتح هذا الملف.") }
+                                                                }
+                                                            }.onFailure { onNotify("تعذر تحميل الملف. حاول مرة أخرى.") }
+                                                        }
+                                                    } else if (SafeUrl.isSafeHttpUrl(att.url)) {
+                                                        runCatching {
+                                                            context.startActivity(
+                                                                Intent(Intent.ACTION_VIEW, Uri.parse(att.url)).apply {
+                                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                },
+                                                            )
+                                                        }.onFailure { onNotify("تعذر فتح الرابط.") }
+                                                    } else {
+                                                        onNotify("الرابط غير صالح.")
+                                                    }
+                                                },
+                                                onDownload = {
+                                                    if (att.isUploadedFile) {
+                                                        busyAttachmentId = att.id
+                                                        scope.launch {
+                                                            val res = blobRepository.downloadBlobToCache(
+                                                                context = context,
+                                                                blobId = att.blobId,
+                                                                fileNameHint = att.fileName.ifBlank { att.title },
+                                                            )
+                                                            busyAttachmentId = null
+                                                            res.onSuccess { file ->
+                                                                val shareUri = runCatching {
+                                                                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                                                }.getOrNull() ?: return@onSuccess
+                                                                val share = Intent(Intent.ACTION_SEND).apply {
+                                                                    type = att.mimeType.ifBlank { "application/octet-stream" }
+                                                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                                                    clipData = ClipData.newRawUri(att.title, shareUri)
+                                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                }
+                                                                runCatching {
+                                                                    context.startActivity(
+                                                                        Intent.createChooser(share, "حفظ / مشاركة ${att.title}").apply {
+                                                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                        },
+                                                                    )
+                                                                }.onFailure { onNotify("تم تجهيز الملف لكن تعذرت المشاركة.") }
+                                                            }.onFailure { onNotify("تعذر تنزيل الملف.") }
+                                                        }
+                                                    } else if (SafeUrl.isSafeHttpUrl(att.url)) {
+                                                        runCatching {
+                                                            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                                                            val safeName = (att.fileName.ifBlank { att.title }).replace(Regex("[^\\p{L}\\p{N}._\\- ]"), "_")
+                                                            val req = DownloadManager.Request(Uri.parse(att.url))
+                                                                .setTitle(att.title)
+                                                                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                                                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+                                                            dm.enqueue(req)
+                                                            onNotify("بدأ تحميل «${att.title}» إلى مجلد التنزيلات.")
+                                                        }.onFailure {
+                                                            runCatching {
+                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(att.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                                            }.onFailure { onNotify("تعذر تحميل الرابط.") }
+                                                        }
+                                                    }
+                                                },
+                                                onDelete = if (isAdmin) { { onDeleteCourseAttachment(activeCourse, att) } } else null,
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                            )
+                                        }
+                                    }
+                                } else if (courseSection == 2) {
                                     item(key = "course_about") {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        Card(
+                                            shape = RoundedCornerShape(18.dp),
+                                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                                         ) {
-                                            Text(
-                                                text = activeCourse.description.ifBlank { "مفيش وصف للكورس لحد دلوقتي." },
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                            Text(
-                                                text = "المادة: ${activeCourse.subject.ifBlank { "عام" }}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Text(
-                                                text = "${courseUnits.size} وحدة • ${courseVideos.size} درس",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                            Column(
+                                                modifier = Modifier.padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "عن الكورس",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    text = activeCourse.description.ifBlank { "مفيش وصف للكورس لحد دلوقتي." },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                Text(
+                                                    text = "المادة: ${activeCourse.subject.ifBlank { "عام" }}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                Text(
+                                                    text = "${courseUnits.size} وحدة • ${courseVideos.size} درس • ${activeCourse.attachments.size} ملفات ومرفقات",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
                                         }
                                     }
                                 } else {
@@ -1096,6 +1248,16 @@ fun VideosScreen(
         )
     }
 
+    // قارئ PDF مدمج لملفات وملازم الكورس
+    activePdfPreview?.let { (pdfUri, pdfTitle, pdfSubject) ->
+        PdfViewerDialog(
+            uri = pdfUri,
+            title = pdfTitle,
+            subject = pdfSubject,
+            onDismiss = { activePdfPreview = null },
+        )
+    }
+
     // إدارة الوحدات والدروس (لوحة التحكم)
     if (showUnitsAdmin) {
         VideoUnitsAdminSheet(
@@ -1123,6 +1285,12 @@ fun VideosScreen(
             onUploadLessonToUnit = { targetCourse, targetUnit, title, uri, displayName, mime, duration ->
                 onAddUploadedLessonToUnit(targetCourse, targetUnit, title, context, uri, displayName, mime, duration)
             },
+            onAddCourseAttachmentUrl = onAddCourseAttachmentUrl,
+            onUploadCourseAttachmentFile = { targetCourse, uri, title, fileName, mime ->
+                onUploadCourseAttachmentFile(context, targetCourse, uri, title, fileName, mime)
+            },
+            onDeleteCourseAttachment = onDeleteCourseAttachment,
+            onImportBac2027Pack = onImportBac2027Pack,
             isUploading = isUploading,
             uploadProgress = uploadProgress,
             uploadStatusLabel = uploadStatusLabel,

@@ -46,8 +46,16 @@ class WhiteboardVideoRecorder(
     private val context: Context,
     private val width: Int = 720,
     private val height: Int = 1280,
-    private val fps: Int = 15,
+    private val fps: Int = 24,
+    private val bitrate: Int = 2_400_000,
     private val withAudio: Boolean,
+    private val captureFullStudio: Boolean = true,
+    private val showSlideBadge: Boolean = true,
+    private val showTimerBadge: Boolean = true,
+    private val showBrandTag: Boolean = false,
+    private val slideLabelProvider: () -> String = { "1/1" },
+    private val activeToolLabelProvider: () -> String = { "قلم" },
+    private val activeColorProvider: () -> Int = { 0xFF0F172A.toInt() },
 ) {
     private val isRecording = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
@@ -86,7 +94,7 @@ class WhiteboardVideoRecorder(
 
         val videoFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encW, encH).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 2_200_000)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
         }
@@ -233,7 +241,21 @@ class WhiteboardVideoRecorder(
                             runCatching {
                                 val canvas = inputSurface.lockCanvas(null)
                                 try {
-                                    renderWhiteboardFrame(canvas, encW, encH, snap, System.currentTimeMillis())
+                                    renderStudioCompositeFrame(
+                                        canvas = canvas,
+                                        width = encW,
+                                        height = encH,
+                                        snapshot = snap,
+                                        captureFullStudio = captureFullStudio,
+                                        elapsedSec = (activeNs / 1_000_000_000L),
+                                        slideLabel = slideLabelProvider(),
+                                        activeToolLabel = activeToolLabelProvider(),
+                                        activeColor = activeColorProvider(),
+                                        showSlideBadge = showSlideBadge,
+                                        showTimerBadge = showTimerBadge,
+                                        showBrandTag = showBrandTag,
+                                        nowMs = System.currentTimeMillis(),
+                                    )
                                 } finally {
                                     inputSurface.unlockCanvasAndPost(canvas)
                                 }

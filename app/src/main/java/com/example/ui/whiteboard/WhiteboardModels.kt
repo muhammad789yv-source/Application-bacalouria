@@ -122,6 +122,87 @@ val WHITEBOARD_COLORS = listOf(
     Color.rgb(250, 204, 21),   // Highlighter Yellow
 )
 
+enum class WhiteboardRecOrientation(val labelAr: String, val shortLabelAr: String) {
+    AUTO("تلقائي", "تلقائي"),
+    LANDSCAPE("أفقي (16:9)", "16:9"),
+    PORTRAIT("عمودي (9:16)", "9:16"),
+}
+
+enum class WhiteboardRecQuality(val labelAr: String, val shortLabelAr: String) {
+    HD_720("قياسية (720p)", "720p"),
+    FHD_1080("عالية (1080p)", "1080p"),
+}
+
+data class WhiteboardRecordingConfig(
+    val orientation: WhiteboardRecOrientation = WhiteboardRecOrientation.AUTO,
+    val quality: WhiteboardRecQuality = WhiteboardRecQuality.HD_720,
+    val fps: Int = 24,
+    val captureFullStudio: Boolean = true,
+    val withAudio: Boolean = true,
+    val showSlideBadge: Boolean = true,
+    val showTimerBadge: Boolean = true,
+    val showBrandTag: Boolean = false,
+) {
+    fun resolveDimensions(isScreenLandscape: Boolean): Pair<Int, Int> {
+        val landscape = when (orientation) {
+            WhiteboardRecOrientation.AUTO -> isScreenLandscape
+            WhiteboardRecOrientation.LANDSCAPE -> true
+            WhiteboardRecOrientation.PORTRAIT -> false
+        }
+        return when (quality) {
+            WhiteboardRecQuality.HD_720 -> if (landscape) 1280 to 720 else 720 to 1280
+            WhiteboardRecQuality.FHD_1080 -> if (landscape) 1920 to 1080 else 1080 to 1920
+        }
+    }
+
+    fun resolvedBitrate(): Int = when (quality) {
+        WhiteboardRecQuality.HD_720 -> if (fps >= 24) 2_800_000 else 2_200_000
+        WhiteboardRecQuality.FHD_1080 -> if (fps >= 24) 5_200_000 else 4_000_000
+    }
+
+    fun summaryAr(): String {
+        val mode = if (captureFullStudio) "الشاشة كاملة" else "السبورة فقط"
+        return "${orientation.shortLabelAr} • ${quality.shortLabelAr} • ${fps}fps • $mode"
+    }
+}
+
+private const val WB_REC_PREFS = "whiteboard_rec_prefs"
+
+fun loadWhiteboardRecordingConfig(context: Context): WhiteboardRecordingConfig {
+    val prefs = context.getSharedPreferences(WB_REC_PREFS, Context.MODE_PRIVATE)
+    val orient = prefs.getString("orientation", WhiteboardRecOrientation.AUTO.name)
+        ?.let { runCatching { WhiteboardRecOrientation.valueOf(it) }.getOrNull() }
+        ?: WhiteboardRecOrientation.AUTO
+    val qual = prefs.getString("quality", WhiteboardRecQuality.HD_720.name)
+        ?.let { runCatching { WhiteboardRecQuality.valueOf(it) }.getOrNull() }
+        ?: WhiteboardRecQuality.HD_720
+    val fps = prefs.getInt("fps", 24).let { if (it in listOf(15, 24, 30)) it else 24 }
+    return WhiteboardRecordingConfig(
+        orientation = orient,
+        quality = qual,
+        fps = fps,
+        captureFullStudio = prefs.getBoolean("capture_full_studio", true),
+        withAudio = prefs.getBoolean("with_audio", true),
+        showSlideBadge = prefs.getBoolean("show_slide_badge", true),
+        showTimerBadge = prefs.getBoolean("show_timer_badge", true),
+        showBrandTag = prefs.getBoolean("show_brand_tag", false),
+    )
+}
+
+fun saveWhiteboardRecordingConfig(context: Context, config: WhiteboardRecordingConfig) {
+    context.getSharedPreferences(WB_REC_PREFS, Context.MODE_PRIVATE).edit()
+        .putString("orientation", config.orientation.name)
+        .putString("quality", config.quality.name)
+        .putInt("fps", config.fps)
+        .putBoolean("capture_full_studio", config.captureFullStudio)
+        .putBoolean("with_audio", config.withAudio)
+        .putBoolean("show_slide_badge", config.showSlideBadge)
+        .putBoolean("show_timer_badge", config.showTimerBadge)
+        .putBoolean("show_brand_tag", config.showBrandTag)
+        .apply()
+}
+
+
 /**
  * Shared pixel-accurate Android Canvas renderer used BOTH for the live Compose whiteboard
  * and for offscreen hardware H.264 video frames, guaranteeing WYSIWYG recording.
@@ -370,10 +451,202 @@ fun renderWhiteboardFrame(
     }
 }
 
-fun saveWhiteboardSnapshotPng(context: Context, snapshot: WhiteboardRenderSnapshot): Result<Uri> = runCatching {
-    val bmp = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+fun renderStudioCompositeFrame(
+    canvas: Canvas,
+    width: Int,
+    height: Int,
+    snapshot: WhiteboardRenderSnapshot,
+    captureFullStudio: Boolean,
+    elapsedSec: Long,
+    slideLabel: String,
+    activeToolLabel: String,
+    activeColor: Int,
+    showSlideBadge: Boolean,
+    showTimerBadge: Boolean,
+    showBrandTag: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+) {
+    val w = width.toFloat().coerceAtLeast(1f)
+    val h = height.toFloat().coerceAtLeast(1f)
+    val minDim = min(w, h)
+
+    if (!captureFullStudio) {
+        renderWhiteboardFrame(canvas, width, height, snapshot, nowMs)
+        // Optional subtle floating pills on top of the board-only recording
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(175, 15, 23, 42) }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = (minDim * 0.032f).coerceAtLeast(18f)
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        val pad = (minDim * 0.025f).coerceAtLeast(14f)
+        val pillH = (minDim * 0.062f).coerceAtLeast(36f)
+        if (showTimerBadge) {
+            val mins = elapsedSec / 60L
+            val secs = elapsedSec % 60L
+            val label = "%02d:%02d".format(mins, secs)
+            val pillW = textPaint.measureText(label) + pillH * 1.1f
+            val r = RectF(pad, pad, pad + pillW, pad + pillH)
+            canvas.drawRoundRect(r, pillH / 2f, pillH / 2f, pillPaint)
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(239, 68, 68) }
+            canvas.drawCircle(r.left + pillH * 0.36f, r.centerY(), pillH * 0.14f, dotPaint)
+            canvas.drawText(label, r.centerX() + pillH * 0.12f, r.centerY() + textPaint.textSize * 0.35f, textPaint)
+        }
+        if (showSlideBadge) {
+            val pillW = textPaint.measureText(slideLabel) + pillH * 0.9f
+            val r = RectF(w - pad - pillW, pad, w - pad, pad + pillH)
+            canvas.drawRoundRect(r, pillH / 2f, pillH / 2f, pillPaint)
+            canvas.drawText(slideLabel, r.centerX(), r.centerY() + textPaint.textSize * 0.35f, textPaint)
+        }
+        if (showBrandTag) {
+            val tag = "استوديو البكالوريا"
+            val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (snapshot.slide.background.isDark) Color.argb(120, 255, 255, 255) else Color.argb(110, 15, 23, 42)
+                textSize = (minDim * 0.025f).coerceAtLeast(14f)
+                isFakeBoldText = true
+                textAlign = Paint.Align.RIGHT
+            }
+            canvas.drawText(tag, w - pad, h - pad, tPaint)
+        }
+        return
+    }
+
+    // Full-Studio frame: sleek dark outer chrome + top bar + framed rounded whiteboard + bottom tool dock
+    canvas.drawColor(Color.rgb(9, 13, 24))
+    val outerPad = (minDim * 0.024f).coerceAtLeast(12f)
+    val topBarH = (h * 0.082f).coerceIn(48f, 88f)
+    val bottomBarH = (h * 0.095f).coerceIn(54f, 102f)
+
+    val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(17, 24, 39) }
+    val barBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = Color.argb(42, 255, 255, 255)
+    }
+
+    // Top studio header bar
+    val topRect = RectF(outerPad, outerPad, w - outerPad, outerPad + topBarH)
+    canvas.drawRoundRect(topRect, topBarH * 0.36f, topBarH * 0.36f, barPaint)
+    canvas.drawRoundRect(topRect, topBarH * 0.36f, topBarH * 0.36f, barBorder)
+
+    val headerTextSize = (topBarH * 0.34f).coerceAtLeast(16f)
+    val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = headerTextSize
+        isFakeBoldText = true
+    }
+
+    var leftX = topRect.left + topBarH * 0.32f
+    if (showTimerBadge) {
+        val recBg = RectF(leftX, topRect.top + topBarH * 0.2f, leftX + topBarH * 2.2f, topRect.bottom - topBarH * 0.2f)
+        val recPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(220, 38, 38) }
+        canvas.drawRoundRect(recBg, recBg.height() / 2f, recBg.height() / 2f, recPaint)
+        val dotP = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        canvas.drawCircle(recBg.left + recBg.height() * 0.38f, recBg.centerY(), recBg.height() * 0.14f, dotP)
+        val timerStr = "%02d:%02d".format(elapsedSec / 60L, elapsedSec % 60L)
+        headerPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText(timerStr, recBg.centerX() + recBg.height() * 0.16f, recBg.centerY() + headerTextSize * 0.34f, headerPaint)
+        leftX = recBg.right + topBarH * 0.24f
+    }
+
+    if (showSlideBadge) {
+        val slideBg = RectF(leftX, topRect.top + topBarH * 0.22f, leftX + topBarH * 1.45f, topRect.bottom - topBarH * 0.22f)
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(38, 255, 255, 255) }
+        canvas.drawRoundRect(slideBg, slideBg.height() / 2f, slideBg.height() / 2f, subPaint)
+        headerPaint.textAlign = Paint.Align.CENTER
+        canvas.drawText(slideLabel, slideBg.centerX(), slideBg.centerY() + headerTextSize * 0.34f, headerPaint)
+    }
+
+    if (showBrandTag) {
+        headerPaint.textAlign = Paint.Align.RIGHT
+        headerPaint.color = Color.argb(200, 148, 163, 184)
+        canvas.drawText("استوديو البكالوريا", topRect.right - topBarH * 0.36f, topRect.centerY() + headerTextSize * 0.34f, headerPaint)
+        headerPaint.color = Color.WHITE
+    } else {
+        headerPaint.textAlign = Paint.Align.RIGHT
+        headerPaint.color = Color.argb(220, 94, 234, 212)
+        canvas.drawText(activeToolLabel, topRect.right - topBarH * 0.36f, topRect.centerY() + headerTextSize * 0.34f, headerPaint)
+        headerPaint.color = Color.WHITE
+    }
+
+    // Framed board canvas area
+    val boardTop = topRect.bottom + outerPad * 0.7f
+    val boardBottom = h - outerPad - bottomBarH - outerPad * 0.7f
+    val boardRect = RectF(outerPad, boardTop, w - outerPad, boardBottom.coerceAtLeast(boardTop + 120f))
+    val boardRadius = (minDim * 0.032f).coerceAtLeast(16f)
+    val boardClipPath = Path().apply { addRoundRect(boardRect, boardRadius, boardRadius, Path.Direction.CW) }
+
+    canvas.save()
+    canvas.clipPath(boardClipPath)
+    canvas.translate(boardRect.left, boardRect.top)
+    renderWhiteboardFrame(
+        canvas = canvas,
+        width = boardRect.width().toInt().coerceAtLeast(1),
+        height = boardRect.height().toInt().coerceAtLeast(1),
+        snapshot = snapshot,
+        nowMs = nowMs,
+    )
+    canvas.restore()
+
+    val boardBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        color = Color.argb(90, 56, 189, 248)
+    }
+    canvas.drawRoundRect(boardRect, boardRadius, boardRadius, boardBorder)
+
+    // Bottom studio dock bar showing color palette + active tool pill
+    val bottomRect = RectF(outerPad, h - outerPad - bottomBarH, w - outerPad, h - outerPad)
+    canvas.drawRoundRect(bottomRect, bottomBarH * 0.34f, bottomBarH * 0.34f, barPaint)
+    canvas.drawRoundRect(bottomRect, bottomBarH * 0.34f, bottomBarH * 0.34f, barBorder)
+
+    val dotRadius = (bottomBarH * 0.2f).coerceIn(8f, 18f)
+    val dotGap = dotRadius * 2.8f
+    var cx = bottomRect.left + bottomBarH * 0.45f
+    WHITEBOARD_COLORS.take(6).forEach { col ->
+        if (cx + dotRadius < bottomRect.right - bottomBarH * 2.2f) {
+            val dp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = col }
+            canvas.drawCircle(cx, bottomRect.centerY(), dotRadius, dp)
+            if (col == activeColor) {
+                val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = 3.5f
+                    color = Color.rgb(56, 189, 248)
+                }
+                canvas.drawCircle(cx, bottomRect.centerY(), dotRadius + 4.5f, ring)
+            }
+            cx += dotGap
+        }
+    }
+
+    val toolPillW = (bottomBarH * 2.2f).coerceAtLeast(96f)
+    val toolPill = RectF(
+        bottomRect.right - bottomBarH * 0.32f - toolPillW,
+        bottomRect.top + bottomBarH * 0.2f,
+        bottomRect.right - bottomBarH * 0.32f,
+        bottomRect.bottom - bottomBarH * 0.2f,
+    )
+    val toolBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(15, 118, 110) }
+    canvas.drawRoundRect(toolPill, toolPill.height() / 2f, toolPill.height() / 2f, toolBg)
+    val toolTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = (bottomBarH * 0.31f).coerceAtLeast(15f)
+        isFakeBoldText = true
+        textAlign = Paint.Align.CENTER
+    }
+    canvas.drawText(activeToolLabel, toolPill.centerX(), toolPill.centerY() + toolTextPaint.textSize * 0.34f, toolTextPaint)
+}
+
+fun saveWhiteboardSnapshotPng(
+    context: Context,
+    snapshot: WhiteboardRenderSnapshot,
+    width: Int = 1080,
+    height: Int = 1920,
+): Result<Uri> = runCatching {
+    val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
-    renderWhiteboardFrame(canvas, 1080, 1920, snapshot)
+    renderWhiteboardFrame(canvas, width, height, snapshot)
 
     val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
     val fileName = "Whiteboard_$timeStamp.png"

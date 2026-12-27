@@ -20,9 +20,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.School
@@ -51,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BaccalaureateDefaults
+import com.example.data.CourseAttachment
 import com.example.ui.components.StableCoverImage
 
 /**
@@ -72,6 +79,7 @@ fun CourseCard(
     teacherName: String = "",
     completedCount: Int = 0,
     gradeLabel: String = "",
+    attachmentCount: Int = 0,
 ) {
     val accent = BaccalaureateDefaults.subjectColor(subtitle.ifBlank { subject })
     val completionFraction = if (lessonCount > 0) {
@@ -292,6 +300,31 @@ fun CourseCard(
                             )
                         }
                     }
+                    if (attachmentCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AttachFile,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "$attachmentCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = if (lessonCount > 0 && completedCount > 0) "$completionPct% مكتمل" else "ابدأ الآن",
@@ -420,6 +453,7 @@ fun CourseHeroBanner(
     coverKey: String,
     onBack: () -> Unit,
     completedCount: Int = 0,
+    attachmentCount: Int = 0,
     nextLessonTitle: String? = null,
     onStartNext: (() -> Unit)? = null,
 ) {
@@ -551,6 +585,13 @@ fun CourseHeroBanner(
                         color = accent,
                         bg = accent.copy(alpha = 0.12f),
                     )
+                    if (attachmentCount > 0) {
+                        MetaBadge(
+                            text = if (attachmentCount == 1) "ملف واحد" else "$attachmentCount ملفات",
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            bg = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                        )
+                    }
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = if (lessonCount > 0) "$completedCount / $lessonCount منجز ($completionPct%)" else "قريباً",
@@ -710,10 +751,18 @@ fun InstructorCard(name: String, bio: String, verified: Boolean = true) {
     }
 }
 
-/** شريط تنقل أقسام الكورس (الوحدات / عن الكورس) على شكل segmented control. */
+/** شريط تنقل أقسام الكورس (المنهج / الملفات / عن الكورس) على شكل segmented control. */
 @Composable
-fun CourseSectionNav(selected: Int, onSelect: (Int) -> Unit) {
-    val labels = listOf("المنهج والوحدات", "عن الكورس")
+fun CourseSectionNav(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    filesCount: Int = 0,
+) {
+    val labels = listOf(
+        Triple("المنهج", Icons.Filled.PlayCircle, 0),
+        Triple(if (filesCount > 0) "الملفات ($filesCount)" else "الملفات", Icons.Filled.AttachFile, 1),
+        Triple("عن الكورس", Icons.Filled.Info, 2),
+    )
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -727,31 +776,193 @@ fun CourseSectionNav(selected: Int, onSelect: (Int) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            labels.forEachIndexed { index, label ->
+            labels.forEach { (label, icon, index) ->
                 val active = index == selected
                 Surface(
                     onClick = { onSelect(index) },
                     shape = RoundedCornerShape(999.dp),
                     color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    modifier = Modifier.weight(1f).height(44.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .testTag("course_tab_$index"),
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = if (index == 0) Icons.Filled.PlayCircle else Icons.Filled.Info,
+                            imageVector = icon,
                             contentDescription = null,
                             tint = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
+                            modifier = Modifier.size(15.dp),
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** كارت ملف أو ملزمة أو رابط قناة رسمية داخل الكورس مع زرار قراءة/فتح وتحميل. */
+@Composable
+fun CourseAttachmentCard(
+    attachment: CourseAttachment,
+    isBusy: Boolean = false,
+    onOpen: () -> Unit,
+    onDownload: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val iconBg = when {
+        attachment.isPdf -> Color(0xFFDC2626).copy(alpha = 0.14f)
+        attachment.isYouTubeChannelOrLink -> Color(0xFFEA580C).copy(alpha = 0.14f)
+        attachment.isUploadedFile -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
+    }
+    val iconTint = when {
+        attachment.isPdf -> Color(0xFFDC2626)
+        attachment.isYouTubeChannelOrLink -> Color(0xFFEA580C)
+        attachment.isUploadedFile -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.tertiary
+    }
+    val iconVector = when {
+        attachment.isPdf -> Icons.Filled.PictureAsPdf
+        attachment.isUploadedFile -> Icons.Filled.AttachFile
+        else -> Icons.Filled.Link
+    }
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = iconBg,
+                    modifier = Modifier.size(46.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = iconVector,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = attachment.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MetaBadge(
+                            text = when {
+                                attachment.isPdf -> "PDF"
+                                attachment.isYouTubeChannelOrLink -> "قناة / رابط يوتيوب"
+                                attachment.isUploadedFile -> "ملف مرفوع"
+                                else -> "رابط مباشر"
+                            },
+                            color = iconTint,
+                            bg = iconBg,
+                        )
+                        if (attachment.sizeLabel.isNotBlank()) {
+                            Text(
+                                text = attachment.sizeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                if (onDelete != null) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "حذف الملف",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onOpen,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f).height(46.dp),
+                ) {
+                    Icon(
+                        imageVector = if (attachment.isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isBusy) "جاري الفتح..." else if (attachment.isPdf) "قراءة PDF" else "فتح",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (onDownload != null && (attachment.isUploadedFile || !attachment.isYouTubeChannelOrLink)) {
+                    Surface(
+                        onClick = { if (!isBusy) onDownload() },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier.height(46.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "تحميل الملف",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Text(
+                                text = "تحميل",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
                     }
                 }
             }

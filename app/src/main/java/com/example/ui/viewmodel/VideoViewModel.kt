@@ -7,8 +7,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
 import com.example.data.BookCoverCatalog
+import com.example.data.CourseAttachment
 import com.example.data.VideoCourse
 import com.example.data.CourseRepository
+import java.util.UUID
 import com.google.firebase.Firebase
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.firestore
@@ -272,6 +274,331 @@ class VideoViewModel(
             guarded("كورس") { courseRepository.deleteCourse(course.id) }
                 .onSuccess { notify("اتحذف الكورس، ووحداته اتفصلت عنه.") }
                 .onFailure { notify(userMessage(it, "تعذر حذف الكورس.", "كورس")) }
+        }
+    }
+
+    // ---------- ملفات وملازم وروابط الكورس ----------
+
+    fun addCourseAttachmentUrl(course: VideoCourse, title: String, rawUrl: String) {
+        val cleanTitle = title.trim()
+        val url = rawUrl.trim()
+        if (cleanTitle.isEmpty()) {
+            notify("ملف: اكتب عنوان الملف أو الرابط الأول.")
+            return
+        }
+        if (!SafeUrl.isSafeHttpUrl(url)) {
+            notify("ملف: حط رابط صحيح يبدأ بـ https:// أو http://")
+            return
+        }
+        viewModelScope.launch {
+            val newItem = CourseAttachment(
+                id = UUID.randomUUID().toString(),
+                title = cleanTitle,
+                url = url,
+                fileName = cleanTitle,
+                mimeType = if (url.substringBefore('?').endsWith(".pdf", true)) "application/pdf" else "text/uri-list",
+                sizeLabel = if (url.contains("youtube.com", true) || url.contains("youtu.be", true)) "رابط قناة/يوتيوب" else "رابط مباشر",
+                createdAtMs = System.currentTimeMillis(),
+            )
+            val updated = listOf(newItem) + course.attachments
+            guarded("ملف") { courseRepository.setCourseAttachments(course.id, updated) }
+                .onSuccess { notify("اتضاف «$cleanTitle» جوه ملفات الكورس.") }
+                .onFailure { notify(userMessage(it, "تعذر حفظ الرابط.", "ملف")) }
+        }
+    }
+
+    fun uploadCourseAttachmentFile(
+        context: Context,
+        course: VideoCourse,
+        uri: Uri,
+        title: String,
+        displayName: String,
+        mimeType: String,
+    ) {
+        val cleanName = displayName.trim().ifBlank { "ملف_كورس.pdf" }
+        val cleanTitle = title.trim().ifBlank { cleanName.substringBeforeLast('.').ifBlank { cleanName } }
+        viewModelScope.launch {
+            _isUploading.value = true
+            _uploadProgress.value = 0f
+            _uploadStatusLabel.value = "جاري رفع الملف للكورس..."
+            val uploadResult = blobRepository.uploadUri(
+                context = context,
+                uri = uri,
+                kind = "FILE",
+                displayName = cleanName,
+                mime = mimeType.ifBlank { "application/octet-stream" },
+                onProgress = { done, total ->
+                    if (total > 0) {
+                        _uploadProgress.value = done.toFloat() / total.toFloat()
+                        _uploadStatusLabel.value = "جاري رفع الملف... ($done / $total)"
+                    }
+                },
+            )
+            val blob = uploadResult.getOrNull()
+            if (uploadResult.isFailure || blob == null) {
+                _isUploading.value = false
+                _uploadProgress.value = null
+                _uploadStatusLabel.value = ""
+                notify(
+                    userMessage(
+                        uploadResult.exceptionOrNull() ?: IllegalStateException("فشل رفع الملف."),
+                        "تعذر رفع الملف. اتأكد إن الحجم أقل من 50 ميجابايت.",
+                        "ملف",
+                    ),
+                )
+                return@launch
+            }
+            _uploadStatusLabel.value = "جاري ربط الملف بالكورس..."
+            val newItem = CourseAttachment(
+                id = UUID.randomUUID().toString(),
+                title = cleanTitle,
+                blobId = blob.blobId,
+                fileName = cleanName,
+                mimeType = mimeType.ifBlank { "application/octet-stream" },
+                sizeLabel = FileBlobRepository.formatBytes(blob.sizeBytes),
+                createdAtMs = System.currentTimeMillis(),
+            )
+            val updated = listOf(newItem) + course.attachments
+            val saved = guarded("ملف") { courseRepository.setCourseAttachments(course.id, updated) }
+            _isUploading.value = false
+            _uploadProgress.value = null
+            _uploadStatusLabel.value = ""
+            saved
+                .onSuccess { notify("تم رفع «$cleanTitle» وإضافته للكورس.") }
+                .onFailure {
+                    runCatching { blobRepository.deleteBlob(blob.blobId) }
+                    notify(userMessage(it, "تعذر ربط الملف بالكورس.", "ملف"))
+                }
+        }
+    }
+
+    fun deleteCourseAttachment(course: VideoCourse, attachment: CourseAttachment) {
+        viewModelScope.launch {
+            val remaining = course.attachments.filterNot { it.id == attachment.id }
+            guarded("ملف") { courseRepository.setCourseAttachments(course.id, remaining) }
+                .onSuccess {
+                    if (attachment.blobId.isNotBlank()) {
+                        runCatching { blobRepository.deleteBlob(attachment.blobId) }
+                    }
+                    notify("اتحذف الملف من الكورس.")
+                }
+                .onFailure { notify(userMessage(it, "تعذر حذف الملف.", "ملف")) }
+        }
+    }
+
+    // ---------- باقة كورسات بكالوريا 2027 (قنوات المدرسين الموثقة + 3 محاضرات عربية موثقة) ----------
+
+    private data class SeedLesson(val title: String, val url: String, val duration: String)
+    private data class SeedUnit(val title: String, val lessons: List<SeedLesson> = emptyList())
+    private data class SeedCourse(
+        val title: String,
+        val subject: String,
+        val teacherName: String,
+        val teacherBio: String,
+        val description: String,
+        val units: List<SeedUnit>,
+        val links: List<Pair<String, String>>,
+    )
+
+    fun importBaccalaureate2027Pack() {
+        viewModelScope.launch {
+            val seedCatalog = listOf(
+                SeedCourse(
+                    title = "اللغة العربية — بكالوريا 2027",
+                    subject = "اللغة العربية",
+                    teacherName = "أ/ محمد صلاح (بسطتهالك)",
+                    teacherBio = "شرح مبسط للنحو والبلاغة والأدب والنصوص مع مراجعات شهرية ونصف العام.",
+                    description = "كورس منظم بالكامل لمادة اللغة العربية للبكالوريا 2027 يضم محاضرات النحو والمراجعات الموثقة ورابط القناة الرسمية.",
+                    units = listOf(
+                        SeedUnit(
+                            title = "النحو والمحاضرات التأسيسية",
+                            lessons = listOf(
+                                SeedLesson(
+                                    title = "محاضرة ومراجعة النحو — بسطتهالك",
+                                    url = "https://www.youtube.com/watch?v=H-3ragBdpAg",
+                                    duration = "فيديو موثق",
+                                ),
+                            ),
+                        ),
+                        SeedUnit(
+                            title = "مراجعات نصف العام والمراجعة الشهرية",
+                            lessons = listOf(
+                                SeedLesson(
+                                    title = "مراجعة نصف العام — لغة عربية",
+                                    url = "https://www.youtube.com/watch?v=HWjzFFKOWbQ",
+                                    duration = "مراجعة",
+                                ),
+                                SeedLesson(
+                                    title = "تفاصيل المراجعة الشهرية للثانوية",
+                                    url = "https://www.youtube.com/watch?v=Fusb6Nz-n6M",
+                                    duration = "خطة مراجعة",
+                                ),
+                            ),
+                        ),
+                        SeedUnit(title = "البلاغة والأدب والنصوص المتحررة"),
+                    ),
+                    links = listOf(
+                        "قناة بسطتهالك — أ/ محمد صلاح (يوتيوب)" to "https://www.youtube.com/watch?v=H-3ragBdpAg",
+                    ),
+                ),
+                SeedCourse(
+                    title = "اللغة الإنجليزية — بكالوريا 2027",
+                    subject = "اللغة الإنجليزية",
+                    teacherName = "مستر عمرو رجب • دليلك للإنجليزي",
+                    teacherBio = "تأسيس القواعد والكلمات والقطع والترجمة مع تدريبات نظام حديث.",
+                    description = "مسار متكامل لمادة اللغة الإنجليزية للبكالوريا 2027 مع روابط القنوات الرسمية لأشهر المدرسين.",
+                    units = listOf(
+                        SeedUnit(title = "تأسيس الجرامر والمهارات"),
+                        SeedUnit(title = "الوحدات الدراسية والترجمة"),
+                        SeedUnit(title = "قطع الفهم والمقال (Writing)"),
+                    ),
+                    links = listOf(
+                        "القناة الرسمية — مستر عمرو رجب" to "https://www.youtube.com/@amroragab",
+                        "القناة الرسمية — دليلك للإنجليزي (عبد الرحمن حجازي)" to "https://www.youtube.com/@dalilk4english",
+                    ),
+                ),
+                SeedCourse(
+                    title = "الفيزياء — بكالوريا 2027",
+                    subject = "الفيزياء",
+                    teacherName = "أ/ محمد عبد المعبود • م/ محمود مجدي",
+                    teacherBio = "فهم عميق للقوانين وحل أفكار المسائل والامتحانات الشاملة.",
+                    description = "كورس الفيزياء للبكالوريا 2027 منظم بالوحدات مع روابط القنوات الرسمية للمدرسين لإضافة المحاضرات بسهولة.",
+                    units = listOf(
+                        SeedUnit(title = "الأساسيات الرياضية والتحويلات"),
+                        SeedUnit(title = "الميكانيكا والحركة والقوى"),
+                        SeedUnit(title = "الكهربية والمغناطيسية والحديثة"),
+                    ),
+                    links = listOf(
+                        "القناة الرسمية — أ/ محمد عبد المعبود" to "https://www.youtube.com/@mr.abdelmaaboud",
+                        "القناة الرسمية — م/ محمود مجدي (Physics Society)" to "https://www.youtube.com/@PhysicsMahmoudMagdy",
+                    ),
+                ),
+                SeedCourse(
+                    title = "الكيمياء — بكالوريا 2027",
+                    subject = "الكيمياء",
+                    teacherName = "م/ خالد صقر • أ/ محمد عبد الجواد",
+                    teacherBio = "تبسيط المعادلات والحسابات الكيميائية والعضوية خطوة بخطوة.",
+                    description = "منهج الكيمياء للبكالوريا 2027 مقسم لوحدات منظمة مع روابط القنوات الرسمية للمدرسين.",
+                    units = listOf(
+                        SeedUnit(title = "تأسيس الكيمياء والمعادلات"),
+                        SeedUnit(title = "الحساب الكيميائي والاتزان"),
+                        SeedUnit(title = "الكيمياء الكهربية والعضوية"),
+                    ),
+                    links = listOf(
+                        "القناة الرسمية — م/ خالد صقر" to "https://www.youtube.com/@khaledsakr8181",
+                        "القناة الرسمية — أ/ محمد عبد الجواد" to "https://www.youtube.com/@magfullmark",
+                    ),
+                ),
+                SeedCourse(
+                    title = "الرياضيات — بكالوريا 2027",
+                    subject = "الرياضيات",
+                    teacherName = "مستر لطفي زهران",
+                    teacherBio = "شرح مبسط للجبر والتفاضل والتكامل وحساب المثلثات والهندسة.",
+                    description = "كورس الرياضيات للبكالوريا 2027 مقسم لوحدات عملية مع رابط القناة الرسمية لإضافة الشرح.",
+                    units = listOf(
+                        SeedUnit(title = "الجبر وحساب المثلثات"),
+                        SeedUnit(title = "التفاضل والتكامل"),
+                        SeedUnit(title = "الهندسة والميكانيكا التطبيقية"),
+                    ),
+                    links = listOf(
+                        "القناة الرسمية — مستر لطفي زهران" to "https://www.youtube.com/@-mrlotfyzahran4469",
+                    ),
+                ),
+                SeedCourse(
+                    title = "الأحياء — بكالوريا 2027",
+                    subject = "الأحياء",
+                    teacherName = "د/ أحمد الجوهري • د/ محمد أيمن",
+                    teacherBio = "ربط المفاهيم البيولوجية بالرسومات وحل الأسئلة الفهمية والاستنتاجية.",
+                    description = "كورس الأحياء للبكالوريا 2027 منظم بالوحدات مع روابط القنوات الرسمية للمدرسين.",
+                    units = listOf(
+                        SeedUnit(title = "الدعامة والحركة والتنسيق"),
+                        SeedUnit(title = "التكاثر والمناعة"),
+                        SeedUnit(title = "البيولوجيا الجزيئية (DNA / RNA)"),
+                    ),
+                    links = listOf(
+                        "القناة الرسمية — د/ أحمد الجوهري" to "https://www.youtube.com/@Gohary",
+                        "القناة الرسمية — د/ محمد أيمن" to "https://www.youtube.com/@DrMohamedAyman",
+                    ),
+                ),
+            )
+
+            val existingTitles = _courses.value.map { it.title.trim().lowercase() }.toSet()
+            var nextOrder = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1
+            var createdCourses = 0
+            var createdVideos = 0
+            val now = System.currentTimeMillis()
+
+            for (seed in seedCatalog) {
+                if (seed.title.trim().lowercase() in existingTitles) continue
+                val attachments = seed.links.mapIndexed { idx, (label, link) ->
+                    CourseAttachment(
+                        id = UUID.randomUUID().toString(),
+                        title = label,
+                        url = link,
+                        fileName = label,
+                        mimeType = "text/uri-list",
+                        sizeLabel = "قناة رسمية",
+                        createdAtMs = now - idx,
+                    )
+                }
+                val courseRes = guarded("كورس") {
+                    courseRepository.createCourse(
+                        title = seed.title,
+                        subject = seed.subject,
+                        order = nextOrder++,
+                        description = seed.description,
+                        teacherName = seed.teacherName,
+                        teacherBio = seed.teacherBio,
+                        attachments = attachments,
+                    )
+                }
+                val courseId = courseRes.getOrNull() ?: continue
+                createdCourses++
+
+                seed.units.forEachIndexed { uIdx, unitSeed ->
+                    val unitRes = guarded("وحدة") {
+                        courseRepositoryRunner.createUnit(
+                            subject = seed.subject,
+                            title = unitSeed.title,
+                            order = uIdx,
+                            courseId = courseId,
+                        )
+                    }
+                    val unitId = unitRes.getOrNull() ?: return@forEachIndexed
+                    unitSeed.lessons.forEachIndexed { lIdx, lesson ->
+                        val ytId = YouTubeUrlHelper.extractVideoId(lesson.url)
+                        val vRes = guarded("درس") {
+                            repository.createOrUpdateVideo(
+                                title = lesson.title,
+                                subject = seed.subject,
+                                grade = "بكالوريا 2027",
+                                term = "الترم الأول",
+                                description = "محاضرة موثقة ضمن كورس ${seed.title}",
+                                sourceType = if (!ytId.isNullOrBlank()) "YOUTUBE" else "DIRECT_URL",
+                                videoUrl = lesson.url,
+                                videoBlobId = null,
+                                youtubeId = ytId,
+                                thumbnailUrl = ytId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" },
+                                fileSizeLabel = null,
+                                durationLabel = lesson.duration,
+                                published = true,
+                                createdByName = seed.teacherName,
+                            )
+                        }
+                        val vId = vRes.getOrNull()
+                        if (!vId.isNullOrBlank()) {
+                            repository.setLessonPlacement(vId, unitId, lIdx)
+                            createdVideos++
+                        }
+                    }
+                }
+            }
+
+            if (createdCourses == 0) {
+                notify("باقة كورسات بكالوريا 2027 مضافة بالفعل.")
+            } else {
+                notify("تمت إضافة $createdCourses كورس بكالوريا 2027 (و$createdVideos محاضرات موثقة وروابط القنوات الرسمية).")
+            }
         }
     }
 
