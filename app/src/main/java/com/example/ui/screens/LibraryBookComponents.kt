@@ -175,8 +175,8 @@ fun BookCoverArt(
                 Image(
                     bitmap = blobBitmap!!.asImageBitmap(),
                     contentDescription = "غلاف $title",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(4.dp),
                 )
                 Box(
                     modifier = Modifier
@@ -184,9 +184,9 @@ fun BookCoverArt(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.10f),
+                                    Color.Black.copy(alpha = 0.04f),
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.42f),
+                                    Color.Black.copy(alpha = 0.24f),
                                 ),
                             ),
                         ),
@@ -204,8 +204,8 @@ fun BookCoverArt(
                 SubcomposeAsyncImage(
                     model = request,
                     contentDescription = "غلاف $title",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().padding(4.dp),
                     loading = {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(
@@ -230,9 +230,9 @@ fun BookCoverArt(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color.Black.copy(alpha = 0.10f),
+                                    Color.Black.copy(alpha = 0.04f),
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.42f),
+                                    Color.Black.copy(alpha = 0.24f),
                                 ),
                             ),
                         ),

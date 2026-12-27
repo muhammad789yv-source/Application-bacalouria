@@ -221,8 +221,9 @@ fun VideoPlayerDialog(
     var totalDurationMs by remember(video.id) { mutableLongStateOf(savedProgress?.durationMs ?: 0L) }
     var bufferedFraction by remember(video.id) { mutableFloatStateOf(0f) }
 
-    var isPlaying by remember(video.id) { mutableStateOf(true) }
+    var isPlaying by remember(video.id) { mutableStateOf(video.sourceType != "YOUTUBE") }
     var isBuffering by remember(video.id) { mutableStateOf(true) }
+    var lastSavedAtMs by remember(video.id) { mutableLongStateOf(0L) }
     var isMuted by remember(video.id) { mutableStateOf(false) }
     var hasPlayerError by remember(video.id) { mutableStateOf(false) }
     var controlsVisible by remember(video.id) { mutableStateOf(true) }
@@ -567,7 +568,11 @@ fun VideoPlayerDialog(
                                         if (!isScrubbing) currentPositionMs = posMs
                                         if (durMs > 0L) totalDurationMs = durMs
                                         bufferedFraction = buffered
-                                        progressStore.savePosition(video.id, posMs, durMs)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastSavedAtMs >= 3000L) {
+                                            lastSavedAtMs = now
+                                            progressStore.savePosition(video.id, posMs, durMs)
+                                        }
                                     },
                                     onPlaybackStateChanged = { playing, buffering ->
                                         isPlaying = playing
@@ -652,7 +657,11 @@ fun VideoPlayerDialog(
                                         if (!isScrubbing) currentPositionMs = posMs
                                         if (durMs > 0L) totalDurationMs = durMs
                                         bufferedFraction = buffered
-                                        progressStore.savePosition(video.id, posMs, durMs)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastSavedAtMs >= 3000L) {
+                                            lastSavedAtMs = now
+                                            progressStore.savePosition(video.id, posMs, durMs)
+                                        }
                                     },
                                     onPlaybackStateChanged = { playing, buffering ->
                                         isPlaying = playing
@@ -670,18 +679,18 @@ fun VideoPlayerDialog(
                         }
                     }
 
-                    // Smooth HD poster cover during initial load of YouTube videos
+                    // Smooth full-frame HD poster cover during initial load of YouTube videos
                     if (video.sourceType == "YOUTUBE" && !stageHasFatalError && isBuffering && currentPositionMs == initialResumeMs && !isPlaying) {
                         StudyVideoThumbnailImage(
                             video = video,
                             contentDescription = video.title,
-                            contentScale = ContentScale.Crop,
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.45f)),
+                                .background(Color.Black.copy(alpha = 0.35f)),
                         )
                     }
 
@@ -1711,7 +1720,10 @@ private fun ExoVideoPlayerStage(
         onDispose {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
-            if (pos > 0L) onProgressUpdate(pos, dur, 0f)
+            val buf = if (dur > 0L) {
+                (exoPlayer.bufferedPosition.coerceAtLeast(0L).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+            if (pos > 0L) onProgressUpdate(pos, dur, buf)
             exoPlayer.removeListener(listener)
             exoPlayer.release()
         }

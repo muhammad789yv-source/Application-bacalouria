@@ -185,7 +185,7 @@ object AppUpdater {
             downloadUrl = url,
             sizeBytes = prefs.getLong(KEY_REQUIRED_SIZE, 0L),
             versionName = prefs.getString(KEY_REQUIRED_NAME, "").orEmpty(),
-            releaseNotes = prefs.getString(KEY_REQUIRED_NOTES, "").orEmpty(),
+            releaseNotes = sanitizeReleaseNotes(prefs.getString(KEY_REQUIRED_NOTES, "").orEmpty()),
         )
     }
 
@@ -247,12 +247,7 @@ object AppUpdater {
             if (remoteVersionCode <= BuildConfig.VERSION_CODE) return@withContext true to null
 
             val tagName = json.optString("tag_name").trim().ifBlank { json.optString("name").trim() }
-            val cleanNotes = rawBody
-                .lineSequence()
-                .filterNot { VERSION_CODE_REGEX.containsMatchIn(it) }
-                .joinToString("\n")
-                .trim()
-                .take(800)
+            val cleanNotes = sanitizeReleaseNotes(rawBody)
 
             val assets = json.optJSONArray("assets") ?: return@withContext true to null
             for (index in 0 until assets.length()) {
@@ -275,6 +270,54 @@ object AppUpdater {
         } finally {
             connection?.disconnect()
         }
+    }
+
+    /**
+     * Cleans raw GitHub markdown, HTML tags, URLs, backticks, and developer-only notes
+     * so students see crisp, readable Arabic update highlights without raw code symbols.
+     */
+    fun sanitizeReleaseNotes(raw: String): String {
+        if (raw.isBlank()) return ""
+        val devNoiseMarkers = listOf(
+            "versioncode",
+            "debug_keystore",
+            "github secret",
+            "keystore",
+            "sha1",
+            "sha256",
+            "action-gh-release",
+            "workflow",
+            "google_services_json",
+        )
+        val noComments = raw
+            .replace(Regex("<!--[\\s\\S]*?-->"), " ")
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("<[^>]+>"), " ")
+        return noComments
+            .lineSequence()
+            .map { it.trim() }
+            .filter { line ->
+                line.isNotEmpty() &&
+                    !VERSION_CODE_REGEX.containsMatchIn(line) &&
+                    devNoiseMarkers.none { line.lowercase().contains(it) }
+            }
+            .map { line ->
+                line
+                    .replace(Regex("^#{1,6}\\s*"), "")
+                    .replace(Regex("^[-*•+]\\s*(\\[[ xX]]\\s*)?"), "")
+                    .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+                    .replace(Regex("https?://\\S+"), "")
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace("`", "")
+                    .replace("*", "")
+                    .replace(Regex("\\s{2,}"), " ")
+                    .trim()
+            }
+            .filter { it.length >= 2 }
+            .take(8)
+            .joinToString("\n")
+            .take(650)
     }
 
     /**

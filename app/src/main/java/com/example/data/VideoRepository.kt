@@ -121,7 +121,7 @@ class VideoRepository(
         val cleanTitle = title.trim().take(140)
         require(cleanTitle.length >= 2) { "عنوان الفيديو قصير جداً (حرفان على الأقل)." }
         val cleanSubject = subject.trim().ifBlank { "عام" }.take(50)
-        val cleanGrade = grade.trim().ifBlank { "الصف الثالث الثانوي (البكالوريا)" }.take(60)
+        val cleanGrade = LibraryDefaults.normalizeGrade(grade.ifBlank { "تانية بكالوريا" }).take(60)
         val cleanTerm = term.trim().ifBlank { "الترم الأول" }.take(40)
         val cleanDesc = description.trim().take(800)
         val cleanType = when (sourceType) {

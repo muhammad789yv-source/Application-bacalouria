@@ -1817,16 +1817,43 @@ fun PdfViewerDialog(
                                         ) {
                                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "الصفحة السابقة")
                                         }
-                                        Text(
-                                            text = "$LRM${currentPage + 1} / $pageCount$LRM",
-                                            style = MaterialTheme.typography.titleSmall.copy(
-                                                textDirection = TextDirection.Ltr,
-                                            ),
-                                            fontWeight = FontWeight.Bold,
+                                        val footerPct = (((currentPage + 1).toFloat() / pageCount.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                        Surface(
+                                            onClick = { showBookmarks = true },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                                             modifier = Modifier
-                                                .clickable { showBookmarks = true }
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        )
+                                                .height(48.dp)
+                                                .testTag("pdf_page_jump_button"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "$LRM${currentPage + 1} / $pageCount$LRM",
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        textDirection = TextDirection.Ltr,
+                                                    ),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                ) {
+                                                    Text(
+                                                        text = "$footerPct%",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
                                         FilledTonalIconButton(
                                             onClick = { if (currentPage < pageCount - 1) currentPage += 1 },
                                             enabled = currentPage < pageCount - 1,

@@ -413,8 +413,11 @@ fun SandboxedYouTubePlayer(
                     onErrorCallback = { code ->
                         post {
                             if (!useStandardHost && (code == 153 || code == 150 || code == 101)) {
+                                isReady = false
+                                fatalErrorCode = null
                                 useStandardHost = true
                             } else {
+                                isReady = false
                                 fatalErrorCode = code
                                 onPlaybackStateChanged(false, false)
                             }

@@ -20,14 +20,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -39,20 +45,18 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import com.example.data.BaccalaureateDefaults
 import com.example.ui.components.StableCoverImage
 
 /**
- * شكل الكورسات للطالب: مادة ← وحدات ← دروس.
- *
- * كارت لكل مادة (غلاف + الاسم + عدد الفيديوهات)، ولما يفتحه بيشوف وحدات المادة
- * والدروس جوه كل وحدة بالترتيب اللي اتحدد لها.
+ * شكل الكورسات للطالب بتنظيم احترافي:
+ * كارت كورس كامل الغلاف مع نسبة الإنجاز وعدد الوحدات والدروس + بانر رئيسي بزر ابدأ/أكمل +
+ * وحدات مرقّمة بنسبة إتمام + صفوف دروس بحالة المشاهدة.
  */
 @Composable
 fun CourseCard(
@@ -66,25 +70,39 @@ fun CourseCard(
     coverKey: String = "",
     unitCount: Int = 0,
     teacherName: String = "",
+    completedCount: Int = 0,
+    gradeLabel: String = "",
 ) {
-    val accent = BaccalaureateDefaults.subjectColor(subject)
+    val accent = BaccalaureateDefaults.subjectColor(subtitle.ifBlank { subject })
+    val completionFraction = if (lessonCount > 0) {
+        (completedCount.toFloat() / lessonCount.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val completionPct = (completionFraction * 100f).toInt()
+    val isDone = lessonCount > 0 && completedCount >= lessonCount
+
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClick = onClick)
+            .testTag("course_card_$coverKey"),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.22f)),
     ) {
         Column {
+            // Uncropped full-art cover over a rich tinted backdrop
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(142.dp)
+                    .height(178.dp)
                     .background(
                         Brush.linearGradient(
-                            listOf(accent.copy(alpha = 0.95f), accent.copy(alpha = 0.55f)),
+                            listOf(
+                                accent.copy(alpha = 0.94f),
+                                accent.copy(alpha = 0.62f),
+                                Color(0xFF0F172A),
+                            ),
                         ),
                     ),
             ) {
@@ -92,142 +110,224 @@ fun CourseCard(
                     coverKey = coverKey.ifBlank { subject },
                     coverUrl = coverUrl.orEmpty(),
                     coverData = coverData,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
+                    contentDescription = "غلاف كورس $subject",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     fallback = {
                         Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(accent.copy(alpha = 0.95f), accent.copy(alpha = 0.6f)),
-                                    ),
-                                ),
+                            modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.PlayCircle,
+                                imageVector = Icons.Filled.School,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.55f),
-                                modifier = Modifier.size(46.dp),
+                                tint = Color.White.copy(alpha = 0.48f),
+                                modifier = Modifier.size(64.dp),
                             )
                         }
                     },
                 )
-                // تدرّج غامق تحت عشان العنوان الأبيض يبان على أي غلاف.
+                // Soft bottom scrim only where metadata sits
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.02f), Color.Black.copy(alpha = 0.72f)),
+                                0.0f to Color.Black.copy(alpha = 0.06f),
+                                0.48f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.56f),
                             ),
                         ),
                 )
-                if (subtitle.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color.White.copy(alpha = 0.92f),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp),
-                    ) {
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-                Column(
+                // Top badges: Subject & Grade
+                Row(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = subject.ifBlank { "عام" },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (teacherName.isNotBlank()) {
-                        Text(
-                            text = teacherName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.85f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    if (subtitle.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.94f),
+                        ) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    if (gradeLabel.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.52f),
+                        ) {
+                            Text(
+                                text = gradeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (isDone) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF10B981),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                                Text(
+                                    text = "مكتمل",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
                     }
                 }
             }
-            Row(
+
+            // Crisp structured academy metadata below the cover (keeps artwork 100% readable!)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = accent.copy(alpha = 0.14f),
-                ) {
+                Text(
+                    text = subject.ifBlank { "عام" },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                if (teacherName.isNotBlank()) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.PlayCircle,
+                            imageVector = Icons.Filled.Verified,
                             contentDescription = null,
                             tint = accent,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = if (lessonCount == 1) "فيديو واحد" else "$lessonCount فيديو",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-                if (unitCount > 0) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    ) {
-                        Text(
-                            text = if (unitCount == 1) "وحدة واحدة" else "$unitCount وحدة",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = teacherName,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
-                Spacer(modifier = Modifier.weight(1f))
-                Surface(
-                    shape = CircleShape,
-                    color = accent.copy(alpha = 0.12f),
+
+                // Unit & lesson pills + completion percentage
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier.size(30.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(20.dp),
-                        )
+                    if (unitCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        ) {
+                            Text(
+                                text = if (unitCount == 1) "وحدة واحدة" else "$unitCount وحدات",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accent.copy(alpha = 0.14f),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayCircle,
+                                contentDescription = null,
+                                tint = accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (lessonCount == 1) "درس واحد" else "$lessonCount درس",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (lessonCount > 0 && completedCount > 0) "$completionPct% مكتمل" else "ابدأ الآن",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isDone) Color(0xFF059669) else accent,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = accent.copy(alpha = 0.12f),
+                    ) {
+                        Box(
+                            modifier = Modifier.size(28.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "فتح الكورس",
+                                tint = accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Completion progress bar
+                if (lessonCount > 0 && completedCount > 0) {
+                    LinearProgressIndicator(
+                        progress = { completionFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = if (isDone) Color(0xFF10B981) else accent,
+                        trackColor = accent.copy(alpha = 0.12f),
+                    )
                 }
             }
         }
@@ -307,7 +407,7 @@ fun UnitSectionHeader(title: String, count: Int) {
     }
 }
 
-/** بانر الكورس: غلاف كبير + الاسم + وصف قصير + عدد الوحدات والدروس. */
+/** بانر الكورس: غلاف كامل + الاسم + شريط التقدم + زر ابدأ/أكمل الدرس التالي. */
 @Composable
 fun CourseHeroBanner(
     title: String,
@@ -319,90 +419,187 @@ fun CourseHeroBanner(
     coverData: String,
     coverKey: String,
     onBack: () -> Unit,
+    completedCount: Int = 0,
+    nextLessonTitle: String? = null,
+    onStartNext: (() -> Unit)? = null,
 ) {
-    Box(
+    val accent = BaccalaureateDefaults.subjectColor(subtitle.ifBlank { title })
+    val completionFraction = if (lessonCount > 0) {
+        (completedCount.toFloat() / lessonCount.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val completionPct = (completionFraction * 100f).toInt()
+
+    Card(
         modifier = Modifier
             .fillMaxWidth()
-            .height(214.dp)
             .padding(horizontal = 16.dp)
-            .shadow(10.dp, RoundedCornerShape(28.dp), clip = false)
-            .clip(RoundedCornerShape(28.dp)),
+            .shadow(10.dp, RoundedCornerShape(28.dp), clip = false),
+        shape = RoundedCornerShape(28.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.2f)),
     ) {
-        StableCoverImage(
-            coverKey = coverKey,
-            coverUrl = coverUrl,
-            coverData = coverData,
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            fallback = {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(208.dp)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(accent.copy(alpha = 0.94f), Color(0xFF0F172A)),
+                        ),
+                    ),
+            ) {
+                StableCoverImage(
+                    coverKey = coverKey,
+                    coverUrl = coverUrl,
+                    coverData = coverData,
+                    contentDescription = "غلاف $title",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    fallback = {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.School,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.42f),
+                                modifier = Modifier.size(68.dp),
+                            )
+                        }
+                    },
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            Brush.linearGradient(
-                                listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer),
+                            Brush.verticalGradient(
+                                0.0f to Color.Black.copy(alpha = 0.24f),
+                                0.45f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.72f),
                             ),
                         ),
                 )
-            },
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.15f), Color.Black.copy(alpha = 0.78f)),
-                    ),
-                ),
-        )
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(6.dp),
-        ) {
-            Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.35f)) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "رجوع للكورسات",
-                    tint = Color.White,
-                    modifier = Modifier.padding(8.dp).size(20.dp),
-                )
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .testTag("course_back_button"),
+                ) {
+                    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.45f)) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "رجوع للكورسات",
+                            tint = Color.White,
+                            modifier = Modifier.padding(8.dp).size(20.dp),
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (subtitle.isNotBlank()) {
+                        HeroChip(subtitle)
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (description.isNotBlank()) {
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (subtitle.isNotBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.85f),
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (description.isNotBlank()) {
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.9f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HeroChip(if (unitCount == 1) "وحدة واحدة" else "$unitCount وحدات")
-                HeroChip(if (lessonCount == 1) "درس واحد" else "$lessonCount درس")
+
+            // Progress strip + Next-lesson CTA
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MetaBadge(
+                        text = if (unitCount == 1) "وحدة واحدة" else "$unitCount وحدات",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    )
+                    MetaBadge(
+                        text = if (lessonCount == 1) "درس واحد" else "$lessonCount درس",
+                        color = accent,
+                        bg = accent.copy(alpha = 0.12f),
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (lessonCount > 0) "$completedCount / $lessonCount منجز ($completionPct%)" else "قريباً",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (lessonCount > 0 && completedCount >= lessonCount) Color(0xFF059669) else accent,
+                    )
+                }
+
+                if (lessonCount > 0) {
+                    LinearProgressIndicator(
+                        progress = { completionFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = if (completedCount >= lessonCount) Color(0xFF10B981) else accent,
+                        trackColor = accent.copy(alpha = 0.12f),
+                    )
+                }
+
+                if (onStartNext != null) {
+                    Button(
+                        onClick = onStartNext,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("course_start_next_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                completedCount > 0 && !nextLessonTitle.isNullOrBlank() -> "أكمل: $nextLessonTitle"
+                                !nextLessonTitle.isNullOrBlank() -> "ابدأ: $nextLessonTitle"
+                                else -> "ابدأ مشاهدة الكورس"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
         }
     }
@@ -412,21 +609,35 @@ fun CourseHeroBanner(
 private fun HeroChip(text: String) {
     Surface(
         shape = RoundedCornerShape(50),
-        color = Color.White.copy(alpha = 0.18f),
+        color = Color.White.copy(alpha = 0.22f),
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
             color = Color.White,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
 }
 
-/** كارت المدرس/المرشد. */
 @Composable
-fun InstructorCard(name: String, bio: String) {
+private fun MetaBadge(text: String, color: Color, bg: Color) {
+    Surface(shape = RoundedCornerShape(999.dp), color = bg) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+/** كارت المدرس/المرشد مع شارة التوثيق. */
+@Composable
+fun InstructorCard(name: String, bio: String, verified: Boolean = true) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -443,9 +654,9 @@ fun InstructorCard(name: String, bio: String) {
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(48.dp)
                     .background(
-                        Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)),
+                        Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)),
                         CircleShape,
                     ),
                 contentAlignment = Alignment.Center,
@@ -453,12 +664,31 @@ fun InstructorCard(name: String, bio: String) {
                 Text(
                     text = name.trim().take(1).ifBlank { "م" },
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onPrimary,
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(text = name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (verified) {
+                        Icon(
+                            imageVector = Icons.Filled.Verified,
+                            contentDescription = "مدرس معتمد",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
                 Text(
                     text = bio.ifBlank { "متابعة الكورس والرد على أسئلة الطلاب" },
                     style = MaterialTheme.typography.labelSmall,
@@ -469,9 +699,10 @@ fun InstructorCard(name: String, bio: String) {
             }
             Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)) {
                 Text(
-                    text = "المدرس",
+                    text = "محاضر",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                 )
             }
@@ -482,10 +713,10 @@ fun InstructorCard(name: String, bio: String) {
 /** شريط تنقل أقسام الكورس (الوحدات / عن الكورس) على شكل segmented control. */
 @Composable
 fun CourseSectionNav(selected: Int, onSelect: (Int) -> Unit) {
-    val labels = listOf("الوحدات", "عن الكورس")
+    val labels = listOf("المنهج والوحدات", "عن الكورس")
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
@@ -502,10 +733,9 @@ fun CourseSectionNav(selected: Int, onSelect: (Int) -> Unit) {
                     onClick = { onSelect(index) },
                     shape = RoundedCornerShape(999.dp),
                     color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).height(44.dp),
                 ) {
                     Row(
-                        modifier = Modifier.padding(vertical = 9.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -529,78 +759,135 @@ fun CourseSectionNav(selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
-/** رأس وحدة بشكل أكورديون. */
+/** رأس وحدة بشكل أكورديون مع رقم الوحدة ونسبة الإتمام. */
 @Composable
-fun UnitAccordionHeader(title: String, count: Int, expanded: Boolean, onClick: () -> Unit) {
+fun UnitAccordionHeader(
+    title: String,
+    count: Int,
+    expanded: Boolean,
+    onClick: () -> Unit,
+    completedCount: Int = 0,
+    unitIndex: Int = 0,
+) {
+    val allDone = count > 0 && completedCount >= count
+    val fraction = if (count > 0) (completedCount.toFloat() / count.toFloat()).coerceIn(0f, 1f) else 0f
+
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
             1.dp,
-            if (expanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            when {
+                allDone -> Color(0xFF10B981).copy(alpha = 0.45f)
+                expanded -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            },
         ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .background(
-                        if (expanded) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        RoundedCornerShape(12.dp),
-                    ),
-                contentAlignment = Alignment.Center,
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayCircle,
-                    contentDescription = null,
-                    tint = if (expanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (count == 0) "لسه مفيش دروس" else if (count == 1) "درس واحد" else "$count درس",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-            ) {
-                Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = if (expanded) "اقفل الوحدة" else "افتح الوحدة",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .rotate(if (expanded) 180f else 0f),
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(
+                            when {
+                                allDone -> Color(0xFF10B981)
+                                expanded -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            },
+                            RoundedCornerShape(12.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (allDone) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "وحدة مكتملة",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    } else if (unitIndex > 0) {
+                        Text(
+                            text = "$unitIndex",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (expanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.PlayCircle,
+                            contentDescription = null,
+                            tint = if (expanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (unitIndex > 0) {
+                        Text(
+                            text = "الوحدة $unitIndex",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (allDone) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = when {
+                            count == 0 -> "لسه مفيش دروس"
+                            completedCount > 0 -> "$completedCount من $count درس منجز"
+                            count == 1 -> "درس واحد"
+                            else -> "$count درس"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                ) {
+                    Box(modifier = Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (expanded) "اقفل الوحدة" else "افتح الوحدة",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .rotate(if (expanded) 180f else 0f),
+                        )
+                    }
+                }
+            }
+            if (count > 0 && completedCount > 0) {
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = if (allDone) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                )
             }
         }
     }
 }
 
-/** صف درس: رقم + اسم + مدة + أيقونة تشغيل. */
+/** صف درس: رقم أو علامة إتمام + اسم + مدة + شريط تقدم + أيقونة تشغيل. */
 @Composable
 fun LessonListRow(
     index: Int,
@@ -608,43 +895,95 @@ fun LessonListRow(
     durationLabel: String,
     progressLabel: String,
     onClick: () -> Unit,
+    isCompleted: Boolean = false,
+    progressFraction: Float = 0f,
+    isUpNext: Boolean = false,
 ) {
+    val activeAccent = when {
+        isCompleted -> Color(0xFF10B981)
+        isUpNext -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+    }
+
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        color = if (isUpNext && !isCompleted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (isUpNext || isCompleted) 1.2.dp else 1.dp,
+            color = activeAccent.copy(alpha = if (isUpNext || isCompleted) 0.55f else 1f),
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
+        Column {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "$index",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (durationLabel.isNotBlank() || progressLabel.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .background(
+                            when {
+                                isCompleted -> Color(0xFF10B981).copy(alpha = 0.14f)
+                                isUpNext -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                            },
+                            RoundedCornerShape(10.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isCompleted) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = "تمت المشاهدة",
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "$index",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isUpNext) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (isUpNext && !isCompleted) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                            ) {
+                                Text(
+                                    text = "التالي",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (durationLabel.isNotBlank()) {
                             Text(
@@ -653,7 +992,14 @@ fun LessonListRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (progressLabel.isNotBlank()) {
+                        if (isCompleted) {
+                            Text(
+                                text = "تمت المشاهدة",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF059669),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        } else if (progressLabel.isNotBlank()) {
                             Text(
                                 text = progressLabel,
                                 style = MaterialTheme.typography.labelSmall,
@@ -663,18 +1009,32 @@ fun LessonListRow(
                         }
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            if (isCompleted) Color(0xFF10B981).copy(alpha = 0.12f)
+                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayCircle,
+                        contentDescription = "تشغيل الدرس",
+                        tint = if (isCompleted) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayCircle,
-                    contentDescription = "تشغيل الدرس",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+            if (!isCompleted && progressFraction in 0.02f..0.98f) {
+                LinearProgressIndicator(
+                    progress = { progressFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
                 )
             }
         }

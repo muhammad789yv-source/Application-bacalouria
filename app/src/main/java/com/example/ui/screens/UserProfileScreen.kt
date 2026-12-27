@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Draw
@@ -144,6 +145,7 @@ fun UserProfileScreen(
     onOpenLibrary: () -> Unit,
     onOpenVideos: () -> Unit = {},
     onOpenWhiteboard: () -> Unit = {},
+    onOpenVault: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     unreadNotificationsCount: Int = 0,
     onOpenCompetitions: () -> Unit,
@@ -624,6 +626,66 @@ fun UserProfileScreen(
                             onClick = onOpenNotifications,
                             modifier = Modifier.weight(1f).testTag("user_open_notifications_row"),
                         )
+                    }
+                    Surface(
+                        onClick = onOpenVault,
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, Color(0xFF4F46E5).copy(alpha = 0.28f)),
+                        shadowElevation = 1.5.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("user_open_vault_row"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            Color(0xFF4F46E5).copy(alpha = 0.10f),
+                                            Color.Transparent,
+                                        ),
+                                    ),
+                                )
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF4F46E5).copy(alpha = 0.15f),
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Bookmark,
+                                        contentDescription = null,
+                                        tint = Color(0xFF4F46E5),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "محفوظاتي وملاحظاتي",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "خزنة سحابية لحفظ النصوص والصور والتسجيلات الصوتية",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = Color(0xFF4F46E5),
+                            )
+                        }
                     }
                 }
             }

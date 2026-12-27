@@ -19,10 +19,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Grading
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -44,8 +48,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +81,7 @@ import java.util.Locale
  * آخر التصحيحات بتتسجل على الجهاز (GradeHistoryStore) عشان يشوف مستواه بيتحسن،
  * وأي تصحيح ينفع يتحفظ في «محفوظاتي» كملاحظة للمراجعة.
  */
+@Suppress("DEPRECATION")
 @Composable
 fun AiGradeAnswerTab(
     initialSubject: String,
@@ -86,8 +93,11 @@ fun AiGradeAnswerTab(
         studentAnswer: String,
     ) -> Unit,
     onNotify: (String) -> Unit,
+    onSaveToVault: ((title: String, body: String, subject: String) -> Unit)? = null,
+    onSpeak: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
     var subject by remember(initialSubject) { mutableStateOf(initialSubject) }
@@ -155,6 +165,40 @@ fun AiGradeAnswerTab(
                                 selected = subject == subj,
                                 onClick = { subject = subj },
                                 label = { Text(subj) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = "نماذج سريعة للتجربة:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val samples = listOf(
+                            Triple(
+                                "تعليل فيزياء",
+                                "فيزياء",
+                                "علل: تزداد المقاومة الكهربائية لسلك فلزي بزيادة درجة حرارته؟",
+                            ),
+                            Triple(
+                                "مقارنة أحياء",
+                                "أحياء",
+                                "قارن بين الانقسام الميتوزي والانقسام الميوزي من حيث عدد الخلايا الناتجة وعدد الكروموسومات.",
+                            ),
+                            Triple(
+                                "تفسير تاريخي",
+                                "تاريخ",
+                                "بم تفسر: قيام ثورة 1919 في مصر وأهم نتائجها؟",
+                            ),
+                        )
+                        items(samples) { (chipLabel, sampleSubj, sampleQ) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    subject = sampleSubj
+                                    question = sampleQ
+                                },
+                                label = { Text(chipLabel) },
                             )
                         }
                     }
@@ -283,12 +327,44 @@ fun AiGradeAnswerTab(
                                         )
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = if (grade.passed) "إجابة كويسة" else "محتاجة مراجعة",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                    )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    val pct = if (grade.maxScore > 0) {
+                                        ((grade.score.toFloat() / grade.maxScore.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                    } else 0
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = if (grade.passed) "إجابة موفّقة" else "محتاجة مراجعة",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (grade.passed) {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            } else {
+                                                MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                                            },
+                                        ) {
+                                            Text(
+                                                text = "$pct%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (grade.passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    if (grade.maxScore > 0) {
+                                        LinearProgressIndicator(
+                                            progress = { (grade.score.toFloat() / grade.maxScore.toFloat()).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                                            color = if (grade.passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        )
+                                    }
                                     if (grade.verdict.isNotBlank()) {
                                         Text(
                                             text = grade.verdict,
@@ -338,54 +414,91 @@ fun AiGradeAnswerTab(
                                 )
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val fullReport = remember(grade, question, studentAnswer) {
+                                buildString {
+                                    appendLine("السؤال: ${question.trim()}")
+                                    appendLine()
+                                    appendLine("إجابتي: ${studentAnswer.trim()}")
+                                    appendLine()
+                                    appendLine("الدرجة: ${grade.score}/${grade.maxScore}")
+                                    if (grade.verdict.isNotBlank()) appendLine(grade.verdict)
+                                    if (grade.missing.isNotEmpty()) {
+                                        appendLine("نقط فاتتني:")
+                                        grade.missing.forEach { appendLine("- $it") }
+                                    }
+                                    if (grade.modelAnswer.isNotBlank()) {
+                                        appendLine()
+                                        appendLine("الإجابة النموذجية: ${grade.modelAnswer}")
+                                    }
+                                }.trim()
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 OutlinedButton(
                                     onClick = {
                                         val title = "تصحيح: " + question.trim().take(40).ifBlank { subject }
-                                        val body = buildString {
-                                            appendLine("السؤال: ${question.trim()}")
-                                            appendLine()
-                                            appendLine("إجابتي: ${studentAnswer.trim()}")
-                                            appendLine()
-                                            appendLine("الدرجة: ${grade.score}/${grade.maxScore}")
-                                            if (grade.verdict.isNotBlank()) appendLine(grade.verdict)
-                                            if (grade.missing.isNotEmpty()) {
-                                                appendLine("نقط فاتتني:")
-                                                grade.missing.forEach { appendLine("- $it") }
+                                        if (onSaveToVault != null) {
+                                            onSaveToVault(title, fullReport, subject)
+                                        } else {
+                                            scope.launch {
+                                                val saved = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        val existing = SavedItemsStore.load(context)
+                                                        val item = SavedItem(
+                                                            id = SavedItemsStore.newId(),
+                                                            kind = SavedItemKind.TEXT,
+                                                            title = title,
+                                                            body = fullReport,
+                                                            createdAt = System.currentTimeMillis(),
+                                                        )
+                                                        SavedItemsStore.save(context, listOf(item) + existing)
+                                                        true
+                                                    }.getOrDefault(false)
+                                                }
+                                                onNotify(
+                                                    if (saved) "اتحفظ التصحيح في محفوظاتي." else "مش قادرين نحفظ التصحيح.",
+                                                )
                                             }
-                                            if (grade.modelAnswer.isNotBlank()) {
-                                                appendLine()
-                                                appendLine("الإجابة النموذجية: ${grade.modelAnswer}")
-                                            }
-                                        }
-                                        scope.launch {
-                                            val saved = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    val existing = SavedItemsStore.load(context)
-                                                    val item = SavedItem(
-                                                        id = SavedItemsStore.newId(),
-                                                        kind = SavedItemKind.TEXT,
-                                                        title = title,
-                                                        body = body,
-                                                        createdAt = System.currentTimeMillis(),
-                                                    )
-                                                    SavedItemsStore.save(context, listOf(item) + existing)
-                                                    true
-                                                }.getOrDefault(false)
-                                            }
-                                            onNotify(
-                                                if (saved) "اتحفظ التصحيح في محفوظاتي." else "مش قادرين نحفظ التصحيح.",
-                                            )
                                         }
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(46.dp),
+                                        .height(48.dp)
+                                        .testTag("grade_save_vault_button"),
                                 ) {
                                     Icon(Icons.Filled.Bookmark, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("احفظ في محفوظاتي", fontWeight = FontWeight.Bold)
+                                    Text("احفظ في محفوظاتي", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(fullReport))
+                                        onNotify("تم نسخ تقرير التصحيح")
+                                    },
+                                    modifier = Modifier.testTag("grade_copy_button"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.ContentCopy,
+                                        contentDescription = "نسخ التصحيح",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (onSpeak != null) {
+                                    IconButton(
+                                        onClick = { onSpeak(fullReport) },
+                                        modifier = Modifier.testTag("grade_speak_button"),
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = "قراءة التصحيح صوتياً",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -395,7 +508,7 @@ fun AiGradeAnswerTab(
                                         modelAnswer = ""
                                     },
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.height(46.dp),
+                                    modifier = Modifier.height(48.dp),
                                 ) {
                                     Text("جديد")
                                 }

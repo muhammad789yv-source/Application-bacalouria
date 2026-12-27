@@ -559,7 +559,8 @@ fun VideosScreen(
                             v.description.contains(q, ignoreCase = true) ||
                             v.createdByName.contains(q, ignoreCase = true)
                         val matchesSubject = selectedSubject == "الكل" || v.subject == selectedSubject
-                        val matchesGrade = selectedGrade == "الكل" || v.grade == selectedGrade
+                        val matchesGrade = selectedGrade == "الكل" ||
+                            LibraryDefaults.normalizeGrade(v.grade) == LibraryDefaults.normalizeGrade(selectedGrade)
                         val matchesTerm = selectedTerm == "الكل" || v.term == selectedTerm
                         matchesQuery && matchesSubject && matchesGrade && matchesTerm
                     }
@@ -745,6 +746,8 @@ fun VideosScreen(
                                 items(courses, key = { it.id }) { item ->
                                     val courseUnits = units.filter { it.courseId == item.id }
                                     val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
+                                    val doneCount = courseVideos.count { progressMap[it.id]?.completed == true }
+                                    val gradeLabel = courseVideos.firstOrNull { it.grade.isNotBlank() }?.grade.orEmpty()
                                     CourseCard(
                                         subject = item.title,
                                         lessonCount = courseVideos.size,
@@ -754,6 +757,8 @@ fun VideosScreen(
                                         subtitle = item.subject,
                                         unitCount = courseUnits.size,
                                         teacherName = item.teacherName,
+                                        completedCount = doneCount,
+                                        gradeLabel = gradeLabel,
                                         onClick = { selectedCourseId = item.id },
                                         modifier = Modifier.padding(horizontal = 16.dp),
                                     )
@@ -829,6 +834,13 @@ fun VideosScreen(
                             } else {
                                 val courseUnits = units.filter { it.courseId == activeCourse.id }.sortedBy { it.order }
                                 val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
+                                val orderedCourseLessons = courseUnits.flatMap { u ->
+                                    courseVideos.filter { it.unitId == u.id }
+                                }.ifEmpty { courseVideos }
+                                val completedInCourse = orderedCourseLessons.count { progressMap[it.id]?.completed == true }
+                                val nextLesson = orderedCourseLessons.firstOrNull { progressMap[it.id]?.canResume == true }
+                                    ?: orderedCourseLessons.firstOrNull { progressMap[it.id]?.completed != true }
+                                    ?: orderedCourseLessons.firstOrNull()
                                 item(key = "course_hero") {
                                     CourseHeroBanner(
                                         title = activeCourse.title,
@@ -839,6 +851,9 @@ fun VideosScreen(
                                         coverUrl = activeCourse.coverUrl,
                                         coverData = activeCourse.coverData,
                                         coverKey = activeCourse.id,
+                                        completedCount = completedInCourse,
+                                        nextLessonTitle = nextLesson?.title,
+                                        onStartNext = nextLesson?.let { target -> { activeVideo = target } },
                                         onBack = { selectedCourseId = null },
                                     )
                                 }
@@ -918,14 +933,17 @@ fun VideosScreen(
                                             }
                                         }
                                     }
-                                    allGroups.forEach { (unit, lessons) ->
+                                    allGroups.forEachIndexed { groupIdx, (unit, lessons) ->
                                         val unitKey = unit?.id ?: "loose"
                                         val expanded = expandedUnitKey == unitKey
+                                        val unitCompleted = lessons.count { progressMap[it.id]?.completed == true }
                                         item(key = "unit_$unitKey") {
                                             UnitAccordionHeader(
                                                 title = unit?.title ?: "دروس من غير وحدة",
                                                 count = lessons.size,
                                                 expanded = expanded,
+                                                completedCount = unitCompleted,
+                                                unitIndex = if (unit != null) groupIdx + 1 else 0,
                                                 onClick = {
                                                     expandedUnitKey = if (expanded) null else unitKey
                                                 },
@@ -955,6 +973,9 @@ fun VideosScreen(
                                                         } else {
                                                             ""
                                                         },
+                                                        isCompleted = progress?.completed == true,
+                                                        progressFraction = progress?.progressFraction ?: 0f,
+                                                        isUpNext = nextLesson?.id == video.id,
                                                         onClick = { activeVideo = video },
                                                     )
                                                 }
@@ -969,6 +990,7 @@ fun VideosScreen(
                             // قايمة الكورسات: كارت لكل مادة مع غلاف أول فيديو عنده غلاف.
                             val bySubject = filtered.groupBy { it.subject.ifBlank { "عام" } }
                             items(bySubject.entries.toList(), key = { it.key }) { entry ->
+                                val doneCount = entry.value.count { progressMap[it.id]?.completed == true }
                                 CourseCard(
                                     subject = entry.key,
                                     lessonCount = entry.value.size,
@@ -976,6 +998,7 @@ fun VideosScreen(
                                         catalogCovers[v.id]?.takeIf { it.isNotBlank() }
                                             ?: v.thumbnailUrl?.takeIf { it.isNotBlank() }
                                     },
+                                    completedCount = doneCount,
                                     onClick = { selectedCourse = entry.key },
                                     modifier = Modifier.padding(horizontal = 16.dp),
                                 )
@@ -1153,79 +1176,143 @@ private fun StudyVideoCard(
     modifier: Modifier = Modifier,
 ) {
     val subjectColor = BaccalaureateDefaults.subjectColor(video.subject)
+    val teacherName = video.createdByName.trim().ifBlank { "مدرس المادة" }
+    val teacherInitial = teacherName.firstOrNull()?.toString() ?: "م"
+    val normalizedGrade = remember(video.grade) { LibraryDefaults.normalizeGrade(video.grade) }
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onPlay)
             .testTag("video_card_${video.id}"),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, subjectColor.copy(alpha = 0.24f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
     ) {
         Column {
-            // Thumbnail Banner
+            // Full-Frame Uncropped Course Artwork (shows entire poster, faces, and titles clearly)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
                     .background(
-                        Brush.linearGradient(
-                            listOf(subjectColor.copy(alpha = 0.85f), subjectColor.copy(alpha = 0.45f)),
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF0B1120),
+                                subjectColor.copy(alpha = 0.35f),
+                                Color(0xFF0B1120),
+                            ),
                         ),
                     ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (hasThumbnailCandidate(video)) {
+                    // Ambient soft backdrop filling side bars if source isn't exact 16:9
+                    StudyVideoThumbnailImage(
+                        video = video,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        applyAmbientDim = true,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = 0.32f },
+                    )
+                    // Full crisp uncropped artwork centered cleanly
                     StudyVideoThumbnailImage(
                         video = video,
                         contentDescription = video.title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize(),
                     )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.22f)),
-                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayCircle,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(48.dp),
+                        )
+                        Text(
+                            text = video.subject.ifBlank { "كورس تعليمي" },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
                 }
 
-                // Play Button Circle
+                // Subtle bottom scrim only for crisp badge readability without covering artwork
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+                            ),
+                        ),
+                )
+
+                // Floating sleek play ring
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.65f),
-                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.8f)),
-                    modifier = Modifier.size(56.dp),
+                    color = Color.Black.copy(alpha = 0.55f),
+                    border = BorderStroke(2.dp, Color.White.copy(alpha = 0.92f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(54.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = "تشغيل الفيديو",
+                            contentDescription = "تشغيل الدرس",
                             tint = Color.White,
                             modifier = Modifier.size(32.dp),
                         )
                     }
                 }
 
-                // Source badge
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
+                // Top Subject + Source pills
+                Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = when (video.sourceType) {
-                            "YOUTUBE" -> "يوتيوب"
-                            "UPLOADED" -> "مرفوع"
-                            else -> "رابط"
-                        },
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = subjectColor.copy(alpha = 0.92f),
+                    ) {
+                        Text(
+                            text = video.subject.ifBlank { "درس" },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.65f),
+                    ) {
+                        Text(
+                            text = when (video.sourceType) {
+                                "YOUTUBE" -> "HD يوتيوب"
+                                "UPLOADED" -> "مرفوع"
+                                else -> "بث مباشر"
+                            },
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
                 }
 
                 if (!video.published) {
@@ -1249,7 +1336,7 @@ private fun StudyVideoCard(
                 if (video.durationLabel.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = Color.Black.copy(alpha = 0.78f),
+                        color = Color.Black.copy(alpha = 0.80f),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(10.dp),
@@ -1258,7 +1345,7 @@ private fun StudyVideoCard(
                             text = video.durationLabel,
                             color = Color.White,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
@@ -1267,7 +1354,7 @@ private fun StudyVideoCard(
                 if (watchProgress?.completed == true) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFF0F766E).copy(alpha = 0.92f),
+                        color = Color(0xFF0F766E).copy(alpha = 0.94f),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(10.dp),
@@ -1284,7 +1371,7 @@ private fun StudyVideoCard(
                 } else if (watchProgress?.canResume == true) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(10.dp),
@@ -1306,36 +1393,74 @@ private fun StudyVideoCard(
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(4.dp),
-                        color = if (watchProgress.completed) Color(0xFF14B8A6) else MaterialTheme.colorScheme.primary,
+                        color = if (watchProgress.completed) Color(0xFF14B8A6) else subjectColor,
                         trackColor = Color.Black.copy(alpha = 0.35f),
                     )
                 }
             }
 
-            // Text Info & Actions
+            // Academy-style Teacher Header, Course Title & Action Bar
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    // Teacher avatar emblem
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(subjectColor, subjectColor.copy(alpha = 0.65f)),
+                                ),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = teacherInitial,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = video.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = "${video.subject} • ${video.term} • ${video.createdByName.ifBlank { "طالب" }}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = teacherName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = subjectColor,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "$normalizedGrade • ${video.term}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
 
@@ -1349,24 +1474,47 @@ private fun StudyVideoCard(
                     )
                 }
 
+                // Bottom Academy Action Bar: CTA + Engagement + Manage
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Button(
+                        onClick = onPlay,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.height(48.dp),
                     ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = when {
+                                watchProgress?.completed == true -> "أعد المشاهدة"
+                                watchProgress?.canResume == true -> "أكمل الدرس"
+                                else -> "شاهد الآن"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(end = 2.dp),
                         ) {
                             Icon(
                                 Icons.Filled.Visibility,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                             Text(
                                 text = "${video.viewsCount}",
@@ -1382,14 +1530,6 @@ private fun StudyVideoCard(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        Text(
-                            text = "${video.likedBy.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onShare) {
                             Icon(
                                 Icons.Filled.Share,
@@ -1566,7 +1706,7 @@ private fun AddStudyVideoDialog(
                                             sourceType = "YOUTUBE",
                                         ),
                                         contentDescription = "معاينة صورة الفيديو",
-                                        contentScale = ContentScale.Crop,
+                                        contentScale = ContentScale.Fit,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -1735,15 +1875,16 @@ fun hasThumbnailCandidate(video: StudyVideo): Boolean =
         (!video.thumbnailUrl.isNullOrBlank() && video.thumbnailUrl.startsWith("https://"))
 
 /**
- * Renders crisp HD 16:9 video thumbnails with automatic fallback:
+ * Renders full uncropped HD video thumbnails with automatic fallback:
  * maxresdefault (1280x720) -> sddefault (640x480) -> hqdefault (480x360),
- * rejecting YouTube's tiny 120x90 placeholder and cleanly cropping 4:3 letterbox bars.
+ * rejecting YouTube's tiny 120x90 placeholder and preserving the ENTIRE image without cropping faces or text.
  */
 @Composable
 fun StudyVideoThumbnailImage(
     video: StudyVideo,
-    contentDescription: String,
-    contentScale: ContentScale = ContentScale.Crop,
+    contentDescription: String?,
+    contentScale: ContentScale = ContentScale.Fit,
+    applyAmbientDim: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1764,7 +1905,6 @@ fun StudyVideoThumbnailImage(
 
     var candidateIndex by remember(candidates) { mutableIntStateOf(0) }
     val currentUrl = candidates[candidateIndex.coerceIn(0, candidates.lastIndex)]
-    val isLetterboxed4x3 = currentUrl.endsWith("/hqdefault.jpg") || currentUrl.endsWith("/sddefault.jpg")
 
     val request = remember(context, currentUrl) {
         ImageRequest.Builder(context)
@@ -1792,14 +1932,9 @@ fun StudyVideoThumbnailImage(
                 candidateIndex++
             }
         },
-        modifier = modifier
-            .clip(RoundedCornerShape(0.dp))
-            .graphicsLayer {
-                if (isLetterboxed4x3) {
-                    scaleX = 1.35f
-                    scaleY = 1.35f
-                }
-            },
+        modifier = modifier.then(
+            if (applyAmbientDim) Modifier.background(Color(0xFF0B1120)) else Modifier,
+        ),
     )
 }
 

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -149,6 +150,8 @@ fun AiTutorScreen(
         { _, _, _, _ -> },
     onAddWeakLessonToBacklog: (subject: String, topic: String) -> Unit,
     onNotify: (String) -> Unit,
+    onSaveToVault: (title: String, body: String, subject: String) -> Unit = { _, _, _ -> },
+    onOpenVault: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val speechHelper = remember(context) { ArabicSpeechHelper(context) }
@@ -248,15 +251,25 @@ fun AiTutorScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "صور المسائل • بطاقات • اختبارات • ملخصات صوتية",
+                        text = "دردشة • بطاقات • اختبار • ملخص • تصحيح مقالي",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.88f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (selectedTab == 0) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onOpenVault,
+                        modifier = Modifier.testTag("ai_open_vault_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bookmark,
+                            contentDescription = "فتح محفوظاتي",
+                            tint = Color(0xFFFDE68A),
+                        )
+                    }
+                    if (selectedTab == 0) {
                         IconButton(
                             onClick = { showHistoryDialog = true },
                             modifier = Modifier.testTag("ai_history_button"),
@@ -372,6 +385,14 @@ fun AiTutorScreen(
                     onNotify("جاري قراءة الرد صوتياً...")
                 },
                 onCopied = { onNotify("تم نسخ الرد") },
+                onSaveReply = { cleanText ->
+                    val derivedTitle = cleanText.lineSequence()
+                        .map { it.trim() }
+                        .firstOrNull { it.isNotBlank() }
+                        ?.take(55)
+                        ?: "رد المعلم الذكي"
+                    onSaveToVault(derivedTitle, cleanText, prefilledSubject ?: "عام")
+                },
             )
             1 -> AiFlashcardsTab(
                 initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
@@ -396,12 +417,18 @@ fun AiTutorScreen(
                     onNotify("جاري قراءة الملخص صوتياً...")
                 },
                 onCopied = { onNotify("تم نسخ الملخص الذهبي") },
+                onSaveToVault = onSaveToVault,
             )
             else -> AiGradeAnswerTab(
                 initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
                 gradeState = gradeState,
                 onGrade = onGradeAnswer,
                 onNotify = onNotify,
+                onSaveToVault = onSaveToVault,
+                onSpeak = {
+                    speechHelper.speak(it)
+                    onNotify("جاري قراءة تقرير التصحيح صوتياً...")
+                },
             )
         }
     }
@@ -439,6 +466,7 @@ private fun AiChatTab(
     onRetry: () -> Unit,
     onSpeak: (String) -> Unit,
     onCopied: () -> Unit,
+    onSaveReply: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -481,10 +509,21 @@ private fun AiChatTab(
     }
 
     val quickPrompts = listOf(
-        "أزاي أصفّي 5 دروس متراكمة في أسبوع؟",
-        "اشرح قوانين كيرشوف بمثال بسيط",
-        "أهم تركات امتحان التفاضل والتكامل",
+        "اعمل لي خطة إنقاذ يومية لتصفية 5 دروس متراكمة",
+        "اشرح لي قوانين كيرشوف بأسلوب مبسط مع مثال",
+        "لخّص أهم تركات امتحان التفاضل والتكامل",
+        "اعمل لي 5 أسئلة اختيار من متعدد صعبة على الدرس الحالي",
+        "جهز لي بطاقات مراجعة سريعة (سؤال وجواب)",
+        "حل المسألة خطوة بخطوة ووضّح فكرة كل خطوة",
     )
+    val followUpPrompts = listOf(
+        "لخّص الرد في 5 نقاط",
+        "اعطني 3 أسئلة امتحان عليه",
+        "بسطه بمثال من الحياة",
+        "حوّله لبطاقات مراجعة سريعة",
+    )
+    val lastMsg = messages.lastOrNull()
+    val showFollowUps = !isLoading && lastMsg != null && !lastMsg.isUser && !lastMsg.isStreaming && lastMsg.text.isNotBlank() && messages.size > 2
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Speed Mode + Study Mode Selector Strip
@@ -630,6 +669,17 @@ private fun AiChatTab(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
+                                    IconButton(
+                                        onClick = { onSaveReply(cleanAiTextForCopyOrSpeech(msg.text)) },
+                                        modifier = Modifier.testTag("ai_save_reply_to_vault"),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.BookmarkAdd,
+                                            contentDescription = "حفظ في محفوظاتي",
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -677,13 +727,37 @@ private fun AiChatTab(
                 items(quickPrompts) { prompt ->
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
                         modifier = Modifier.clickable { onSend(prompt, null) },
                     ) {
                         Text(
                             text = prompt,
                             style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+        } else if (showFollowUps) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(followUpPrompts) { prompt ->
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f)),
+                        modifier = Modifier.clickable { onSend(prompt, null) },
+                    ) {
+                        Text(
+                            text = prompt,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         )
                     }
@@ -1031,6 +1105,7 @@ private fun AiSummaryTab(
     onSummarize: (String, String, String) -> Unit,
     onSpeak: (String) -> Unit,
     onCopied: () -> Unit,
+    onSaveToVault: (title: String, body: String, subject: String) -> Unit = { _, _, _ -> },
 ) {
     val clipboard = LocalClipboardManager.current
     var subject by remember(initialSubject) { mutableStateOf(initialSubject) }
@@ -1153,6 +1228,23 @@ private fun AiSummaryTab(
                                     }
                                     IconButton(onClick = { onSpeak(cleanAiTextForCopyOrSpeech(summaryState.data)) }) {
                                         Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "قراءة صوتية", tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val clean = cleanAiTextForCopyOrSpeech(summaryState.data)
+                                            onSaveToVault(
+                                                "ملخص: ${title.ifBlank { subject }}",
+                                                clean,
+                                                subject,
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("ai_save_summary_to_vault"),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.BookmarkAdd,
+                                            contentDescription = "حفظ الملخص في محفوظاتي",
+                                            tint = MaterialTheme.colorScheme.tertiary,
+                                        )
                                     }
                                 }
                             }

@@ -816,6 +816,8 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
+@Keep
+@IgnoreExtraProperties
 data class StudyVideo(
     @DocumentId val id: String = "",
     val title: String = "",
@@ -919,3 +921,26 @@ object YouTubeUrlHelper {
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class SavedNote(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    /** "TEXT", "IMAGE", or "VOICE" */
+    val type: String = "TEXT",
+    val title: String = "",
+    val body: String = "",
+    val subject: String = "عام",
+    val mediaBlobId: String? = null,
+    val mediaMime: String? = null,
+    val mediaName: String? = null,
+    val mediaDurationSec: Long = 0L,
+    val mediaSizeBytes: Long = 0L,
+    val pinned: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+) {
+    val isImage: Boolean get() = type == "IMAGE"
+    val isVoice: Boolean get() = type == "VOICE"
+    val isText: Boolean get() = type == "TEXT"
+}
