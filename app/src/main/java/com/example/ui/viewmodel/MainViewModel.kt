@@ -224,6 +224,10 @@ class MainViewModel(
                 examDateEpochDays = epochDays,
                 schoolName = profile.schoolName,
                 preferredDarkMode = profile.preferredDarkMode,
+                governorate = profile.governorate,
+                academicYear = profile.academicYear,
+                address = profile.address,
+                phoneNumber = profile.phoneNumber,
             )
         }
     }
@@ -443,10 +447,24 @@ class MainViewModel(
         examDateEpochDays: Long,
         schoolName: String?,
         preferredDarkMode: Boolean,
+        governorate: String? = null,
+        academicYear: String? = null,
+        address: String? = null,
+        phoneNumber: String? = null,
     ) {
-        runMutation("تم حفظ إعدادات حسابك") {
+        runMutation("تم حفظ وتأمين بيانات حسابك") {
             repository.updateProfile(
-                currentUserId, displayName, studentTrack, dailyGoalMinutes, examDateEpochDays, schoolName, preferredDarkMode,
+                userId = currentUserId,
+                displayName = displayName,
+                studentTrack = studentTrack,
+                dailyGoalMinutes = dailyGoalMinutes,
+                examDateEpochDays = examDateEpochDays,
+                schoolName = schoolName,
+                preferredDarkMode = preferredDarkMode,
+                governorate = governorate,
+                academicYear = academicYear,
+                address = address,
+                phoneNumber = phoneNumber,
             )
         }
     }

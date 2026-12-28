@@ -38,6 +38,18 @@ import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.WorkspacePremium
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -837,13 +849,19 @@ private fun OwnerUsersManager(
                         "MUTED" -> user.accountStatusEnum == AccountStatus.MUTED
                         "BANNED" -> user.accountStatusEnum == AccountStatus.BANNED
                         "MOD" -> user.roleEnum != UserRole.STUDENT
+                        "VERIFIED" -> user.isContactVerified
+                        "INCOMPLETE" -> !user.isContactVerified
                         else -> true
                     }
                     val q = search.trim()
                     val matchesSearch = q.isEmpty() ||
                         user.displayName.contains(q, ignoreCase = true) ||
                         user.email.orEmpty().contains(q, ignoreCase = true) ||
-                        user.studentTrack.contains(q, ignoreCase = true)
+                        user.studentTrack.contains(q, ignoreCase = true) ||
+                        user.governorate.orEmpty().contains(q, ignoreCase = true) ||
+                        user.academicYear.orEmpty().contains(q, ignoreCase = true) ||
+                        user.address.orEmpty().contains(q, ignoreCase = true) ||
+                        user.phoneNumber.orEmpty().contains(q, ignoreCase = true)
                     matchesFilter && matchesSearch
                 }
             }
@@ -852,7 +870,7 @@ private fun OwnerUsersManager(
                 // Mini KPI bar
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     MiniCountBadge("الكل", all.size.toString(), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
-                    MiniCountBadge("نشط", all.count { it.accountStatusEnum == AccountStatus.ACTIVE }.toString(), PriorityLow, Modifier.weight(1f))
+                    MiniCountBadge("موثّق", all.count { it.isContactVerified }.toString(), PriorityLow, Modifier.weight(1f))
                     MiniCountBadge("مكتوم", all.count { it.accountStatusEnum == AccountStatus.MUTED }.toString(), PriorityMedium, Modifier.weight(1f))
                     MiniCountBadge("محظور", all.count { it.accountStatusEnum == AccountStatus.BANNED }.toString(), PriorityHigh, Modifier.weight(1f))
                 }
@@ -860,7 +878,7 @@ private fun OwnerUsersManager(
                 OutlinedTextField(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = { Text("ابحث بالاسم أو البريد أو الشعبة...") },
+                    placeholder = { Text("ابحث بالاسم أو الهاتف أو المحافظة أو السنة...") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -868,7 +886,15 @@ private fun OwnerUsersManager(
                 )
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val chips = listOf("ALL" to "الكل", "ACTIVE" to "نشط", "MUTED" to "مكتوم", "BANNED" to "محظور", "MOD" to "إشراف")
+                    val chips = listOf(
+                        "ALL" to "الكل",
+                        "VERIFIED" to "بيانات مكتملة",
+                        "INCOMPLETE" to "ناقص بيانات",
+                        "ACTIVE" to "نشط",
+                        "MUTED" to "مكتوم",
+                        "BANNED" to "محظور",
+                        "MOD" to "إشراف",
+                    )
                     items(chips) { (key, label) ->
                         FilterChip(selected = filter == key, onClick = { filter = key }, label = { Text(label) })
                     }
@@ -922,6 +948,126 @@ private fun OwnerUsersManager(
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                         )
+                                    }
+                                }
+
+                                // Private student verification & contact details (visible only to admins/owner)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        if (user.isContactVerified) PriorityLow.copy(alpha = 0.4f)
+                                        else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.VerifiedUser,
+                                                    contentDescription = null,
+                                                    tint = if (user.isContactVerified) PriorityLow else PriorityMedium,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Text(
+                                                    text = if (user.isContactVerified) "بيانات تأمين الحساب (مكتملة)"
+                                                    else "بيانات تأمين الحساب (${user.completedContactCount}/4)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (user.isContactVerified) PriorityLow else PriorityMedium,
+                                                )
+                                            }
+                                        }
+                                        val gov = user.governorate?.takeIf { it.isNotBlank() } ?: "غير مسجل"
+                                        val year = user.academicYear?.takeIf { it.isNotBlank() } ?: "غير مسجلة"
+                                        val addr = user.address?.takeIf { it.isNotBlank() } ?: "غير مسجل"
+                                        val phone = user.phoneNumber?.takeIf { it.isNotBlank() }
+
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Filled.School, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Text(
+                                                text = "السنة: $year",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.secondary)
+                                            Text(
+                                                text = "المحافظة: $gov • العنوان: $addr",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                modifier = Modifier.weight(1f),
+                                            ) {
+                                                Icon(Icons.Filled.Phone, contentDescription = null, modifier = Modifier.size(14.dp), tint = PriorityLow)
+                                                Text(
+                                                    text = "الهاتف: ${phone ?: "غير مسجل"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (phone != null) FontWeight.Bold else FontWeight.Normal,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
+                                            if (phone != null) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                            cm?.setPrimaryClip(ClipData.newPlainText("phone", phone))
+                                                            Toast.makeText(context, "تم نسخ رقم الهاتف", Toast.LENGTH_SHORT).show()
+                                                        },
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.ContentCopy,
+                                                            contentDescription = "نسخ رقم الهاتف",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            val dialDigits = phone.filter { it.isDigit() || it == '+' }
+                                                            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialDigits"))
+                                                            runCatching { context.startActivity(dialIntent) }
+                                                        },
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.Call,
+                                                            contentDescription = "الاتصال بالطالب",
+                                                            tint = PriorityLow,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

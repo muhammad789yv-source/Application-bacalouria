@@ -91,6 +91,10 @@ data class UserProfile(
     val streakDays: Long = 0L,
     val totalStudyMinutes: Long = 0L,
     val schoolName: String? = null,
+    val governorate: String? = null,
+    val academicYear: String? = null,
+    val address: String? = null,
+    val phoneNumber: String? = null,
     val preferredDarkMode: Boolean = false,
     val accountStatus: String = AccountStatus.ACTIVE.name,
     val role: String = UserRole.STUDENT.name,
@@ -105,6 +109,13 @@ data class UserProfile(
 ) {
     val accountStatusEnum: AccountStatus get() = AccountStatus.fromRaw(accountStatus)
     val roleEnum: UserRole get() = UserRole.fromRaw(role)
+    val isContactVerified: Boolean
+        get() = !governorate.isNullOrBlank() &&
+            !academicYear.isNullOrBlank() &&
+            !address.isNullOrBlank() &&
+            !phoneNumber.isNullOrBlank()
+    val completedContactCount: Int
+        get() = listOf(governorate, academicYear, address, phoneNumber).count { !it.isNullOrBlank() }
 }
 
 @Keep
@@ -640,6 +651,43 @@ object BaccalaureateDefaults {
         "علمي علوم",
         "علمي رياضة",
         "أدبي",
+    )
+
+    val academicYears = listOf(
+        "الصف الأول الثانوي",
+        "الصف الثاني الثانوي (بكالوريا 2027)",
+        "الصف الثالث الثانوي",
+        "دراسة حرة / أخرى",
+    )
+
+    val egyptGovernorates = listOf(
+        "القاهرة",
+        "الجيزة",
+        "الإسكندرية",
+        "الدقهلية",
+        "الشرقية",
+        "المنوفية",
+        "القليوبية",
+        "البحيرة",
+        "الغربية",
+        "كفر الشيخ",
+        "دمياط",
+        "بورسعيد",
+        "الإسماعيلية",
+        "السويس",
+        "الفيوم",
+        "بني سويف",
+        "المنيا",
+        "أسيوط",
+        "سوهاج",
+        "قنا",
+        "الأقصر",
+        "أسوان",
+        "البحر الأحمر",
+        "الوادي الجديد",
+        "مطروح",
+        "شمال سيناء",
+        "جنوب سيناء",
     )
 
     val subjects = listOf(

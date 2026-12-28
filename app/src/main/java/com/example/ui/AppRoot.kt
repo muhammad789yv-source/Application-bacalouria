@@ -1287,7 +1287,18 @@ fun AppRoot(
                 },
                 onSaveProfile = { name, track, goal, examEpoch, school, dark ->
                     onDarkModeChanged(dark)
-                    mainViewModel.updateProfile(name, track, goal, examEpoch, school, dark)
+                    mainViewModel.updateProfile(
+                        displayName = name,
+                        studentTrack = track,
+                        dailyGoalMinutes = goal,
+                        examDateEpochDays = examEpoch,
+                        schoolName = school,
+                        preferredDarkMode = dark,
+                        governorate = profile?.governorate,
+                        academicYear = profile?.academicYear,
+                        address = profile?.address,
+                        phoneNumber = profile?.phoneNumber,
+                    )
                 },
                 onPublishLiveConfig = { title, msg, quote, log, ai, pomo, forum, chatLock, welcome, maint, forceUpd, minCode, latestName, updUrl, updMsg, ver ->
                     mainViewModel.publishLiveConfig(
@@ -1409,9 +1420,20 @@ fun AppRoot(
                     onDarkModeChanged(dark)
                     mainViewModel.toggleDarkMode(dark)
                 },
-                onSaveProfile = { name, track, goal, examEpoch, school, dark ->
+                onSaveProfile = { name, track, goal, examEpoch, school, dark, gov, year, addr, phone ->
                     onDarkModeChanged(dark)
-                    mainViewModel.updateProfile(name, track, goal, examEpoch, school, dark)
+                    mainViewModel.updateProfile(
+                        displayName = name,
+                        studentTrack = track,
+                        dailyGoalMinutes = goal,
+                        examDateEpochDays = examEpoch,
+                        schoolName = school,
+                        preferredDarkMode = dark,
+                        governorate = gov,
+                        academicYear = year,
+                        address = addr,
+                        phoneNumber = phone,
+                    )
                 },
                 onOpenControlPanel = { currentTab = AppTab.CONTROL },
                 onOpenSettings = { currentTab = AppTab.SETTINGS },

@@ -150,6 +150,10 @@ class AppRepository(
         examDateEpochDays: Long,
         schoolName: String?,
         preferredDarkMode: Boolean,
+        governorate: String? = null,
+        academicYear: String? = null,
+        address: String? = null,
+        phoneNumber: String? = null,
     ): Result<Unit> {
         val path = "users/$userId"
         return try {
@@ -169,6 +173,25 @@ class AppRepository(
                 val cleanSchool = schoolName?.trim()?.take(100)
                 if (!cleanSchool.isNullOrEmpty()) {
                     put("schoolName", cleanSchool)
+                }
+                if (governorate != null) {
+                    put("governorate", governorate.trim().take(60))
+                }
+                if (academicYear != null) {
+                    put("academicYear", academicYear.trim().take(60))
+                }
+                if (address != null) {
+                    put("address", address.trim().take(200))
+                }
+                if (phoneNumber != null) {
+                    val sanitizedPhone = phoneNumber.trim()
+                        .filter { it.isDigit() || it in "+()- " }
+                        .take(24)
+                    if (sanitizedPhone.isEmpty() || sanitizedPhone.count { it.isDigit() } in 7..20) {
+                        put("phoneNumber", sanitizedPhone)
+                    } else {
+                        throw IllegalArgumentException("رقم الهاتف غير صالح — أدخل رقم هاتف صحيح.")
+                    }
                 }
             }
             db.collection("users").document(uid).update(updates).await()

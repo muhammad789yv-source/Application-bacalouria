@@ -121,8 +121,14 @@ import com.example.ui.theme.PriorityLow
 import com.example.ui.theme.PriorityLowBg
 import com.example.ui.theme.PriorityMedium
 import com.example.ui.theme.PriorityMediumBg
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.ui.text.input.KeyboardType
 import com.example.utils.AppSecurityManager
+import com.example.utils.SecureLocalVault
 import com.example.utils.currentEpochDay
 import kotlin.math.max
 
@@ -139,7 +145,18 @@ fun UserProfileScreen(
     openReportsCount: Int,
     isDarkMode: Boolean,
     onToggleDarkMode: (Boolean) -> Unit,
-    onSaveProfile: (name: String, track: String, goalMinutes: Long, examEpochDays: Long, school: String?, darkMode: Boolean) -> Unit,
+    onSaveProfile: (
+        name: String,
+        track: String,
+        goalMinutes: Long,
+        examEpochDays: Long,
+        school: String?,
+        darkMode: Boolean,
+        governorate: String?,
+        academicYear: String?,
+        address: String?,
+        phoneNumber: String?,
+    ) -> Unit,
     onOpenControlPanel: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLibrary: () -> Unit,
@@ -181,6 +198,11 @@ fun UserProfileScreen(
     var track by remember(profile?.studentTrack) { mutableStateOf(profile?.studentTrack ?: BaccalaureateDefaults.tracks.first()) }
     var dailyGoalText by remember(profile?.dailyGoalMinutes) { mutableStateOf((profile?.dailyGoalMinutes ?: 180L).toString()) }
     var schoolName by remember(profile?.schoolName) { mutableStateOf(profile?.schoolName ?: "") }
+    var governorate by remember(profile?.governorate) { mutableStateOf(profile?.governorate.orEmpty()) }
+    var academicYear by remember(profile?.academicYear) { mutableStateOf(profile?.academicYear.orEmpty()) }
+    var address by remember(profile?.address) { mutableStateOf(profile?.address.orEmpty()) }
+    var phoneNumber by remember(profile?.phoneNumber) { mutableStateOf(profile?.phoneNumber.orEmpty()) }
+    var phoneError by remember { mutableStateOf<String?>(null) }
     val initialDaysLeft = remember(profile?.examDateEpochDays) {
         if ((profile?.examDateEpochDays ?: 0L) > 0L) {
             max(1L, (profile?.examDateEpochDays ?: todayEpoch) - todayEpoch)
@@ -905,6 +927,127 @@ fun UserProfileScreen(
                             shape = RoundedCornerShape(14.dp),
                         )
 
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        // Private Account Verification & Security Fields
+                        val filledCount = listOf(governorate, academicYear, address, phoneNumber).count { it.isNotBlank() }
+                        val allFilled = filledCount == 4
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (allFilled) PriorityLowBg else PriorityMediumBg,
+                            border = BorderStroke(
+                                1.dp,
+                                if (allFilled) PriorityLow.copy(alpha = 0.4f) else PriorityMedium.copy(alpha = 0.4f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (allFilled) Icons.Filled.VerifiedUser else Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = if (allFilled) PriorityLow else PriorityMedium,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (allFilled) {
+                                                "بيانات تأمين الحساب مكتملة ومشفرة ($filledCount/4)"
+                                            } else {
+                                                "أكمل بياناتك لتأمين حسابك ($filledCount/4)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (allFilled) PriorityLow else PriorityMedium,
+                                        )
+                                        Text(
+                                            text = "محمية ومشفرة ولا تظهر لأي طالب آخر — لإدارة التطبيق فقط.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { filledCount / 4f },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = if (allFilled) PriorityLow else PriorityMedium,
+                                    trackColor = Color.Black.copy(alpha = 0.08f),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "السنة الدراسية *",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(BaccalaureateDefaults.academicYears) { year ->
+                                FilterChip(
+                                    selected = academicYear == year,
+                                    onClick = { academicYear = year },
+                                    label = { Text(year) },
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = if (governorate.isNotBlank()) "المحافظة * ($governorate)" else "المحافظة *",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(BaccalaureateDefaults.egyptGovernorates) { gov ->
+                                FilterChip(
+                                    selected = governorate == gov,
+                                    onClick = { governorate = gov },
+                                    label = { Text(gov) },
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = phoneNumber,
+                            onValueChange = { input ->
+                                phoneNumber = input.filter { it.isDigit() || it in "+()- " }.take(24)
+                                phoneError = null
+                            },
+                            label = { Text("رقم الهاتف *") },
+                            placeholder = { Text("01XXXXXXXXX") },
+                            leadingIcon = { Icon(Icons.Filled.Phone, contentDescription = null) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            isError = phoneError != null,
+                            supportingText = phoneError?.let { msg -> { Text(msg) } },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("user_phone_input"),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+
+                        OutlinedTextField(
+                            value = address,
+                            onValueChange = { address = it.take(200) },
+                            label = { Text("العنوان التفصيلي *") },
+                            placeholder = { Text("المدينة / الحي / الشارع") },
+                            leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null) },
+                            minLines = 2,
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("user_address_input"),
+                            shape = RoundedCornerShape(14.dp),
+                        )
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -926,8 +1069,25 @@ fun UserProfileScreen(
 
                         Button(
                             onClick = {
+                                val cleanPhone = phoneNumber.trim()
+                                val digits = cleanPhone.count(Char::isDigit)
+                                if (cleanPhone.isNotEmpty() && digits !in 7..20) {
+                                    phoneError = "أدخل رقم هاتف صحيح (من 7 إلى 20 رقماً)."
+                                    return@Button
+                                }
                                 val goal = dailyGoalText.toLongOrNull()?.coerceIn(15L, 720L) ?: 180L
                                 val days = daysUntilExamText.toLongOrNull()?.coerceIn(1L, 730L) ?: 150L
+                                val uid = profile?.userId.orEmpty()
+                                if (uid.isNotBlank()) {
+                                    SecureLocalVault.saveContactCache(
+                                        context = context,
+                                        userId = uid,
+                                        governorate = governorate,
+                                        academicYear = academicYear,
+                                        address = address,
+                                        phoneNumber = cleanPhone,
+                                    )
+                                }
                                 onSaveProfile(
                                     displayName,
                                     track,
@@ -935,6 +1095,10 @@ fun UserProfileScreen(
                                     todayEpoch + days,
                                     schoolName.ifBlank { null },
                                     isDarkMode,
+                                    governorate.trim(),
+                                    academicYear.trim(),
+                                    address.trim(),
+                                    cleanPhone,
                                 )
                             },
                             modifier = Modifier
@@ -943,7 +1107,7 @@ fun UserProfileScreen(
                                 .testTag("user_save_profile_button"),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text("حفظ التعديلات")
+                            Text("حفظ وتأمين البيانات", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -957,7 +1121,10 @@ fun UserProfileScreen(
                 ) {
                     DeveloperSponsorCard()
                     OutlinedButton(
-                        onClick = { showSignOutConfirm = true },
+                        onClick = {
+                            SecureLocalVault.clearAll(context)
+                            showSignOutConfirm = true
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
