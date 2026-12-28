@@ -1225,5 +1225,113 @@ service cloud.firestore {
         allow delete: if isAdmin() && isValidId(ticketId) && isValidId(msgId);
       }
     }
+
+    // --- Official Verified Broadcast Channel: الإعلامات (Admin-only posts; all students auto-subscribed to read, react & comment) ---
+    function isValidAnnouncement(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.authorRole in ['MODERATOR', 'OWNER'] &&
+        data.category in ['UPDATE', 'IMPORTANT', 'ALERT', 'CONTENT', 'GENERAL'] &&
+        data.text is string && data.text.size() <= 3000 &&
+        (data.text.size() >= 1 || (('attachmentType' in data) && data.attachmentType in ['IMAGE', 'FILE', 'AUDIO'])) &&
+        isValidMediaAttachment(data) &&
+        data.pinned is bool &&
+        data.commentCount is int && data.commentCount >= 0 && data.commentCount <= 50000 &&
+        data.reactHeart is list && data.reactHeart.size() <= 2000 &&
+        data.reactFire is list && data.reactFire.size() <= 2000 &&
+        data.reactLike is list && data.reactLike.size() <= 2000 &&
+        data.reactClap is list && data.reactClap.size() <= 2000 &&
+        data.reactParty is list && data.reactParty.size() <= 2000 &&
+        data.reactWow is list && data.reactWow.size() <= 2000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isOwnToggle(newList, oldList) {
+      return (newList.size() == oldList.size() + 1 &&
+          request.auth.uid in newList &&
+          !(request.auth.uid in oldList) &&
+          newList.hasAll(oldList)) ||
+        (newList.size() + 1 == oldList.size() &&
+          request.auth.uid in oldList &&
+          !(request.auth.uid in newList) &&
+          oldList.hasAll(newList));
+    }
+
+    match /announcements/{postId} {
+      allow get, list: if isSignedIn();
+
+      allow create: if isAdmin() &&
+        isValidId(postId) &&
+        incoming().authorId == request.auth.uid &&
+        isValidAuthorRoleForCaller(incoming().authorRole) &&
+        incoming().commentCount == 0 &&
+        incoming().reactHeart.size() == 0 &&
+        incoming().reactFire.size() == 0 &&
+        incoming().reactLike.size() == 0 &&
+        incoming().reactClap.size() == 0 &&
+        incoming().reactParty.size() == 0 &&
+        incoming().reactWow.size() == 0 &&
+        incoming().keys().hasAll(['authorId', 'authorName', 'authorRole', 'category', 'text', 'pinned', 'commentCount', 'reactHeart', 'reactFire', 'reactLike', 'reactClap', 'reactParty', 'reactWow', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['authorId', 'authorName', 'authorRole', 'category', 'text', 'attachmentType', 'attachmentName', 'attachmentMime', 'attachmentUrl', 'attachmentBase64', 'attachmentBlobId', 'attachmentSizeBytes', 'attachmentDurationSec', 'pinned', 'commentCount', 'reactHeart', 'reactFire', 'reactLike', 'reactClap', 'reactParty', 'reactWow', 'createdAt', 'updatedAt']) &&
+        isValidAnnouncement(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(postId) &&
+        isValidAnnouncement(incoming()) &&
+        incoming().authorId == existing().authorId &&
+        incoming().createdAt == existing().createdAt && (
+          // Admin / Owner can edit text, category, or pin/unpin
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'category', 'pinned', 'updatedAt'])) ||
+          // Active student can bump commentCount by exactly 1
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
+            (incoming().commentCount == existing().commentCount + 1 || incoming().commentCount + 1 == existing().commentCount)) ||
+          // Active student can toggle only their own UID in one reaction list
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactHeart']) &&
+            isOwnToggle(incoming().reactHeart, existing().reactHeart)) ||
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactFire']) &&
+            isOwnToggle(incoming().reactFire, existing().reactFire)) ||
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactLike']) &&
+            isOwnToggle(incoming().reactLike, existing().reactLike)) ||
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactClap']) &&
+            isOwnToggle(incoming().reactClap, existing().reactClap)) ||
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactParty']) &&
+            isOwnToggle(incoming().reactParty, existing().reactParty)) ||
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reactWow']) &&
+            isOwnToggle(incoming().reactWow, existing().reactWow))
+        );
+
+      allow delete: if isAdmin() && isValidId(postId);
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn() && isValidId(postId);
+
+        allow create: if isSignedIn() &&
+          isUserActiveForCommunity() &&
+          isValidId(postId) &&
+          isValidId(commentId) &&
+          incoming().postId == postId &&
+          incoming().authorId == request.auth.uid &&
+          incoming().authorName is string && incoming().authorName.size() >= 1 && incoming().authorName.size() <= 80 &&
+          incoming().authorTrack is string && incoming().authorTrack.size() >= 1 && incoming().authorTrack.size() <= 40 &&
+          isValidAuthorRoleForCaller(incoming().authorRole) &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1000 &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          incoming().keys().hasAll(['postId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'createdAt']) &&
+          incoming().keys().hasOnly(['postId', 'authorId', 'authorName', 'authorTrack', 'authorRole', 'text', 'createdAt']);
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(postId) && isValidId(commentId) &&
+          (existing().authorId == request.auth.uid || isAdmin());
+      }
+    }
   }
 }

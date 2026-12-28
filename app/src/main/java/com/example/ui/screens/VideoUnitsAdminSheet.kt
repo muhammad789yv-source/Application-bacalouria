@@ -131,6 +131,7 @@ fun VideoUnitsAdminSheet(
     onMoveUnit: (VideoUnit, Boolean) -> Unit,
     onMoveLesson: (StudyVideo, Boolean) -> Unit,
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit,
+    onDeleteLesson: (StudyVideo) -> Unit = {},
     onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
     /** رفع فيديو من الجهاز وربطه بوحدة: (الكورس، الوحدة، الاسم، الملف، اسم الملف، نوعه، المدة). */
     onUploadLessonToUnit: (VideoCourse, VideoUnit, String, Uri, String, String, String) -> Unit = { _, _, _, _, _, _, _ -> },
@@ -166,9 +167,10 @@ fun VideoUnitsAdminSheet(
     LaunchedEffect(selectedCourseId) {
         onObserveCourseCodes(selectedCourseId.orEmpty())
     }
-    // تأكيد الحذف: مش بنمسح كورس أو وحدة على طول.
+    // تأكيد الحذف: مش بنمسح كورس أو وحدة أو درس على طول.
     var pendingDeleteCourse by remember { mutableStateOf<VideoCourse?>(null) }
     var pendingDeleteUnit by remember { mutableStateOf<VideoUnit?>(null) }
+    var pendingDeleteLesson by remember { mutableStateOf<StudyVideo?>(null) }
     var newCourseCover by remember { mutableStateOf<CoverImageEncoder.EncodedCover?>(null) }
     var newCoursePreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var newUnitTitle by remember { mutableStateOf("") }
@@ -1482,6 +1484,7 @@ fun VideoUnitsAdminSheet(
                                 units = units.filter { it.courseId == course.id }.sortedBy { it.order },
                                 onMove = { up -> onMoveLesson(lesson, up) },
                                 onMoveToUnit = { target -> onMoveLessonToUnit(lesson, target) },
+                                onRequestDelete = { pendingDeleteLesson = lesson },
                             )
                         }
                     }
@@ -1521,6 +1524,25 @@ fun VideoUnitsAdminSheet(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteUnit = null }) { Text("إلغاء") }
+            },
+        )
+    }
+    pendingDeleteLesson?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteLesson = null },
+            title = { Text("حذف الدرس", fontWeight = FontWeight.Bold) },
+            text = { Text("هل أنت متأكد من حذف «${target.title}» نهائياً من الكورس؟") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pending = true
+                        onDeleteLesson(target)
+                        pendingDeleteLesson = null
+                    },
+                ) { Text("حذف نهائي") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteLesson = null }) { Text("إلغاء") }
             },
         )
     }
@@ -1866,55 +1888,105 @@ private fun LessonRow(
     units: List<VideoUnit>,
     onMove: (Boolean) -> Unit,
     onMoveToUnit: (String?) -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    Row(
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = lesson.title,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        IconButton(
-            onClick = { onMove(true) },
-            modifier = Modifier.testTag("lesson_move_up_${lesson.id}"),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Filled.ArrowUpward, contentDescription = "نقل لأعلى", modifier = Modifier.size(18.dp))
-        }
-        IconButton(
-            onClick = { onMove(false) },
-            modifier = Modifier.testTag("lesson_move_down_${lesson.id}"),
-        ) {
-            Icon(Icons.Filled.ArrowDownward, contentDescription = "نقل لأسفل", modifier = Modifier.size(18.dp))
-        }
-        Box {
-            IconButton(
-                onClick = { menuOpen = true },
-                modifier = Modifier.testTag("lesson_move_menu_${lesson.id}"),
-            ) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "نقل لوحدة أخرى", modifier = Modifier.size(18.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = lesson.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (lesson.durationLabel.isNotBlank()) {
+                    Text(
+                        text = lesson.durationLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                units.forEach { target ->
+            IconButton(
+                onClick = onRequestDelete,
+                modifier = Modifier.testTag("lesson_delete_${lesson.id}"),
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "حذف الدرس",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            IconButton(
+                onClick = { onMove(true) },
+                modifier = Modifier.testTag("lesson_move_up_${lesson.id}"),
+            ) {
+                Icon(Icons.Filled.ArrowUpward, contentDescription = "نقل لأعلى", modifier = Modifier.size(18.dp))
+            }
+            IconButton(
+                onClick = { onMove(false) },
+                modifier = Modifier.testTag("lesson_move_down_${lesson.id}"),
+            ) {
+                Icon(Icons.Filled.ArrowDownward, contentDescription = "نقل لأسفل", modifier = Modifier.size(18.dp))
+            }
+            Box {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.testTag("lesson_move_menu_${lesson.id}"),
+                ) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "خيارات الدرس", modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    units.forEach { target ->
+                        DropdownMenuItem(
+                            text = { Text("نقل إلى: ${target.title}") },
+                            onClick = {
+                                menuOpen = false
+                                onMoveToUnit(target.id)
+                            },
+                        )
+                    }
                     DropdownMenuItem(
-                        text = { Text("نقل إلى: ${target.title}") },
+                        text = { Text("نقل إلى: من غير وحدة") },
                         onClick = {
                             menuOpen = false
-                            onMoveToUnit(target.id)
+                            onMoveToUnit(null)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                "حذف الدرس نهائياً",
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onRequestDelete()
                         },
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text("نقل إلى: من غير وحدة") },
-                    onClick = {
-                        menuOpen = false
-                        onMoveToUnit(null)
-                    },
-                )
             }
         }
     }

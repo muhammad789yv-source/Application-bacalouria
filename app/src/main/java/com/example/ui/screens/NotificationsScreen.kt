@@ -33,10 +33,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -381,10 +383,20 @@ fun NotificationsScreen(
                                 Text(
                                     text = buildString {
                                         append("الجدولة النشطة: ")
-                                        if (prefs.dailyEnabled) append("صباحاً ${prefs.morningHour}:00 ص")
-                                        if (prefs.dailyEnabled && prefs.eveningEnabled) append(" • ")
-                                        if (prefs.eveningEnabled) append("مساءً $evening12")
-                                        if (!prefs.dailyEnabled && !prefs.eveningEnabled) append("التذكير التلقائي متوقف")
+                                        val parts = mutableListOf<String>()
+                                        if (prefs.dailyEnabled) parts += "صباحاً ${prefs.morningHour}:00 ص"
+                                        if (prefs.eveningEnabled) parts += "مساءً $evening12"
+                                        if (prefs.dhikrEnabled || prefs.motivationEnabled) {
+                                            val everyLabel = when (prefs.periodicIntervalMinutes) {
+                                                30 -> "كل 30 د"
+                                                60 -> "كل ساعة"
+                                                120 -> "كل ساعتين"
+                                                180 -> "كل 3 ساعات"
+                                                else -> "كل ${prefs.periodicIntervalMinutes} د"
+                                            }
+                                            parts += "أذكار وتحفيز ($everyLabel)"
+                                        }
+                                        append(if (parts.isEmpty()) "التذكير التلقائي متوقف" else parts.joinToString(" • "))
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
@@ -467,6 +479,124 @@ fun NotificationsScreen(
                     }
                 } else {
                     // Settings Tab
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.2.dp, Color(0xFF0F766E).copy(alpha = 0.4f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color(0xFF0F766E).copy(alpha = 0.14f),
+                                        modifier = Modifier.size(34.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Filled.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = Color(0xFF0F766E),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "أذكار وصلِّ على النبي ﷺ وتحفيز",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "تعمل باستمرار في الخلفية حتى عند إغلاق التطبيق",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF0F766E),
+                                        )
+                                    }
+                                }
+                                NotifToggleRow(
+                                    icon = Icons.Filled.AutoAwesome,
+                                    title = "أذكار وصلاة على النبي ﷺ",
+                                    subtitle = "رسائل متنوعة من الأذكار وأدعية المذاكرة والصلاة على الحبيب ﷺ",
+                                    checked = prefs.dhikrEnabled,
+                                    onCheckedChange = { enabled ->
+                                        StudyNotificationManager.updatePrefs(context) { it.copy(dhikrEnabled = enabled) }
+                                    },
+                                )
+                                NotifToggleRow(
+                                    icon = Icons.Filled.Lightbulb,
+                                    title = "رسائل تحفيزية متنوعة",
+                                    subtitle = "تشجيع مستمر لبداية الجلسة وتصفية المتراكم وتحقيق هدفك",
+                                    checked = prefs.motivationEnabled,
+                                    onCheckedChange = { enabled ->
+                                        StudyNotificationManager.updatePrefs(context) { it.copy(motivationEnabled = enabled) }
+                                    },
+                                )
+                                if (prefs.dhikrEnabled || prefs.motivationEnabled) {
+                                    Text(
+                                        text = "معدل الإرسال الدوري:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(
+                                            listOf(
+                                                30 to "كل 30 د",
+                                                60 to "كل ساعة",
+                                                120 to "كل ساعتين",
+                                                180 to "كل 3 ساعات",
+                                            ),
+                                        ) { (mins, label) ->
+                                            FilterChip(
+                                                selected = prefs.periodicIntervalMinutes == mins,
+                                                onClick = {
+                                                    StudyNotificationManager.updatePrefs(context) {
+                                                        it.copy(periodicIntervalMinutes = mins)
+                                                    }
+                                                },
+                                                label = { Text(label) },
+                                            )
+                                        }
+                                    }
+                                    NotifToggleRow(
+                                        icon = Icons.Filled.NightsStay,
+                                        title = "وضع الهدوء ليلاً (12 ص – 6 ص)",
+                                        subtitle = "إيقاف الإشعارات الدورية أثناء النوم تلقائياً",
+                                        checked = prefs.quietHoursEnabled,
+                                        onCheckedChange = { enabled ->
+                                            StudyNotificationManager.updatePrefs(context) { it.copy(quietHoursEnabled = enabled) }
+                                        },
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (!hasPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                return@OutlinedButton
+                                            }
+                                            val ok = StudyNotificationManager.sendDhikrOrMotivationNow(context)
+                                            onNotify(
+                                                if (ok) "تم إرسال تذكير الآن في شريط الإشعارات!"
+                                                else "تمت إضافة التذكير للقائمة (فعّل إذن الإشعارات).",
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                        shape = RoundedCornerShape(14.dp),
+                                    ) {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("جرّب إشعار أذكار / تحفيز الآن", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         Card(
                             shape = RoundedCornerShape(22.dp),
@@ -643,6 +773,8 @@ private fun NotificationInboxCard(
     onDelete: () -> Unit,
 ) {
     val (icon, tint) = when (item.category) {
+        StudyNotifCategory.DHIKR -> Icons.Filled.AutoAwesome to Color(0xFF0F766E)
+        StudyNotifCategory.MOTIVATION -> Icons.Filled.Lightbulb to Color(0xFFD97706)
         StudyNotifCategory.TASK -> Icons.Filled.Assignment to MaterialTheme.colorScheme.primary
         StudyNotifCategory.SCHEDULE -> Icons.Filled.Event to MaterialTheme.colorScheme.secondary
         StudyNotifCategory.EXAM -> Icons.Filled.School to MaterialTheme.colorScheme.error

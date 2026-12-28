@@ -1190,6 +1190,7 @@ fun LessonListRow(
     isCompleted: Boolean = false,
     progressFraction: Float = 0f,
     isUpNext: Boolean = false,
+    onDelete: (() -> Unit)? = null,
 ) {
     val activeAccent = when {
         isCompleted -> Color(0xFF10B981)
@@ -1299,6 +1300,16 @@ fun LessonListRow(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                    }
+                }
+                if (onDelete != null) {
+                    IconButton(onClick = onDelete) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "حذف الدرس",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
                 Box(

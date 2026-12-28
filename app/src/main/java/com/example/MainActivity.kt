@@ -48,6 +48,10 @@ class MainActivity : ComponentActivity() {
         // Configure Firebase App Check with launch intent before UI or ViewModel creation.
         configureAppCheck(this, intent)
 
+        // Ensure always-on background notifications (dhikr, salawat, motivation & study reminders) are scheduled right away.
+        StudyNotificationManager.ensureInitialized(this)
+        StudyNotificationManager.schedulePeriodicReminders(this)
+
         enableEdgeToEdge()
 
         // حماية الشاشة إجبارية: بنمنع لقطات الشاشة وتسجيلها على كل نوافذ التطبيق طول

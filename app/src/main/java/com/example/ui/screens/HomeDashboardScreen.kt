@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Badge
@@ -127,6 +128,9 @@ fun HomeDashboardScreen(
     unreadNotificationsCount: Int = 0,
     onGoToSupport: () -> Unit = {},
     unreadSupportCount: Int = 0,
+    onGoToAnnouncements: () -> Unit = {},
+    unreadAnnouncementsCount: Int = 0,
+    latestAnnouncementPreview: String? = null,
     onGoToUser: () -> Unit = {},
     onStartFocusForLesson: (BacklogLesson) -> Unit = {},
     onAskAiAboutLesson: (BacklogLesson) -> Unit = {},
@@ -451,6 +455,136 @@ fun HomeDashboardScreen(
                                     onClick = onGoToFocus,
                                     modifier = Modifier.weight(1f).testTag("quick_focus_timer"),
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Official Verified Broadcast Channel Card (WhatsApp-Channels style)
+            item(key = "home_announcements_channel_banner") {
+                val hasUnreadAnn = unreadAnnouncementsCount > 0
+                Surface(
+                    onClick = onGoToAnnouncements,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_announcements_channel_card"),
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color.Transparent,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFF0B3B36), Color(0xFF0F766E), Color(0xFF14B8A6)),
+                                ),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.18f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (hasUnreadAnn) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(containerColor = Color(0xFFEF4444), contentColor = Color.White) {
+                                                Text(unreadAnnouncementsCount.coerceAtMost(99).toString())
+                                            }
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Campaign,
+                                            contentDescription = "قناة الإعلامات الموثقة",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(26.dp),
+                                        )
+                                    }
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Campaign,
+                                        contentDescription = "قناة الإعلامات الموثقة",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Text(
+                                        text = "قناة الإعلامات",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.Verified,
+                                        contentDescription = "قناة رسمية موثقة",
+                                        tint = Color(0xFF38BDF8),
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color.White.copy(alpha = 0.2f),
+                                    ) {
+                                        Text(
+                                            text = if (hasUnreadAnn) "جديد" else "رسمية",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = latestAnnouncementPreview?.takeIf { it.isNotBlank() }
+                                        ?: "أحدث التحديثات والأخبار المهمة — مشترك تلقائياً",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.22f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = "افتح",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
                             }
                         }
                     }

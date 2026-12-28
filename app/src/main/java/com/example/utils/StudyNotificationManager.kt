@@ -30,6 +30,8 @@ import java.util.Calendar
 import java.util.UUID
 
 enum class StudyNotifCategory(val labelAr: String) {
+    DHIKR("أذكار وصلِّ على النبي"),
+    MOTIVATION("تحفيز يومي"),
     TASK("مهام يومية"),
     SCHEDULE("الجدول"),
     EXAM("الامتحان"),
@@ -58,6 +60,10 @@ data class StudyNotificationPrefs(
     val examCountdownEnabled: Boolean = true,
     val streakEnabled: Boolean = true,
     val focusCompleteEnabled: Boolean = true,
+    val dhikrEnabled: Boolean = true,
+    val motivationEnabled: Boolean = true,
+    val periodicIntervalMinutes: Int = 60,
+    val quietHoursEnabled: Boolean = true,
 )
 
 data class StudyDigestSnapshot(
@@ -74,11 +80,14 @@ data class StudyDigestSnapshot(
 )
 
 /**
- * Local Android + In-App Notification Center for daily student tasks, backlog alerts,
- * schedule reminders, focus timer completions, exam countdown milestones, and streak nudges.
+ * Local Android + In-App Notification Center for:
+ * - Always-on periodic Dhikr ("أذكار"), Salawat ("صلِّ على النبي ﷺ"), and varied motivational pings
+ *   that work continuously in the background even when the app is completely closed.
+ * - Daily morning/evening study reminders, backlog alerts, schedule reminders, focus completions,
+ *   exam countdown milestones, and streak nudges.
  *
- * Uses Play-policy-compliant `JobScheduler` (no exact alarm permissions) and respects
- * Android 13+ runtime `POST_NOTIFICATIONS` permission gracefully.
+ * Uses Play-policy-compliant self-rescheduling `AlarmManager.setAndAllowWhileIdle` (no exact-alarm
+ * permission) + persistent `JobScheduler` backup + `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` recovery.
  */
 object StudyNotificationManager {
     private const val PREFS_NAME = "study_notifications_prefs"
@@ -88,20 +97,78 @@ object StudyNotificationManager {
     private const val KEY_LAST_MORNING_DAY = "last_morning_day"
     private const val KEY_LAST_EVENING_DAY = "last_evening_day"
     private const val KEY_LAST_EXAM_MILESTONE = "last_exam_milestone"
-    private const val MAX_INBOX = 40
+    private const val KEY_LAST_PERIODIC_SENT_MS = "last_periodic_sent_ms"
+    private const val KEY_ROTATE_COUNTER = "periodic_rotate_counter"
+    private const val KEY_LAST_SALAWAT_IDX = "last_salawat_idx"
+    private const val KEY_LAST_DHIKR_IDX = "last_dhikr_idx"
+    private const val KEY_LAST_MOTIVATION_IDX = "last_motivation_idx"
+    private const val MAX_INBOX = 60
 
     const val CHANNEL_DAILY = "study_daily_tasks"
     const val CHANNEL_SCHEDULE = "study_schedule"
     const val CHANNEL_ALERTS = "study_alerts"
+    const val CHANNEL_DHIKR = "study_dhikr_motivation"
     const val EXTRA_OPEN_TAB = "extra_open_tab"
     const val ACTION_MORNING_REMINDER = "com.example.action.STUDY_MORNING_REMINDER"
     const val ACTION_EVENING_REMINDER = "com.example.action.STUDY_EVENING_REMINDER"
+    const val ACTION_PERIODIC_DHIKR = "com.example.action.STUDY_PERIODIC_DHIKR"
 
     private const val ALARM_MORNING_REQ = 5501
     private const val ALARM_EVENING_REQ = 5502
+    private const val ALARM_PERIODIC_REQ = 5503
     private const val JOB_ID = 5412
-    private const val CHECK_INTERVAL_MS = 2L * 60L * 60L * 1000L // Every 2 hours backup
+    private const val CHECK_INTERVAL_MS = 30L * 60L * 1000L // Every 30 min persistent backup check
     private val EXAM_MILESTONES = setOf(100L, 60L, 30L, 14L, 7L, 3L, 1L)
+
+    // Curated rich pools so notifications stay uplifting, authentic, and varied.
+    private val SALAWAT_POOL = listOf(
+        "صلِّ على النبي ﷺ" to "اللهم صلِّ وسلّم وبارك على نبينا محمد ﷺ — تذكّر أن من صلى عليّ صلاةً صلى الله عليه بها عشراً.",
+        "عِطر لسانك بالصلاة على الحبيب ﷺ" to "اللهم صلِّ على محمد وعلى آل محمد كما صليت على إبراهيم وعلى آل إبراهيم إنك حميد مجيد.",
+        "دقيقة طمأنينة ﷺ" to "صلِّ على سيدنا محمد ﷺ عشر مرات الآن، يبارك الله لك في وقتك ومذاكرتك.",
+        "نور يومك ﷺ" to "«أكثروا عليّ من الصلاة» — اللهم صلِّ وسلّم على نبينا محمد عدد ما ذكره الذاكرون.",
+        "استراحة مباركة ﷺ" to "خُذ نفساً عميقاً وصلِّ على النبي ﷺ: اللهم صلِّ وسلّم على خير الأنام محمد.",
+        "سبب لتفريج الهم ﷺ" to "قال ﷺ: «إذن تُكفى همّك ويُغفر ذنبك» — صلِّ على النبي محمد ﷺ.",
+        "صلِّ على الحبيب المصطفى ﷺ" to "اللهم صلِّ على سيدنا محمد الفاتح لما أُغلق، وافتح لنا أبواب الفهم والتوفيق.",
+        "بركة في العلم والوقت ﷺ" to "صلِّ على النبي ﷺ قبل أن تكمل درسك القادم، فذكره يشرح الصدر وييسّر الفهم.",
+        "هدية سريعة لقلبك ﷺ" to "اللهم صلِّ وسلّم وزد وبارك على نبينا محمد وعلى آله وصحبه أجمعين.",
+        "اجعل لسانك رطباً ﷺ" to "صلاة على النبي ﷺ الآن تملأ صفحتك نوراً وتجلب لك السكينة في المذاكرة.",
+    )
+
+    private val DHIKR_POOL = listOf(
+        "أذكار سريعة تطمئن القلب" to "سبحان الله • الحمد لله • لا إله إلا الله • الله أكبر — كررها ثلاثاً بيقين.",
+        "استغفار يفتح الأبواب" to "أستغفر الله العظيم الذي لا إله إلا هو الحي القيوم وأتوب إليه.",
+        "دعاء الفهم والحفظ" to "اللهم إني أسألك علماً نافعاً، ورزقاً طيباً، وعملاً متقبلاً، وفهماً سريعاً.",
+        "كنز من كنوز الجنة" to "لا حول ولا قوة إلا بالله العلي العظيم — توكّل على الله في كل خطوة.",
+        "دعاء تيسير الصعب" to "اللهم لا سهل إلا ما جعلته سهلاً، وأنت تجعل الحزن إذا شئت سهلاً.",
+        "دعاء بداية المذاكرة" to "رب اشرح لي صدري ويسّر لي أمري واحلل عقدة من لساني يفقهوا قولي.",
+        "كلمتان خفيفتان على اللسان" to "سبحان الله وبحمده، سبحان الله العظيم — ثقيلتان في الميزان حبيبتان للرحمن.",
+        "دعاء التوفيق والتركيز" to "اللهم افتح عليّ فتوح العارفين، وذكّرني ما نسيت، وعلّمني ما جهلت.",
+        "الذكر المضاعف" to "سبحان الله وبحمده عدد خلقه ورضا نفسه وزنة عرشه ومداد كلماته.",
+        "حسبي الله لا إله إلا هو" to "حسبي الله لا إله إلا هو عليه توكلت وهو رب العرش العظيم — تكفيك ما أهمّك.",
+        "يا حي يا قيوم" to "يا حي يا قيوم برحمتك أستغيث، أصلح لي شأني كله ولا تكلني إلى نفسي طرفة عين.",
+        "تهليل يشرح الصدر" to "لا إله إلا الله وحده لا شريك له، له الملك وله الحمد وهو على كل شيء قدير.",
+        "دعاء استيداع العلم" to "اللهم إني أستودعك ما قرأت وما حفظت وما فهمت فردّه إليّ عند حاجتي إليه.",
+        "سيد الاستغفار بإيجاز" to "رب اغفر لي ولوالديّ وللمؤمنين يوم يقوم الحساب — اللهم وفقنا لما تحب وترضى.",
+    )
+
+    private val MOTIVATION_POOL = listOf(
+        "خطوة صغيرة تصنع فارقاً كبيراً" to "لا تنتظر أن تكون مستعداً 100% — ابدأ الآن بدرس واحد أو 20 دقيقة تركيز فقط.",
+        "أنت أقرب مما تتخيل!" to "كل صفحة تنجزها اليوم تخفف عنك ضغط ليلة الامتحان وتقربك من حلمك.",
+        "التعب يزول والنجاح يبقى" to "تخيّل لحظة ظهور نتيجتك وفرحة أهلك بك — تلك اللحظة تستحق كل مجهود الآن.",
+        "قاعدة الـ 25 دقيقة" to "افتح مؤقت التركيز لجلسة واحدة قصيرة؛ البداية هي أصعب جزء وبعدها ستنطلق!",
+        "لا تقارن نفسك بغيرك" to "نافس نسختك بالأمس: إن أنجزت اليوم أكثر مما أنجزت أمس فأنت في الطريق الصحيح.",
+        "استراحة ذكية لا تعني التوقف" to "اشرب كوب ماء، استنشق هواءً نقياً، ثم عد بتركيز مضاعف لأهم نقطة في درسك.",
+        "حلمك يستحق الاستمرار" to "المتفوق ليس عبقرياً بلا تعب، بل طالب عادي واصل المذاكرة حين توقف الآخرون.",
+        "تراكم قليل ينتهي بخطة" to "اختر أصعب درس مؤجّل الآن واقسمه لنصفين؛ ستتفاجأ كم هو أسهل مما تصورت!",
+        "انضباطك اليوم هو حريتك غداً" to "ساعات المذاكرة الهادئة الآن هي التي تمنحك الثقة الكاملة داخل لجنة الامتحان.",
+        "ثق بقدراتك!" to "تذكّر كل الصعاب التي تجاوزتها من قبل — ما أمامك الآن أسهل بكثير بجهدك وتوكلك على الله.",
+        "التكرار يصنع الإتقان" to "مراجعة 10 دقائق لما ذاكرته بالأمس تثبّت المعلومة أضعاف قراءتها مرة واحدة طويلة.",
+        "ركّز على التقدّم لا الكمال" to "إنجاز 70% من جدولك اليوم أفضل بألف مرة من انتظار خطة مثالية لا تبدأ أبداً.",
+        "استعن بالله ولا تعجز" to "اجعل نيتك طلب العلم النافع، وابذل أقصى ما عندك واترك النتيجة على الكريم.",
+        "مستقبلك يُكتب الآن" to "كل سؤال تحلّه اليوم هو درجة محفوظة بإذن الله في رصيدك يوم الامتحان.",
+        "لا تستسلم للحظة فتور" to "الفتور طبيعي؛ خفّف الوتيرة قليلاً لكن لا تطفئ الشعلة — جلسة خفيفة تحفظ استمرارك!",
+        "أنت قدها وزيادة" to "نفّس عن توترك، نظّم مكتبك لدقيقة، وابدأ بأسهل فقرة لتستعيد حماسك فوراً.",
+    )
 
     private val _prefs = MutableStateFlow(StudyNotificationPrefs())
     val prefs: StateFlow<StudyNotificationPrefs> = _prefs.asStateFlow()
@@ -178,7 +245,14 @@ object StudyNotificationManager {
         ).apply {
             description = "إشعار انتهاء مؤقت التركيز والعد التنازلي للامتحان"
         }
-        mgr.createNotificationChannels(listOf(daily, schedule, alerts))
+        val dhikr = NotificationChannel(
+            CHANNEL_DHIKR,
+            "أذكار وصلِّ على النبي وتحفيز",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "تذكيرات دورية بالأذكار والصلاة على النبي ﷺ ورسائل تحفيزية متنوعة للمذاكرة"
+        }
+        mgr.createNotificationChannels(listOf(daily, schedule, alerts, dhikr))
     }
 
     fun updatePrefs(context: Context, transform: (StudyNotificationPrefs) -> StudyNotificationPrefs) {
@@ -197,7 +271,6 @@ object StudyNotificationManager {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_DIGEST_JSON, encodeDigest(snapshot).toString())
             .apply()
-        // Keep a fresh daily task card inside the in-app inbox once per day.
         maybeSeedDailyInAppDigest(context, snapshot)
     }
 
@@ -291,7 +364,12 @@ object StudyNotificationManager {
             val smallIconRes = R.mipmap.ic_launcher
             val notification = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(smallIconRes)
-                .setColor(0xFF3730A3.toInt())
+                .setColor(
+                    when (channelId) {
+                        CHANNEL_DHIKR -> 0xFF0F766E.toInt()
+                        else -> 0xFF3730A3.toInt()
+                    },
+                )
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -309,6 +387,74 @@ object StudyNotificationManager {
             NotificationManagerCompat.from(context).notify(notifId, notification)
             true
         }.getOrDefault(false)
+    }
+
+    private fun pickNextRotatingMessage(context: Context, allowDhikr: Boolean, allowMotivation: Boolean): Triple<StudyNotifCategory, String, String>? {
+        val kinds = buildList {
+            if (allowDhikr) {
+                add("SALAWAT")
+                add("DHIKR")
+            }
+            if (allowMotivation) {
+                add("MOTIVATION")
+            }
+        }
+        if (kinds.isEmpty()) return null
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val counter = sp.getInt(KEY_ROTATE_COUNTER, 0)
+        val chosenKind = kinds[counter % kinds.size]
+        val editor = sp.edit().putInt(KEY_ROTATE_COUNTER, counter + 1)
+
+        return when (chosenKind) {
+            "SALAWAT" -> {
+                val lastIdx = sp.getInt(KEY_LAST_SALAWAT_IDX, -1)
+                val nextIdx = pickNonRepeatingIndex(SALAWAT_POOL.size, lastIdx)
+                editor.putInt(KEY_LAST_SALAWAT_IDX, nextIdx).apply()
+                val (t, b) = SALAWAT_POOL[nextIdx]
+                Triple(StudyNotifCategory.DHIKR, t, b)
+            }
+            "DHIKR" -> {
+                val lastIdx = sp.getInt(KEY_LAST_DHIKR_IDX, -1)
+                val nextIdx = pickNonRepeatingIndex(DHIKR_POOL.size, lastIdx)
+                editor.putInt(KEY_LAST_DHIKR_IDX, nextIdx).apply()
+                val (t, b) = DHIKR_POOL[nextIdx]
+                Triple(StudyNotifCategory.DHIKR, t, b)
+            }
+            else -> {
+                val lastIdx = sp.getInt(KEY_LAST_MOTIVATION_IDX, -1)
+                val nextIdx = pickNonRepeatingIndex(MOTIVATION_POOL.size, lastIdx)
+                editor.putInt(KEY_LAST_MOTIVATION_IDX, nextIdx).apply()
+                val (t, b) = MOTIVATION_POOL[nextIdx]
+                Triple(StudyNotifCategory.MOTIVATION, t, b)
+            }
+        }
+    }
+
+    private fun pickNonRepeatingIndex(size: Int, lastIdx: Int): Int {
+        if (size <= 1) return 0
+        val offset = 1 + ((System.currentTimeMillis() / 17L).toInt().and(0x7fffffff) % (size - 1))
+        return ((lastIdx.coerceAtLeast(0)) + offset) % size
+    }
+
+    fun sendDhikrOrMotivationNow(context: Context): Boolean {
+        ensureInitialized(context)
+        val p = _prefs.value
+        val picked = pickNextRotatingMessage(
+            context = context,
+            allowDhikr = p.dhikrEnabled || (!p.dhikrEnabled && !p.motivationEnabled),
+            allowMotivation = p.motivationEnabled || (!p.dhikrEnabled && !p.motivationEnabled),
+        ) ?: return false
+        val (cat, title, body) = picked
+        val target = if (cat == StudyNotifCategory.MOTIVATION) "FOCUS" else "HOME"
+        addInboxItem(context, title, body, cat, target)
+        return postSystemNotification(
+            context = context,
+            channelId = CHANNEL_DHIKR,
+            notifId = 6200 + (System.currentTimeMillis() % 5).toInt(),
+            title = title,
+            body = body,
+            targetTabName = target,
+        )
     }
 
     fun notifyFocusComplete(context: Context, subject: String, minutes: Long) {
@@ -347,7 +493,7 @@ object StudyNotificationManager {
     fun sendTestNotification(context: Context): Boolean {
         ensureInitialized(context)
         val title = "إشعارات التطبيق تعمل بنجاح"
-        val body = "سنذكّرك يومياً بمهامك الدراسية وحصص جدولك ومؤقت التركيز والعد التنازلي للامتحان."
+        val body = "سيصلك باستمرار تذكير بالأذكار والصلاة على النبي ﷺ ورسائل تحفيزية ومهامك الدراسية حتى والتطبيق مغلق."
         addInboxItem(context, title, body, StudyNotifCategory.SYSTEM, "HOME")
         return postSystemNotification(
             context = context,
@@ -384,12 +530,17 @@ object StudyNotificationManager {
         return "مراجعة المساء لمذاكرتك" to body
     }
 
-    /** Schedules Doze-safe daily alarms (no exact-alarm permission) plus periodic JobScheduler backup. */
+    /**
+     * Schedules always-on Doze-safe alarms (daily morning/evening + periodic Dhikr/Salawat/Motivation)
+     * plus a persistent `JobScheduler` backup so reminders keep arriving even after closing the app
+     * or rebooting the device.
+     */
     fun schedulePeriodicReminders(context: Context) {
         ensureInitialized(context)
         val app = context.applicationContext
         val p = _prefs.value
         scheduleDailyAlarms(app, p)
+        scheduleNextPeriodicDhikrAlarm(app, p)
         runCatching {
             val scheduler = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
             if (scheduler.getPendingJob(JOB_ID) != null) return
@@ -420,6 +571,39 @@ object StudyNotificationManager {
             hourOfDay = prefs.eveningHour,
             enabled = prefs.eveningEnabled || prefs.streakEnabled,
         )
+    }
+
+    private fun scheduleNextPeriodicDhikrAlarm(context: Context, prefs: StudyNotificationPrefs) {
+        val alarmMgr = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val intent = Intent(context, StudyReminderReceiver::class.java).apply {
+            action = ACTION_PERIODIC_DHIKR
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            ALARM_PERIODIC_REQ,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        if (!prefs.dhikrEnabled && !prefs.motivationEnabled) {
+            alarmMgr.cancel(pi)
+            return
+        }
+        val intervalMs = prefs.periodicIntervalMinutes.coerceIn(15, 360) * 60_000L
+        var triggerAtMs = System.currentTimeMillis() + intervalMs
+        if (prefs.quietHoursEnabled) {
+            val cal = Calendar.getInstance().apply { timeInMillis = triggerAtMs }
+            val hr = cal.get(Calendar.HOUR_OF_DAY)
+            if (hr in 0..5) {
+                cal.set(Calendar.HOUR_OF_DAY, 6)
+                cal.set(Calendar.MINUTE, 15)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+                triggerAtMs = cal.timeInMillis
+            }
+        }
+        runCatching {
+            alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+        }
     }
 
     private fun scheduleSingleWindowAlarm(
@@ -464,8 +648,32 @@ object StudyNotificationManager {
         val p = _prefs.value
         val d = _digest.value
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val nowMs = System.currentTimeMillis()
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val today = todayKey()
+        val isQuietNow = p.quietHoursEnabled && hour in 0..5
+
+        // 0. Periodic Dhikr / Salawat / Motivation reminder (works completely offline & closed!)
+        if ((p.dhikrEnabled || p.motivationEnabled) && !isQuietNow) {
+            val intervalMs = p.periodicIntervalMinutes.coerceIn(15, 360) * 60_000L
+            val lastSent = sp.getLong(KEY_LAST_PERIODIC_SENT_MS, 0L)
+            val isDue = forcedAction == ACTION_PERIODIC_DHIKR || (nowMs - lastSent) >= (intervalMs - 90_000L)
+            if (isDue) {
+                pickNextRotatingMessage(context, p.dhikrEnabled, p.motivationEnabled)?.let { (cat, title, body) ->
+                    val target = if (cat == StudyNotifCategory.MOTIVATION) "FOCUS" else "HOME"
+                    addInboxItem(context, title, body, cat, target)
+                    postSystemNotification(
+                        context = context,
+                        channelId = CHANNEL_DHIKR,
+                        notifId = 6200,
+                        title = title,
+                        body = body,
+                        targetTabName = target,
+                    )
+                    sp.edit().putLong(KEY_LAST_PERIODIC_SENT_MS, nowMs).apply()
+                }
+            }
+        }
 
         // 1. Morning daily tasks + backlog reminder
         val morningDue = forcedAction == ACTION_MORNING_REMINDER || hour in p.morningHour..(p.morningHour + 4)
@@ -528,10 +736,18 @@ object StudyNotificationManager {
             val action = intent?.action ?: return
             val app = context.applicationContext
             when (action) {
-                Intent.ACTION_BOOT_COMPLETED -> schedulePeriodicReminders(app)
-                ACTION_MORNING_REMINDER, ACTION_EVENING_REMINDER -> {
+                Intent.ACTION_BOOT_COMPLETED,
+                Intent.ACTION_MY_PACKAGE_REPLACED,
+                Intent.ACTION_TIME_CHANGED,
+                Intent.ACTION_TIMEZONE_CHANGED,
+                -> schedulePeriodicReminders(app)
+
+                ACTION_MORNING_REMINDER,
+                ACTION_EVENING_REMINDER,
+                ACTION_PERIODIC_DHIKR,
+                -> {
                     evaluateAndDispatchDueReminders(app, forcedAction = action)
-                    schedulePeriodicReminders(app) // Re-arm next day's window
+                    schedulePeriodicReminders(app)
                 }
             }
         }
@@ -541,7 +757,10 @@ object StudyNotificationManager {
         override fun onStartJob(params: JobParameters?): Boolean {
             val app = applicationContext
             Thread {
-                runCatching { evaluateAndDispatchDueReminders(app) }
+                runCatching {
+                    evaluateAndDispatchDueReminders(app)
+                    schedulePeriodicReminders(app)
+                }
                 jobFinished(params, false)
             }.start()
             return true
@@ -571,6 +790,10 @@ object StudyNotificationManager {
         put("examCountdownEnabled", p.examCountdownEnabled)
         put("streakEnabled", p.streakEnabled)
         put("focusCompleteEnabled", p.focusCompleteEnabled)
+        put("dhikrEnabled", p.dhikrEnabled)
+        put("motivationEnabled", p.motivationEnabled)
+        put("periodicIntervalMinutes", p.periodicIntervalMinutes)
+        put("quietHoursEnabled", p.quietHoursEnabled)
     }
 
     private fun decodePrefs(raw: String?): StudyNotificationPrefs {
@@ -587,6 +810,10 @@ object StudyNotificationManager {
                 examCountdownEnabled = j.optBoolean("examCountdownEnabled", true),
                 streakEnabled = j.optBoolean("streakEnabled", true),
                 focusCompleteEnabled = j.optBoolean("focusCompleteEnabled", true),
+                dhikrEnabled = j.optBoolean("dhikrEnabled", true),
+                motivationEnabled = j.optBoolean("motivationEnabled", true),
+                periodicIntervalMinutes = j.optInt("periodicIntervalMinutes", 60).coerceIn(15, 360),
+                quietHoursEnabled = j.optBoolean("quietHoursEnabled", true),
             )
         }.getOrDefault(StudyNotificationPrefs())
     }

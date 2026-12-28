@@ -207,6 +207,7 @@ fun ControlPanelScreen(
     onMoveUnit: (VideoUnit, Boolean) -> Unit = { _, _ -> },
     onMoveLesson: (StudyVideo, Boolean) -> Unit = { _, _ -> },
     onMoveLessonToUnit: (StudyVideo, String?) -> Unit = { _, _ -> },
+    onDeleteVideo: (StudyVideo) -> Unit = {},
     onAddLessonToUnit: (VideoCourse, VideoUnit, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onUploadLessonToUnit: (VideoCourse, VideoUnit, String, Context, Uri, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onAddCourseAttachmentUrl: (VideoCourse, String, String) -> Unit = { _, _, _ -> },
@@ -311,6 +312,7 @@ fun ControlPanelScreen(
             onMoveUnit = onMoveUnit,
             onMoveLesson = onMoveLesson,
             onMoveLessonToUnit = onMoveLessonToUnit,
+            onDeleteLesson = onDeleteVideo,
             onAddLessonToUnit = onAddLessonToUnit,
             onUploadLessonToUnit = { course, unit, title, uri, name, mime, duration ->
                 onUploadLessonToUnit(course, unit, title, context, uri, name, mime, duration)

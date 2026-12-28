@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QuestionAnswer
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -115,6 +116,8 @@ fun ForumScreen(
     blobRepository: FileBlobRepository? = null,
     autoDownloadMedia: Boolean = true,
     onOpenSettings: (() -> Unit)? = null,
+    onOpenAnnouncements: () -> Unit = {},
+    unreadAnnouncementsCount: Int = 0,
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     var pendingReport by remember { mutableStateOf<PendingReport?>(null) }
@@ -187,6 +190,64 @@ fun ForumScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = Color.White.copy(alpha = 0.88f),
                     )
+                }
+            }
+
+            // Compact entry strip to the verified Announcements broadcast channel
+            Surface(
+                onClick = onOpenAnnouncements,
+                color = Color(0xFF0F766E).copy(alpha = 0.1f),
+                border = BorderStroke(1.dp, Color(0xFF0F766E).copy(alpha = 0.28f)),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Campaign,
+                        contentDescription = null,
+                        tint = Color(0xFF0F766E),
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "قناة الإعلامات الرسمية",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.Verified,
+                        contentDescription = "موثقة",
+                        tint = Color(0xFF38BDF8),
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (unreadAnnouncementsCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFFEF4444),
+                        ) {
+                            Text(
+                                text = "${unreadAnnouncementsCount.coerceAtMost(99)} جديد",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "فتح",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF0F766E),
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
 

@@ -81,6 +81,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.data.AiHistoryRepository
 import com.example.data.AiRepository
+import com.example.data.AnnouncementsRepository
 import com.example.data.AppRepository
 import com.example.data.BookSource
 import com.example.data.CommunityRepository
@@ -99,6 +100,7 @@ import com.example.data.UserRole
 import com.example.data.VideoRepository
 import com.example.ui.auth.signOutFromGoogle
 import com.example.ui.screens.AiTutorScreen
+import com.example.ui.screens.AnnouncementsChannelScreen
 import com.example.ui.screens.BacklogScreen
 import com.example.ui.screens.CompetitionsScreen
 import com.example.ui.screens.ControlPanelScreen
@@ -117,6 +119,7 @@ import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VideosScreen
 import com.example.ui.whiteboard.WhiteboardScreen
 import com.example.ui.viewmodel.AiViewModel
+import com.example.ui.viewmodel.AnnouncementsViewModel
 import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.ChallengeViewModel
 import com.example.ui.viewmodel.CompetitionViewModel
@@ -127,6 +130,8 @@ import com.example.ui.viewmodel.VideoViewModel
 import com.example.update.AppUpdater
 import com.example.update.UpdateInfo
 import com.example.utils.AppPreferences
+import com.example.utils.FocusTimerService
+import com.example.utils.FocusTimerStore
 import com.example.utils.SafeUrl
 import com.example.utils.VideoSubjectsStore
 import com.example.utils.StudyDigestSnapshot
@@ -327,6 +332,32 @@ fun AppRoot(
     val activeSupportConv by supportViewModel.activeUserConversation.collectAsStateWithLifecycle()
     val unreadSupportForUser = if (activeSupportConv?.unreadByUser == true) 1 else 0
 
+    val announcementsViewModel: AnnouncementsViewModel = viewModel(
+        key = "ann_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                AnnouncementsViewModel(
+                    repository = AnnouncementsRepository(db),
+                    onNotify = { msg -> mainViewModel.showMessage(msg) },
+                )
+            }
+        },
+    )
+    LaunchedEffect(currentUserId) {
+        announcementsViewModel.start(context)
+    }
+    val announcementsPostsState by announcementsViewModel.postsState.collectAsStateWithLifecycle()
+    val unreadAnnouncementsCount by announcementsViewModel.unreadCount.collectAsStateWithLifecycle()
+    val latestAnnouncementPreview = remember(announcementsPostsState) {
+        val latest = (announcementsPostsState as? UiState.Success)?.data?.firstOrNull()
+        latest?.text?.ifBlank { latest.attachmentName.orEmpty().ifBlank { "مرفق جديد" } }
+    }
+
     val aiViewModel: AiViewModel = viewModel(
         key = "ai_$currentUserId",
         factory = viewModelFactory {
@@ -449,9 +480,13 @@ fun AppRoot(
     val notifInbox by StudyNotificationManager.inbox.collectAsStateWithLifecycle()
     val unreadNotifCount = notifInbox.count { !it.isRead }
 
-    LaunchedEffect(context) {
+    LaunchedEffect(context, currentUserId) {
         StudyNotificationManager.ensureInitialized(context)
         StudyNotificationManager.schedulePeriodicReminders(context)
+        FocusTimerService.syncOnAppForeground(context)
+        FocusTimerStore.consumePendingSessionLog(context)?.let { (subj, mins, title) ->
+            mainViewModel.logStudySession(subj, mins, title)
+        }
     }
 
     LaunchedEffect(profile, lessons, schedules, sessions) {
@@ -497,6 +532,7 @@ fun AppRoot(
     var showSavedItems by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
     var showSupportCenter by remember { mutableStateOf(false) }
+    var showAnnouncements by remember { mutableStateOf(false) }
     var supportInitialTab by remember { mutableIntStateOf(0) }
     val openDirectSupport: () -> Unit = {
         supportInitialTab = if (unreadSupportForUser > 0) 1 else 0
@@ -510,6 +546,22 @@ fun AppRoot(
     // لو التطبيق فتح قبل نص الليل وفضل مفتوح بعده، الخطة تتبع اليوم الجديد.
     LaunchedEffect(currentTab) {
         if (currentTab == AppTab.SCHEDULE) mainViewModel.refreshPlanDay()
+    }
+
+    // قناة الإعلامات الرسمية الموثقة (بث إعلانات الإدارة مع التفاعل والتعليقات).
+    if (showAnnouncements) {
+        AnnouncementsChannelScreen(
+            viewModel = announcementsViewModel,
+            currentUserId = currentUserId,
+            currentUserName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+            currentUserTrack = profile?.studentTrack ?: "علمي علوم",
+            currentUserRole = callerRole,
+            isAdmin = isAdmin,
+            blobRepository = fileBlobRepository,
+            onNotify = { mainViewModel.showMessage(it) },
+            onClose = { showAnnouncements = false },
+        )
+        return
     }
 
     // مركز الدعم الفني المباشر (المساعد الذكي + رسائل مباشرة مع الفريق البشري) — شاشة كاملة فوق التطبيق.
@@ -724,6 +776,9 @@ fun AppRoot(
                 unreadNotificationsCount = unreadNotifCount,
                 onGoToSupport = openDirectSupport,
                 unreadSupportCount = unreadSupportForUser,
+                onGoToAnnouncements = { showAnnouncements = true },
+                unreadAnnouncementsCount = unreadAnnouncementsCount,
+                latestAnnouncementPreview = latestAnnouncementPreview,
                 onGoToUser = { currentTab = AppTab.USER },
                 onStartFocusForLesson = { lesson ->
                     prefilledSubject = lesson.subject
@@ -1048,6 +1103,8 @@ fun AppRoot(
                 blobRepository = fileBlobRepository,
                 autoDownloadMedia = appSettings.autoDownloadForumMedia,
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
+                onOpenAnnouncements = { showAnnouncements = true },
+                unreadAnnouncementsCount = unreadAnnouncementsCount,
             )
 
             AppTab.COMPETITIONS -> CompetitionsScreen(
@@ -1129,7 +1186,6 @@ fun AppRoot(
                 initialLessonTitle = prefilledTopic,
                 onCompleteSession = { subj, mins, title ->
                     mainViewModel.logStudySession(subj, mins, title)
-                    StudyNotificationManager.notifyFocusComplete(context, subj, mins)
                 },
             )
 
@@ -1155,6 +1211,7 @@ fun AppRoot(
                 onMoveUnit = { unit, up -> videoViewModel.moveUnit(unit, up) },
                 onMoveLesson = { video, up -> videoViewModel.moveLesson(video, up) },
                 onMoveLessonToUnit = { video, unitId -> videoViewModel.moveLessonToUnit(video, unitId) },
+                onDeleteVideo = { video -> videoViewModel.deleteVideo(video) },
                 onAddLessonToUnit = { course, unit, title, url, duration ->
                     videoViewModel.addLessonToUnit(course, unit, title, url, duration)
                 },

@@ -1221,6 +1221,9 @@ fun VideosScreen(
                                                         progressFraction = progress?.progressFraction ?: 0f,
                                                         isUpNext = nextLesson?.id == video.id,
                                                         onClick = { activeVideo = video },
+                                                        onDelete = if (isAdmin || video.createdBy == currentUserId) {
+                                                            { pendingDeleteVideo = video }
+                                                        } else null,
                                                     )
                                                 }
                                             }
@@ -1391,6 +1394,7 @@ fun VideosScreen(
             onMoveUnit = onMoveUnit,
             onMoveLesson = onMoveLesson,
             onMoveLessonToUnit = onMoveLessonToUnit,
+            onDeleteLesson = onDeleteVideo,
             onAddLessonToUnit = onAddLessonToUnit,
             onUploadLessonToUnit = { targetCourse, targetUnit, title, uri, displayName, mime, duration ->
                 onAddUploadedLessonToUnit(targetCourse, targetUnit, title, context, uri, displayName, mime, duration)
