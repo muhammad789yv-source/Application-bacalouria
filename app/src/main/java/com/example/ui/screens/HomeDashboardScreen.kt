@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.AddTask
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Draw
@@ -42,34 +44,28 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.filled.WorkspacePremium
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,22 +80,18 @@ import com.example.data.ScheduleItem
 import com.example.data.ScheduleStatus
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.ui.components.AquaAmbientBackdrop
+import com.example.ui.components.AquaGlassCard
+import com.example.ui.components.AquaGlassIconBox
+import com.example.ui.components.AquaHeroWaveOverlay
 import com.example.ui.components.AuthorAvatarCircle
 import com.example.ui.components.DeveloperSponsorCard
 import com.example.ui.components.LiveCloudBadge
-import com.example.ui.components.ProgressRing
-import com.example.ui.theme.HeroAccentGlow
-import com.example.ui.theme.HeroGoldRing
-import com.example.ui.theme.HeroGradientEnd
-import com.example.ui.theme.HeroGradientMid
-import com.example.ui.theme.HeroGradientStart
-import com.example.ui.theme.PriorityHigh
-import com.example.ui.theme.PriorityHighBg
-import com.example.ui.theme.PriorityLow
-import com.example.ui.theme.PriorityLowBg
-import com.example.ui.theme.PriorityMedium
-import com.example.ui.theme.PriorityMediumBg
+import com.example.ui.components.rememberAquaGlassColors
+import com.example.utils.SavedItemsStore
 import com.example.utils.currentEpochDay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.max
 
 @Composable
@@ -135,10 +127,18 @@ fun HomeDashboardScreen(
     onStartFocusForLesson: (BacklogLesson) -> Unit = {},
     onAskAiAboutLesson: (BacklogLesson) -> Unit = {},
 ) {
+    val aqua = rememberAquaGlassColors()
+    val context = LocalContext.current
+
     val profile = (profileState as? UiState.Success)?.data
     val lessons = (lessonsState as? UiState.Success)?.data.orEmpty()
     val schedules = (schedulesState as? UiState.Success)?.data.orEmpty()
     val liveConfig = (liveConfigState as? UiState.Success)?.data ?: LiveAppConfig()
+
+    var savedItemsCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        savedItemsCount = withContext(Dispatchers.IO) { SavedItemsStore.load(context).size }
+    }
 
     val totalLessons = lessons.size
     val completedLessons = lessons.count { it.statusEnum == LessonStatus.COMPLETED }
@@ -160,11 +160,11 @@ fun HomeDashboardScreen(
     val requiredPerDayMinutes = pendingMinutes.toDouble() / max(1L, examDaysLeft).toDouble()
     val pressureRatio = (requiredPerDayMinutes / dailyGoalMinutes.toDouble()).toFloat()
 
-    val (pressureLabel, pressureTint, pressureBg, pressureAdvice) = when {
-        pendingLessons == 0 -> Quad("ممتاز", PriorityLow, PriorityLowBg, "لا يوجد متراكم — واصل المراجعة الهادئة والاختبارات السريعة.")
-        pressureRatio <= 0.45f && highPriorityPending <= 2 -> Quad("مريح", PriorityLow, PriorityLowBg, "تحتاج نحو ${max(1, requiredPerDayMinutes.toInt())} د/يوم لإنهاء المتراكم بأمان.")
-        pressureRatio <= 0.85f && highPriorityPending <= 4 -> Quad("متوسط", PriorityMedium, PriorityMediumBg, "ركّز على الدروس ذات الأولوية القصوى في جدولك.")
-        else -> Quad("ضغط عالٍ", PriorityHigh, PriorityHighBg, "جرّب توليد خطة إنقاذ فورية من المعلم الذكي.")
+    val (pressureLabel, pressureColor, pressureAdvice) = when {
+        pendingLessons == 0 -> Triple("ممتاز", aqua.accentMint, "صفّرت المتراكم — استمر في المراجعة الهادئة والاختبارات السريعة.")
+        pressureRatio <= 0.45f && highPriorityPending <= 2 -> Triple("مريح", aqua.accentMint, "تحتاج نحو ${max(1, requiredPerDayMinutes.toInt())} د/يوم لإنهاء المتراكم بأمان.")
+        pressureRatio <= 0.85f && highPriorityPending <= 4 -> Triple("متوسط", aqua.accentGold, "ركّز اليوم على الدروس ذات الأولوية القصوى في جدولك.")
+        else -> Triple("ضغط عالٍ", aqua.accentCoral, "جرّب توليد خطة إنقاذ فورية من المعلم الذكي.")
     }
 
     val doneScheduleCount = schedules.count { it.statusEnum == ScheduleStatus.DONE }
@@ -201,47 +201,63 @@ fun HomeDashboardScreen(
             ),
         )
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    AquaAmbientBackdrop(
+        colors = aqua,
+        modifier = Modifier.fillMaxSize(),
+    ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .align(Alignment.TopCenter),
-            contentPadding = PaddingValues(bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(bottom = 104.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Sleek Curved Indigo Gradient Hero + Overlapping Quick-Action Dock
+            // Showpiece Aquatic Liquid-Ocean Hero Deck + Overlapping Frosted Glass Quick Dock
             item {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .shadow(
+                                elevation = 18.dp,
+                                shape = RoundedCornerShape(32.dp),
+                                ambientColor = Color(0xFF0284C7).copy(alpha = 0.28f),
+                                spotColor = Color(0xFF0C4A6E).copy(alpha = 0.32f),
+                            )
+                            .clip(RoundedCornerShape(32.dp))
                             .background(
                                 Brush.linearGradient(
-                                    colors = listOf(HeroGradientStart, HeroGradientMid, HeroGradientEnd),
+                                    colors = if (aqua.isDark) {
+                                        listOf(Color(0xFF05243A), Color(0xFF073B57), Color(0xFF0A4D5A))
+                                    } else {
+                                        listOf(Color(0xFF063759), Color(0xFF026AA2), Color(0xFF0D9488))
+                                    },
                                 ),
                             )
-                            .drawBehind {
-                                drawCircle(
-                                    color = HeroAccentGlow.copy(alpha = 0.2f),
-                                    radius = size.width * 0.34f,
-                                    center = Offset(size.width * 0.1f, size.height * 0.18f),
-                                )
-                                drawCircle(
-                                    color = Color.White.copy(alpha = 0.08f),
-                                    radius = size.width * 0.26f,
-                                    center = Offset(size.width * 0.92f, size.height * 0.85f),
-                                )
-                            },
+                            .border(
+                                width = 1.2.dp,
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.48f),
+                                        Color(0xFF7DD3FC).copy(alpha = 0.14f),
+                                        Color.White.copy(alpha = 0.24f),
+                                    ),
+                                ),
+                                shape = RoundedCornerShape(32.dp),
+                            ),
                     ) {
+                        // Animated caustic waves inside the hero ocean deck
+                        AquaHeroWaveOverlay(modifier = Modifier.matchParentSize())
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 46.dp),
+                                .padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 50.dp),
+                            verticalArrangement = Arrangement.spacedBy(20.dp),
                         ) {
-                            // Top bar: Greeting + Cloud Badge
+                            // Top Bar: Profile + Cloud Badge + Frosted Actions
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -250,91 +266,75 @@ fun HomeDashboardScreen(
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(16.dp))
                                         .clickable(onClick = onGoToUser)
                                         .padding(end = 6.dp, top = 2.dp, bottom = 2.dp)
                                         .testTag("home_user_avatar_button"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.White.copy(alpha = 0.2f),
-                                        border = BorderStroke(1.5.dp, HeroGoldRing),
-                                        modifier = Modifier.size(44.dp),
+                                    Box(
+                                        modifier = Modifier
+                                            .size(46.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.18f))
+                                            .border(1.8.dp, Color(0xFF7DD3FC), CircleShape),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            AuthorAvatarCircle(
-                                                name = profile?.displayName ?: "طالب",
-                                                size = 38.dp,
-                                            )
-                                        }
+                                        AuthorAvatarCircle(
+                                            name = profile?.displayName ?: "طالب",
+                                            size = 38.dp,
+                                        )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "مرحباً، ${profile?.displayName ?: "طالب البكالوريا"}",
-                                            style = MaterialTheme.typography.titleLarge,
+                                            text = "أهلاً، ${profile?.displayName ?: "طالب البكالوريا"}",
+                                            style = MaterialTheme.typography.titleMedium,
                                             color = Color.White,
-                                            fontWeight = FontWeight.Bold,
+                                            fontWeight = FontWeight.ExtraBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = if (isPrimaryOwner) "المالك الأساسي • عرض ملفك" else (profile?.studentTrack ?: "علمي علوم"),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.88f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    LiveCloudBadge(
-                                        configVersion = liveConfig.configVersion,
-                                        onDarkSurface = true,
-                                        modifier = Modifier
-                                            .clickable(onClick = onGoToControlPanel)
-                                            .testTag("live_cloud_badge"),
-                                    )
-                                    IconButton(
-                                        onClick = onGoToNotifications,
-                                        modifier = Modifier.testTag("home_notifications_button"),
-                                    ) {
-                                        if (unreadNotificationsCount > 0) {
-                                            BadgedBox(badge = { Badge { Text(unreadNotificationsCount.coerceAtMost(9).toString()) } }) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Notifications,
-                                                    contentDescription = "إشعارات المهام اليومية",
-                                                    tint = Color.White,
-                                                )
-                                            }
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Filled.Notifications,
-                                                contentDescription = "إشعارات المهام اليومية",
-                                                tint = Color.White,
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = if (isPrimaryOwner) "المالك الأساسي" else (profile?.studentTrack ?: "علمي علوم"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFBAE6FD),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            LiveCloudBadge(
+                                                configVersion = liveConfig.configVersion,
+                                                onDarkSurface = true,
+                                                modifier = Modifier
+                                                    .clickable(onClick = onGoToControlPanel)
+                                                    .testTag("live_cloud_badge"),
                                             )
                                         }
                                     }
-                                    IconButton(
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AquaTopIconButton(
+                                        icon = Icons.Filled.Notifications,
+                                        contentDescription = "إشعارات المهام اليومية",
+                                        badgeCount = unreadNotificationsCount,
+                                        onClick = onGoToNotifications,
+                                        testTag = "home_notifications_button",
+                                    )
+                                    AquaTopIconButton(
+                                        icon = Icons.Filled.Settings,
+                                        contentDescription = "إعدادات التطبيق والأذونات",
                                         onClick = onGoToSettings,
-                                        modifier = Modifier.testTag("home_settings_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Settings,
-                                            contentDescription = "إعدادات التطبيق والأذونات",
-                                            tint = Color.White,
-                                        )
-                                    }
+                                        testTag = "home_settings_button",
+                                    )
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(22.dp))
-
-                            // Hero Metrics Row + Animated Progress Ring
+                            // Centerpiece Metrics + Glowing Mastery Gauge
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -342,116 +342,123 @@ fun HomeDashboardScreen(
                             ) {
                                 Column(
                                     modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = Color.White.copy(alpha = 0.16f),
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = "⏳ متبقي $examDaysLeft يوم على الامتحانات",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color.White.copy(alpha = 0.16f),
+                                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.28f)),
+                                        ) {
+                                            Text(
+                                                text = "متبقي $examDaysLeft يوم",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = pressureColor.copy(alpha = 0.26f),
+                                            border = BorderStroke(0.8.dp, pressureColor.copy(alpha = 0.55f)),
+                                        ) {
+                                            Text(
+                                                text = pressureLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            )
+                                        }
                                     }
+
                                     Text(
                                         text = if (pendingLessons == 0 && totalLessons > 0) {
-                                            "أتممت كل دروسك!"
+                                            "أتممت كل دروسك"
                                         } else {
-                                            "$pendingLessons دروس متراكمة"
+                                            "$pendingLessons دروس متبقية"
                                         },
-                                        style = MaterialTheme.typography.displayMedium,
+                                        style = MaterialTheme.typography.headlineLarge,
                                         color = Color.White,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.ExtraBold,
                                     )
+
                                     Text(
                                         text = if (pendingMinutes > 0) {
-                                            "تحتاج تقريباً ${pendingMinutes / 60} س ${pendingMinutes % 60} د لإنهائها"
+                                            "نحو ${pendingMinutes / 60} س ${pendingMinutes % 60} د لإنهائها بتركيز"
                                         } else {
-                                            "أضف دروسك أو ابدأ اختباراً سريعاً بالذكاء الاصطناعي"
+                                            "أضف دروسك المتراكمة أو ابدأ جلسة تركيز الآن"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color.White.copy(alpha = 0.86f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
 
-                                Spacer(modifier = Modifier.size(12.dp))
+                                Spacer(Modifier.width(10.dp))
 
-                                ProgressRing(
+                                AquaMasteryGauge(
                                     progress = completionFraction,
-                                    size = 94.dp,
-                                    strokeWidth = 9.dp,
-                                    trackColor = Color.White.copy(alpha = 0.18f),
-                                    progressColor = HeroGoldRing,
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(
-                                            text = "${(completionFraction * 100).toInt()}%",
-                                            style = MaterialTheme.typography.headlineMedium,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        Text(
-                                            text = "منجز",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White.copy(alpha = 0.85f),
-                                        )
-                                    }
-                                }
+                                    size = 112.dp,
+                                )
                             }
                         }
                     }
 
-                    // Overlapping Sleek Quick Action Dock
-                    Surface(
+                    // Overlapping Frosted Liquid-Glass Quick Dock
+                    AquaGlassCard(
+                        colors = aqua,
+                        strong = true,
+                        shape = RoundedCornerShape(26.dp),
+                        elevation = 14.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .offset(y = (-28).dp),
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = 6.dp,
+                            .padding(horizontal = 24.dp)
+                            .offset(y = (-36).dp),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 14.dp),
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                         ) {
-                            QuickDockButton(
+                            AquaDockPod(
                                 icon = Icons.Filled.AddTask,
                                 label = "المتراكم",
-                                tint = MaterialTheme.colorScheme.primary,
-                                bg = MaterialTheme.colorScheme.primaryContainer,
+                                accent = aqua.accentOcean,
+                                aqua = aqua,
                                 onClick = onGoToBacklog,
                                 modifier = Modifier.weight(1f).testTag("quick_add_backlog"),
                             )
-                            QuickDockButton(
+                            AquaDockPod(
                                 icon = Icons.Filled.Schedule,
                                 label = "الجدول",
-                                tint = MaterialTheme.colorScheme.secondary,
-                                bg = MaterialTheme.colorScheme.secondaryContainer,
+                                accent = aqua.accentAqua,
+                                aqua = aqua,
                                 onClick = onGoToSchedule,
                                 modifier = Modifier.weight(1f).testTag("quick_schedule"),
                             )
                             if (liveConfig.aiTutorEnabled) {
-                                QuickDockButton(
+                                AquaDockPod(
                                     icon = Icons.Filled.AutoAwesome,
                                     label = "المعلم AI",
-                                    tint = MaterialTheme.colorScheme.tertiary,
-                                    bg = MaterialTheme.colorScheme.tertiaryContainer,
+                                    accent = aqua.accentViolet,
+                                    aqua = aqua,
                                     onClick = onGoToAiTutor,
                                     modifier = Modifier.weight(1f).testTag("quick_ai_tutor"),
                                 )
                             }
                             if (liveConfig.pomodoroEnabled) {
-                                QuickDockButton(
+                                AquaDockPod(
                                     icon = Icons.Filled.Timer,
                                     label = "التركيز",
-                                    tint = Color(0xFF7C3AED),
-                                    bg = Color(0xFFEDE9FE),
+                                    accent = aqua.accentDeep,
+                                    aqua = aqua,
                                     onClick = onGoToFocus,
                                     modifier = Modifier.weight(1f).testTag("quick_focus_timer"),
                                 )
@@ -461,458 +468,314 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // Official Verified Broadcast Channel Card (WhatsApp-Channels style)
-            item(key = "home_announcements_channel_banner") {
-                val hasUnreadAnn = unreadAnnouncementsCount > 0
-                Surface(
-                    onClick = onGoToAnnouncements,
+            // Dual Spotlight Pulse Row: Announcements Channel + Direct Support
+            item(key = "home_spotlight_pulse") {
+                AquaSpotlightPulseRow(
+                    aqua = aqua,
+                    unreadAnnouncementsCount = unreadAnnouncementsCount,
+                    latestAnnouncementPreview = latestAnnouncementPreview,
+                    unreadSupportCount = unreadSupportCount,
+                    onGoToAnnouncements = onGoToAnnouncements,
+                    onGoToSupport = onGoToSupport,
                     modifier = Modifier
-                        .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                        .testTag("home_announcements_channel_card"),
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color.Transparent,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFF0B3B36), Color(0xFF0F766E), Color(0xFF14B8A6)),
-                                ),
-                            )
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.18f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (hasUnreadAnn) {
-                                    BadgedBox(
-                                        badge = {
-                                            Badge(containerColor = Color(0xFFEF4444), contentColor = Color.White) {
-                                                Text(unreadAnnouncementsCount.coerceAtMost(99).toString())
-                                            }
-                                        },
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Campaign,
-                                            contentDescription = "قناة الإعلامات الموثقة",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(26.dp),
-                                        )
-                                    }
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Filled.Campaign,
-                                        contentDescription = "قناة الإعلامات الموثقة",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(26.dp),
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Text(
-                                        text = "قناة الإعلامات",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Filled.Verified,
-                                        contentDescription = "قناة رسمية موثقة",
-                                        tint = Color(0xFF38BDF8),
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = Color.White.copy(alpha = 0.2f),
-                                    ) {
-                                        Text(
-                                            text = if (hasUnreadAnn) "جديد" else "رسمية",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = latestAnnouncementPreview?.takeIf { it.isNotBlank() }
-                                        ?: "أحدث التحديثات والأخبار المهمة — مشترك تلقائياً",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color.White.copy(alpha = 0.22f),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = "افتح",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                        .offset(y = (-20).dp),
+                )
             }
 
-            // Prominent Direct Support Banner
-            item(key = "home_direct_support_banner") {
-                val hasUnreadSupport = unreadSupportCount > 0
-                val bannerBorderColor = if (hasUnreadSupport) Color(0xFFD97706) else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                val bannerBg = if (hasUnreadSupport) {
-                    Color(0xFFFEF3C7).copy(alpha = 0.65f)
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                }
-                val bannerAccent = if (hasUnreadSupport) Color(0xFFB45309) else MaterialTheme.colorScheme.primary
-                Surface(
-                    onClick = onGoToSupport,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .testTag("home_direct_support_card"),
-                    shape = RoundedCornerShape(22.dp),
-                    color = bannerBg,
-                    border = BorderStroke(if (hasUnreadSupport) 1.5.dp else 1.dp, bannerBorderColor),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(bannerAccent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (hasUnreadSupport) {
-                                BadgedBox(badge = { Badge { Text(unreadSupportCount.coerceAtMost(9).toString()) } }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.SupportAgent,
-                                        contentDescription = "الدعم الفني المباشر",
-                                        tint = bannerAccent,
-                                        modifier = Modifier.size(26.dp),
-                                    )
-                                }
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.SupportAgent,
-                                    contentDescription = "الدعم الفني المباشر",
-                                    tint = bannerAccent,
-                                    modifier = Modifier.size(26.dp),
-                                )
-                            }
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "الدعم الفني المباشر",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = bannerAccent,
-                                ) {
-                                    Text(
-                                        text = if (hasUnreadSupport) "رد جديد" else "مباشر",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = if (hasUnreadSupport) {
-                                    "لديك رد جديد من فريق الدعم — اضغط للمتابعة الآن"
-                                } else {
-                                    "رسائل فورية مع المساعد الذكي أو فريق الدعم"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = bannerAccent,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Text(
-                                    text = if (hasUnreadSupport) "افتح" else "تواصل",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Smart Next Priority Lesson Card
-            if (nextPriorityLesson != null) {
-                item {
-                    val accentColor = BaccalaureateDefaults.subjectColor(nextPriorityLesson.subject)
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .testTag("home_next_priority_card"),
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Surface(shape = RoundedCornerShape(50), color = accentColor.copy(alpha = 0.14f)) {
-                                        Text(
-                                            text = "أولويتك التالية • ${nextPriorityLesson.subject}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = accentColor,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "${nextPriorityLesson.estimatedMinutes} د",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Text(
-                                text = nextPriorityLesson.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Button(
-                                    onClick = { onStartFocusForLesson(nextPriorityLesson) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("home_start_priority_focus"),
-                                    shape = RoundedCornerShape(14.dp),
-                                ) {
-                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("ابدأ التركيز", maxLines = 1)
-                                }
-                                if (liveConfig.aiTutorEnabled) {
-                                    OutlinedButton(
-                                        onClick = { onAskAiAboutLesson(nextPriorityLesson) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("home_ask_ai_priority"),
-                                        shape = RoundedCornerShape(14.dp),
-                                    ) {
-                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("اشرح بالذكي", maxLines = 1)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Maintenance / Account Restriction Banner
+            // Maintenance Banner
             item {
                 AnimatedVisibility(visible = liveConfig.maintenanceMode) {
-                    Surface(
+                    AquaGlassCard(
+                        colors = aqua,
+                        tintColor = aqua.accentCoral.copy(alpha = if (aqua.isDark) 0.25f else 0.14f),
+                        rimColorOverride = aqua.accentCoral,
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                            Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = aqua.accentCoral)
                             Text(
                                 text = "وضع الصيانة مفعّل حالياً من لوحة التحكم.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                color = aqua.inkPrimary,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
                 }
             }
 
-            // Daily Quote Card synced from Control Panel
-            if (liveConfig.dailyQuote.isNotBlank()) {
+            // Smart Next Priority Focus Card
+            if (nextPriorityLesson != null) {
                 item {
-                    Surface(
+                    val accentColor = BaccalaureateDefaults.subjectColor(nextPriorityLesson.subject)
+                    AquaGlassCard(
+                        colors = aqua,
+                        strong = true,
+                        shape = RoundedCornerShape(26.dp),
+                        rimColorOverride = accentColor.copy(alpha = 0.55f),
+                        elevation = 10.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
-                            .testTag("home_daily_quote_card"),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = 2.dp,
+                            .testTag("home_next_priority_card"),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            accentColor.copy(alpha = if (aqua.isDark) 0.16f else 0.08f),
+                                            Color.Transparent,
+                                        ),
+                                    ),
+                                )
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(40.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp),
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = accentColor.copy(alpha = if (aqua.isDark) 0.28f else 0.14f),
+                                ) {
+                                    Text(
+                                        text = "خطوتك الآن • ${nextPriorityLesson.subject}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accentColor,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = aqua.glassFillSubtle,
+                                    border = BorderStroke(0.8.dp, aqua.hairline),
+                                ) {
+                                    Text(
+                                        text = "${nextPriorityLesson.estimatedMinutes} دقيقة",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = aqua.inkSecondary,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                     )
                                 }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "رسالة اليوم",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Text(
-                                    text = liveConfig.dailyQuote,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+
+                            Text(
+                                text = nextPriorityLesson.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = aqua.inkPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Surface(
+                                    onClick = { onStartFocusForLesson(nextPriorityLesson) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = Color.Transparent,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            Brush.horizontalGradient(listOf(aqua.accentOcean, aqua.accentAqua)),
+                                        )
+                                        .testTag("home_start_priority_focus"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(19.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "ابدأ التركيز",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+
+                                if (liveConfig.aiTutorEnabled) {
+                                    Surface(
+                                        onClick = { onAskAiAboutLesson(nextPriorityLesson) },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = aqua.glassFillSubtle,
+                                        border = BorderStroke(1.dp, aqua.accentOcean.copy(alpha = 0.45f)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("home_ask_ai_priority"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxSize(),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = aqua.accentOcean, modifier = Modifier.size(17.dp))
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = "اشرح بالذكي",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = aqua.accentOcean,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Sleek Primary Owner Shortcut
+            // Bento Stats Mosaic
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AquaMetricGlassTile(
+                            aqua = aqua,
+                            icon = Icons.Filled.LocalFireDepartment,
+                            value = "$totalFocusMinutes د",
+                            label = "رصيد التركيز",
+                            accent = aqua.accentOcean,
+                            progress = goalProgress,
+                            subtext = "هدف اليوم: $dailyGoalMinutes د (${(goalProgress * 100).toInt()}%)",
+                            modifier = Modifier.weight(1f),
+                        )
+                        AquaMetricGlassTile(
+                            aqua = aqua,
+                            icon = Icons.Filled.CheckCircle,
+                            value = "$completedLessons / $totalLessons",
+                            label = "دروس منجزة",
+                            accent = aqua.accentAqua,
+                            progress = completionFraction,
+                            subtext = pressureLabel,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AquaMetricGlassTile(
+                            aqua = aqua,
+                            icon = Icons.Filled.WarningAmber,
+                            value = "$highPriorityPending",
+                            label = "أولوية قصوى",
+                            accent = aqua.accentCoral,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AquaMetricGlassTile(
+                            aqua = aqua,
+                            icon = Icons.Filled.Schedule,
+                            value = "$doneScheduleCount / ${schedules.size}",
+                            label = "حصص الجدول",
+                            accent = aqua.accentViolet,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    // Compact pressure whisper pill
+                    AquaGlassCard(
+                        colors = aqua,
+                        shape = RoundedCornerShape(18.dp),
+                        elevation = 2.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Filled.Speed, contentDescription = null, tint = pressureColor, modifier = Modifier.size(19.dp))
+                            Text(
+                                text = pressureAdvice,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = aqua.inkSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Primary Owner Shortcut (Clean sapphire glass pill)
             if (isPrimaryOwner) {
                 item {
-                    Surface(
+                    AquaGlassCard(
+                        colors = aqua,
+                        strong = true,
+                        shape = RoundedCornerShape(24.dp),
+                        rimColorOverride = aqua.accentGold.copy(alpha = 0.65f),
                         onClick = onGoToControlPanel,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
                             .testTag("home_owner_panel_card"),
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(aqua.accentGold.copy(alpha = 0.14f), Color.Transparent),
+                                    ),
+                                )
+                                .padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Surface(
+                            AquaGlassIconBox(
+                                icon = Icons.Filled.WorkspacePremium,
+                                accent = aqua.accentGold,
+                                size = 44.dp,
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(42.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
-                                }
-                            }
+                            )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("مركز تحكم المالك الأساسي", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                Text("إدارة المستخدمين وحذف رسائل المنتدى والكتب والتحديثات", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                                Text(
+                                    text = "مركز تحكم المالك الأساسي",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = aqua.inkPrimary,
+                                )
+                                Text(
+                                    text = "إدارة الطلاب والكورسات والمحتوى والتحديثات",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = aqua.inkMuted,
+                                )
                             }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = aqua.accentGold,
+                            )
                         }
                     }
                 }
             }
 
-            // Unified Modern Bento Tools Hub
+            // Unified Aquatic Glass Learning Hub
             item {
                 Column(
                     modifier = Modifier
@@ -921,47 +784,46 @@ fun HomeDashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "أدوات التعلم السريعة",
+                        text = "مركز التعلم الذكي",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 2.dp),
+                        fontWeight = FontWeight.ExtraBold,
+                        color = aqua.inkPrimary,
+                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
 
-                    // Row 1: Library & Videos
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BentoHubTile(
+                        AquaHubGlassTile(
+                            aqua = aqua,
                             title = "مكتبة PDF",
                             subtitle = "كتب وملازم بالأغلفة",
                             icon = Icons.Filled.MenuBook,
-                            accent = MaterialTheme.colorScheme.primary,
+                            accent = aqua.accentOcean,
                             onClick = onGoToLibrary,
                             testTag = "home_library_banner",
                             modifier = Modifier.weight(1f),
                         )
-                        BentoHubTile(
+                        AquaHubGlassTile(
+                            aqua = aqua,
                             title = "الفيديوهات",
-                            subtitle = "يوتيوب ورفع ومشغل ذكي",
+                            subtitle = "كورسات ومشغل مدمج",
                             icon = Icons.Filled.PlayCircle,
-                            accent = Color(0xFFE11D48),
+                            accent = aqua.accentCoral,
                             onClick = onGoToVideos,
                             testTag = "home_videos_banner",
                             modifier = Modifier.weight(1f),
                         )
                     }
 
-                    // محفوظاتي: ملاحظات وصور وتسجيلات صوتية محفوظة على الجهاز
-                    SavedItemsHomeCard(onClick = onGoToSavedItems)
-
-                    // Featured Interactive Teacher Whiteboard Card
-                    Surface(
+                    // Featured Interactive Teacher Whiteboard Glass Strip
+                    AquaGlassCard(
+                        colors = aqua,
+                        strong = true,
+                        shape = RoundedCornerShape(24.dp),
+                        rimColorOverride = aqua.accentAqua.copy(alpha = 0.45f),
                         onClick = onGoToWhiteboard,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("home_whiteboard_banner"),
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, Color(0xFF0F766E).copy(alpha = 0.28f)),
-                        shadowElevation = 2.dp,
                     ) {
                         Row(
                             modifier = Modifier
@@ -969,7 +831,7 @@ fun HomeDashboardScreen(
                                 .background(
                                     Brush.horizontalGradient(
                                         listOf(
-                                            Color(0xFF0F766E).copy(alpha = 0.14f),
+                                            aqua.accentAqua.copy(alpha = if (aqua.isDark) 0.16f else 0.10f),
                                             Color.Transparent,
                                         ),
                                     ),
@@ -978,20 +840,12 @@ fun HomeDashboardScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(15.dp),
-                                color = Color(0xFF0F766E),
-                                modifier = Modifier.size(46.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Draw,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp),
-                                    )
-                                }
-                            }
+                            AquaGlassIconBox(
+                                icon = Icons.Filled.Draw,
+                                accent = aqua.accentAqua,
+                                size = 46.dp,
+                                iconSize = 23.dp,
+                            )
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1001,27 +855,39 @@ fun HomeDashboardScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
-                                        text = "السبورة التفاعلية للمدرس",
+                                        text = "السبورة التفاعلية",
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = aqua.inkPrimary,
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
-                                        color = Color(0xFFDC2626),
+                                        color = aqua.accentCoral.copy(alpha = 0.18f),
                                     ) {
-                                        Text(
-                                            text = "REC",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(aqua.accentCoral),
+                                            )
+                                            Text(
+                                                text = "REC",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = aqua.accentCoral,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
-                                    text = "ارسم واشرح وسجّل فيديو MP4 بالصوت مباشرة لهاتفك",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "اشرح وارسم وسجّل فيديو بالصوت مباشرة لهاتفك",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = aqua.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1029,165 +895,109 @@ fun HomeDashboardScreen(
                             Icon(
                                 Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                 contentDescription = null,
-                                tint = Color(0xFF0F766E),
+                                tint = aqua.accentAqua,
                             )
                         }
                     }
 
-                    // Row 2: Forum & Competitions
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BentoHubTile(
+                        AquaHubGlassTile(
+                            aqua = aqua,
                             title = "المنتدى",
-                            subtitle = "غرف، صور، ملفات وصوت",
+                            subtitle = "غرف ونقاشات وملفات",
                             icon = Icons.Filled.Groups,
-                            accent = Color(0xFF0284C7),
+                            accent = aqua.accentDeep,
                             onClick = onGoToForum,
                             testTag = "home_forum_banner",
                             modifier = Modifier.weight(1f),
                         )
-                        BentoHubTile(
+                        AquaHubGlassTile(
+                            aqua = aqua,
                             title = "المسابقات",
                             subtitle = "تحديات ولوحة الشرف",
                             icon = Icons.Filled.EmojiEvents,
-                            accent = Color(0xFFD97706),
+                            accent = aqua.accentGold,
                             onClick = onGoToCompetitions,
                             testTag = "home_competitions_banner",
                             modifier = Modifier.weight(1f),
                         )
                     }
-                }
-            }
 
-            // Compact Bento 2x2 Stats Grid (elevated borderless white tiles)
-            item {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BentoStatTile(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Filled.LocalFireDepartment,
-                            value = "$totalFocusMinutes د",
-                            label = "رصيد التركيز",
-                            accent = MaterialTheme.colorScheme.tertiary,
-                        )
-                        BentoStatTile(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Filled.CheckCircle,
-                            value = "$completedLessons / $totalLessons",
-                            label = "دروس منجزة",
-                            accent = MaterialTheme.colorScheme.secondary,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BentoStatTile(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Filled.WarningAmber,
-                            value = "$highPriorityPending",
-                            label = "أولوية قصوى",
-                            accent = MaterialTheme.colorScheme.error,
-                        )
-                        BentoStatTile(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Filled.Schedule,
-                            value = "$doneScheduleCount / ${schedules.size}",
-                            label = "حصص الجدول",
-                            accent = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-            }
-
-            // Daily Goal Progress & Backlog Pressure Card
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    // Frosted Saved Items Card
+                    AquaGlassCard(
+                        colors = aqua,
+                        shape = RoundedCornerShape(22.dp),
+                        elevation = 4.dp,
+                        onClick = onGoToSavedItems,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_saved_items_card"),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Filled.Speed, contentDescription = null, tint = pressureTint, modifier = Modifier.size(22.dp))
-                                Text(
-                                    text = "ضغط المتراكم والهدف اليومي",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Surface(shape = RoundedCornerShape(50), color = pressureBg) {
-                                Text(
-                                    text = pressureLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = pressureTint,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        Text(
-                            text = pressureAdvice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        LinearProgressIndicator(
-                            progress = { goalProgress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(50)),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.primaryContainer,
-                            strokeCap = StrokeCap.Round,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                text = "إنجاز التركيز مقابل هدف اليوم",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            AquaGlassIconBox(
+                                icon = Icons.Filled.Bookmark,
+                                accent = aqua.accentViolet,
+                                size = 42.dp,
+                                iconSize = 20.dp,
+                                solidGradient = false,
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "محفوظاتي",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = aqua.inkPrimary,
+                                )
+                                Text(
+                                    text = if (savedItemsCount == 0) {
+                                        "احفظ ملاحظة أو صورة أو تسجيل صوتي"
+                                    } else {
+                                        "$savedItemsCount عنصر محفوظ على جهازك"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = aqua.inkMuted,
+                                )
+                            }
                             Text(
-                                text = "$totalFocusMinutes / $dailyGoalMinutes د (${(goalProgress * 100).toInt()}%)",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "افتح",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = aqua.accentViolet,
                             )
                         }
                     }
                 }
             }
 
-            // Sleek AI Daily Coach Card (soft indigo gradient tint)
+            // AI Daily Coach Frosted Glass Panel
             if (liveConfig.aiTutorEnabled) {
                 item {
-                    Surface(
+                    AquaGlassCard(
+                        colors = aqua,
+                        strong = true,
+                        shape = RoundedCornerShape(26.dp),
+                        rimColorOverride = aqua.accentSky.copy(alpha = 0.55f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                        tonalElevation = 1.dp,
                     ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            aqua.accentOcean.copy(alpha = if (aqua.isDark) 0.20f else 0.10f),
+                                            aqua.accentAqua.copy(alpha = if (aqua.isDark) 0.10f else 0.05f),
+                                        ),
+                                    ),
+                                )
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1196,33 +1006,26 @@ fun HomeDashboardScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Surface(
+                                    AquaGlassIconBox(
+                                        icon = Icons.Filled.Psychology,
+                                        accent = aqua.accentOcean,
+                                        size = 38.dp,
+                                        iconSize = 20.dp,
                                         shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Psychology,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
+                                    )
                                     Column {
                                         Text(
-                                            text = "مدرب اليوم الذكي (AI)",
+                                            text = "مدرب اليوم الذكي",
                                             style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = aqua.inkPrimary,
                                         )
                                         Text(
-                                            text = "توجيه سريع مخصص لوضعك الدراسي",
+                                            text = "توجيه فوري مخصص لمستواك الحالي",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                                            color = aqua.inkMuted,
                                         )
                                     }
                                 }
@@ -1232,12 +1035,16 @@ fun HomeDashboardScreen(
                                     modifier = Modifier.testTag("refresh_daily_advice_button"),
                                 ) {
                                     if (dailyAdviceState is UiState.Loading) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        CircularProgressIndicator(
+                                            color = aqua.accentOcean,
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                        )
                                     } else {
                                         Icon(
                                             imageVector = Icons.Filled.Refresh,
                                             contentDescription = "توليد نصيحة ذكية",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint = aqua.accentOcean,
                                         )
                                     }
                                 }
@@ -1246,22 +1053,22 @@ fun HomeDashboardScreen(
                                 is UiState.Success -> Text(
                                     text = dailyAdviceState.data,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = aqua.inkPrimary,
                                 )
                                 is UiState.Error -> Text(
                                     text = dailyAdviceState.message,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
+                                    color = aqua.accentCoral,
                                 )
                                 UiState.Loading -> Text(
                                     text = "جاري تحليل دروسك المتراكمة وتحضير أفضل خطوة لليوم...",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = aqua.inkSecondary,
                                 )
                                 null -> Text(
-                                    text = "اضغط زر التحديث للحصول على نصيحة عملية فورية تناسب متراكمك الحالي وأيام الامتحان.",
+                                    text = "اضغط زر التحديث للحصول على نصيحة عملية فورية تناسب متراكمك وأيام الامتحان.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.84f),
+                                    color = aqua.inkSecondary,
                                 )
                             }
                         }
@@ -1269,15 +1076,14 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // Subject Mastery Card
+            // Subject Mastery Glass Visualization
             item {
-                Card(
+                AquaGlassCard(
+                    colors = aqua,
+                    shape = RoundedCornerShape(26.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
@@ -1286,52 +1092,55 @@ fun HomeDashboardScreen(
                         Text(
                             text = "نسبة إنجاز المواد",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = aqua.inkPrimary,
                         )
                         if (lessonsState is UiState.Loading) {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.dp)
+                                CircularProgressIndicator(
+                                    color = aqua.accentOcean,
+                                    modifier = Modifier.size(26.dp),
+                                    strokeWidth = 2.dp,
+                                )
                             }
                         } else if (subjectBreakdown.isEmpty()) {
                             Text(
                                 text = "أضف أول درس متراكم لتظهر نسب الإنجاز لكل مادة تلقائياً.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = aqua.inkMuted,
                             )
                         } else {
                             subjectBreakdown.forEach { (subject, done, total) ->
                                 val progress = if (total == 0) 0f else done.toFloat() / total.toFloat()
                                 val barColor = BaccalaureateDefaults.subjectColor(subject)
-                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
                                             text = subject,
                                             style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = FontWeight.Bold,
+                                            color = aqua.inkPrimary,
                                         )
                                         Text(
-                                            text = "$done من $total (${(progress * 100).toInt()}%)",
+                                            text = "$done / $total (${(progress * 100).toInt()}%)",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = barColor,
+                                            fontWeight = FontWeight.Bold,
                                         )
                                     }
-                                    LinearProgressIndicator(
-                                        progress = { progress },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(8.dp)
-                                            .clip(RoundedCornerShape(50)),
-                                        color = barColor,
+                                    AquaProgressCapsule(
+                                        progress = progress,
+                                        startColor = barColor,
+                                        endColor = aqua.accentSky,
                                         trackColor = barColor.copy(alpha = 0.14f),
-                                        strokeCap = StrokeCap.Round,
+                                        height = 8.dp,
                                     )
                                 }
                             }
@@ -1340,24 +1149,25 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // Sleek Horizontal Achievement Badges
+            // Frosted Achievement Badges Shelf
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.EmojiEvents,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
+                            tint = aqua.accentGold,
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = "أوسمة التفوق (${badges.count { it.unlocked }}/${badges.size})",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = aqua.inkPrimary,
                         )
                     }
                     LazyRow(
@@ -1365,57 +1175,49 @@ fun HomeDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         items(badges, key = { it.id }) { badge ->
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = if (badge.unlocked) {
-                                    MaterialTheme.colorScheme.surface
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                },
-                                shadowElevation = if (badge.unlocked) 2.dp else 0.dp,
+                            AquaGlassCard(
+                                colors = aqua,
+                                shape = RoundedCornerShape(20.dp),
+                                strong = badge.unlocked,
+                                rimColorOverride = if (badge.unlocked) aqua.accentGold.copy(alpha = 0.6f) else null,
+                                elevation = if (badge.unlocked) 6.dp else 1.dp,
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                                 ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (badge.unlocked) {
-                                            MaterialTheme.colorScheme.tertiaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Filled.EmojiEvents,
-                                                contentDescription = badge.title,
-                                                tint = if (badge.unlocked) {
-                                                    MaterialTheme.colorScheme.tertiary
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (badge.unlocked) {
+                                                    aqua.accentGold.copy(alpha = 0.20f)
                                                 } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                                    aqua.inkMuted.copy(alpha = 0.12f)
                                                 },
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.EmojiEvents,
+                                            contentDescription = badge.title,
+                                            tint = if (badge.unlocked) aqua.accentGold else aqua.inkMuted.copy(alpha = 0.45f),
+                                            modifier = Modifier.size(18.dp),
+                                        )
                                     }
                                     Column {
                                         Text(
                                             text = badge.title,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (badge.unlocked) {
-                                                MaterialTheme.colorScheme.onSurface
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
+                                            color = if (badge.unlocked) aqua.inkPrimary else aqua.inkMuted,
                                         )
                                         Text(
                                             text = badge.subtitle,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = aqua.inkMuted,
                                         )
                                     }
                                 }
@@ -1425,46 +1227,44 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // Remote Live Announcement (clean tinted strip)
-            if (liveConfig.bannerMessage.isNotBlank()) {
+            // Whisper-soft Daily Quote Glass Card
+            if (liveConfig.dailyQuote.isNotBlank()) {
                 item {
-                    Surface(
+                    AquaGlassCard(
+                        colors = aqua,
+                        shape = RoundedCornerShape(24.dp),
+                        elevation = 4.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            .padding(horizontal = 16.dp)
+                            .testTag("home_daily_quote_card"),
                     ) {
                         Row(
                             modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.Top,
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Surface(
+                            AquaGlassIconBox(
+                                icon = Icons.Filled.AutoAwesome,
+                                accent = aqua.accentOcean,
+                                size = 40.dp,
+                                iconSize = 19.dp,
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
-                                modifier = Modifier.size(38.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Campaign,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
+                                solidGradient = false,
+                            )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = liveConfig.bannerTitle.ifBlank { "إشعار مباشر" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "رسالة اليوم",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = aqua.accentOcean,
+                                    fontWeight = FontWeight.ExtraBold,
                                 )
                                 Text(
-                                    text = liveConfig.bannerMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                    text = liveConfig.dailyQuote,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = aqua.inkPrimary,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1472,166 +1272,52 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // Sleek Developer Gradient Banner
+            // Remote Live Banner
+            if (liveConfig.bannerMessage.isNotBlank()) {
+                item {
+                    AquaGlassCard(
+                        colors = aqua,
+                        shape = RoundedCornerShape(22.dp),
+                        rimColorOverride = aqua.accentAqua.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            AquaGlassIconBox(
+                                icon = Icons.Filled.Campaign,
+                                accent = aqua.accentAqua,
+                                size = 38.dp,
+                                iconSize = 19.dp,
+                                shape = CircleShape,
+                                solidGradient = false,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = liveConfig.bannerTitle.ifBlank { "إشعار مباشر" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = aqua.inkPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = liveConfig.bannerMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = aqua.inkSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Developer Sponsor Card
             item {
                 DeveloperSponsorCard(modifier = Modifier.padding(horizontal = 16.dp))
             }
         }
     }
 }
-
-private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
-
-@Composable
-private fun QuickDockButton(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    bg: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = bg,
-            modifier = Modifier.size(48.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = tint,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-        }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
-private fun BentoStatTile(
-    icon: ImageVector,
-    value: String,
-    label: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
-) {
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                text = value,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-    }
-}
-
-@Composable
-private fun BentoHubTile(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    accent: Color,
-    onClick: () -> Unit,
-    testTag: String,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.testTag(testTag),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.22f)),
-        shadowElevation = 2.dp,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(accent.copy(alpha = 0.11f), Color.Transparent),
-                    ),
-                )
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = accent,
-                modifier = Modifier.size(42.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-

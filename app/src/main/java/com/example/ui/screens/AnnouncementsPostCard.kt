@@ -1,9 +1,17 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddReaction
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -34,9 +43,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,6 +53,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -70,6 +79,9 @@ import com.example.data.AnnouncementPost
 import com.example.data.AnnouncementReaction
 import com.example.data.FileBlobRepository
 import com.example.data.MediaAttachment
+import com.example.ui.components.AquaGlassCard
+import com.example.ui.components.AquaGlassColors
+import com.example.ui.components.AquaVerifiedBadge
 import com.example.utils.SafeUrl
 import com.example.utils.decodeBase64Bitmap
 import com.example.utils.decodeSafeBitmapFromFile
@@ -79,14 +91,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-
-internal val ChannelVerifiedBlue = Color(0xFF38BDF8)
-internal val ChannelEmerald = Color(0xFF0F766E)
-internal val ChannelEmeraldDark = Color(0xFF0B3B36)
-internal val ChannelEmeraldLight = Color(0xFF14B8A6)
-internal val ChannelPinAmber = Color(0xFFD97706)
 
 internal fun formatAnnouncementTime(date: Date?): String {
     if (date == null) return "الآن"
@@ -103,11 +110,50 @@ internal fun formatAnnouncementTime(date: Date?): String {
     }
 }
 
+internal fun formatAnnouncementDateBucket(date: Date?): String {
+    if (date == null) return "اليوم"
+    val now = Calendar.getInstance()
+    val target = Calendar.getInstance().apply { time = date }
+    return when {
+        now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR) -> "اليوم"
+        now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR) == 1 -> "أمس"
+        else -> SimpleDateFormat("d MMMM yyyy", Locale("ar")).format(date)
+    }
+}
+
+internal fun categoryAccent(category: AnnouncementCategory, aqua: AquaGlassColors): Color = when (category) {
+    AnnouncementCategory.UPDATE -> aqua.accentOcean
+    AnnouncementCategory.IMPORTANT -> aqua.accentCoral
+    AnnouncementCategory.ALERT -> aqua.accentGold
+    AnnouncementCategory.CONTENT -> aqua.accentViolet
+    AnnouncementCategory.GENERAL -> aqua.accentAqua
+}
+
+internal fun copyAnnouncementText(context: Context, post: AnnouncementPost, onNotify: (String) -> Unit) {
+    val content = buildString {
+        if (post.text.isNotBlank()) append(post.text.trim())
+        val url = post.attachmentUrl?.takeIf { SafeUrl.isSafeHttpUrl(it) }
+        if (!url.isNullOrBlank()) {
+            if (isNotEmpty()) append("\n")
+            append(url)
+        }
+    }
+    if (content.isBlank()) {
+        onNotify("لا يوجد نص للنسخ.")
+        return
+    }
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText("إعلان رسمي", content))
+    onNotify("تم نسخ نص الإعلان")
+}
+
 internal fun shareAnnouncement(context: Context, post: AnnouncementPost) {
     val body = buildString {
-        append("📢 قناة الإعلامات الرسمية الموثقة\n")
+        append("قناة الإعلامات الرسمية الموثقة\n")
         if (post.categoryEnum != AnnouncementCategory.GENERAL) {
-            append("${post.categoryEnum.emoji} ${post.categoryEnum.labelAr}\n")
+            append("${post.categoryEnum.labelAr}\n")
         }
         if (post.text.isNotBlank()) append("\n${post.text.trim()}\n")
         val url = post.attachmentUrl?.takeIf { SafeUrl.isSafeHttpUrl(it) }
@@ -129,8 +175,10 @@ internal fun shareAnnouncement(context: Context, post: AnnouncementPost) {
 @Composable
 fun AnnouncementPostCard(
     post: AnnouncementPost,
+    aqua: AquaGlassColors,
     currentUserId: String,
     isAdmin: Boolean,
+    highlighted: Boolean = false,
     blobRepository: FileBlobRepository?,
     onToggleReaction: (AnnouncementReaction) -> Unit,
     onOpenComments: () -> Unit,
@@ -147,31 +195,51 @@ fun AnnouncementPostCard(
     var openingAttachment by remember(post.id) { mutableStateOf(false) }
 
     val category = post.categoryEnum
-    val (catBg, catFg) = when (category) {
-        AnnouncementCategory.UPDATE -> Color(0xFF0EA5E9).copy(alpha = 0.14f) to Color(0xFF0284C7)
-        AnnouncementCategory.IMPORTANT -> Color(0xFFEF4444).copy(alpha = 0.14f) to Color(0xFFDC2626)
-        AnnouncementCategory.ALERT -> Color(0xFFF59E0B).copy(alpha = 0.16f) to Color(0xFFB45309)
-        AnnouncementCategory.CONTENT -> Color(0xFF8B5CF6).copy(alpha = 0.14f) to Color(0xFF7C3AED)
-        AnnouncementCategory.GENERAL -> ChannelEmerald.copy(alpha = 0.12f) to ChannelEmerald
+    val accent = categoryAccent(category, aqua)
+
+    val rimColor by animateColorAsState(
+        targetValue = when {
+            highlighted -> aqua.accentSky
+            post.pinned -> aqua.accentGold.copy(alpha = 0.72f)
+            else -> aqua.glassRimStart
+        },
+        animationSpec = tween(420),
+        label = "post_rim_glow",
+    )
+
+    val tintedFill = when {
+        highlighted -> accent.copy(alpha = if (aqua.isDark) 0.24f else 0.14f)
+        post.pinned -> if (aqua.isDark) Color(0xFF163244).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.80f)
+        else -> aqua.glassFill
     }
 
-    Card(
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(
-            width = if (post.pinned) 1.5.dp else 1.dp,
-            color = if (post.pinned) ChannelPinAmber.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (post.pinned) 3.dp else 1.dp),
+    AquaGlassCard(
+        colors = aqua,
+        shape = RoundedCornerShape(26.dp),
+        tintColor = tintedFill,
+        rimColorOverride = if (highlighted || post.pinned) rimColor else null,
+        borderWidth = if (highlighted) 1.8.dp else if (post.pinned) 1.3.dp else 1.dp,
+        elevation = if (highlighted || post.pinned) 10.dp else 6.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("announcement_post_card_${post.id}"),
     ) {
+        // Soft category water tint ribbon inside the glass card
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            accent.copy(alpha = if (aqua.isDark) 0.12f else 0.08f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Verified channel author header
+            // Verified Channel Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -179,9 +247,13 @@ fun AnnouncementPostCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(42.dp)
                         .clip(CircleShape)
-                        .background(ChannelEmerald),
+                        .background(
+                            Brush.linearGradient(
+                                listOf(aqua.accentOcean, aqua.accentAqua),
+                            ),
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -191,7 +263,11 @@ fun AnnouncementPostCard(
                         modifier = Modifier.size(22.dp),
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -200,42 +276,40 @@ fun AnnouncementPostCard(
                             text = "الإعلامات",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.ExtraBold,
+                            color = aqua.inkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Icon(
-                            imageVector = Icons.Filled.Verified,
-                            contentDescription = "قناة رسمية موثقة",
-                            tint = ChannelVerifiedBlue,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        AquaVerifiedBadge(size = 15.dp, tint = aqua.accentSky)
                         if (post.pinned) {
                             Spacer(Modifier.width(2.dp))
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = ChannelPinAmber.copy(alpha = 0.16f),
+                                color = aqua.accentGold.copy(alpha = if (aqua.isDark) 0.22f else 0.14f),
+                                border = BorderStroke(0.8.dp, aqua.accentGold.copy(alpha = 0.5f)),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     Icon(
                                         Icons.Filled.PushPin,
                                         contentDescription = "رسالة مثبتة",
-                                        tint = ChannelPinAmber,
+                                        tint = aqua.accentGold,
                                         modifier = Modifier.size(11.dp),
                                     )
                                     Text(
                                         text = "مثبتة",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
-                                        color = ChannelPinAmber,
+                                        color = aqua.accentGold,
                                     )
                                 }
                             }
                         }
                     }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -243,22 +317,24 @@ fun AnnouncementPostCard(
                         Text(
                             text = formatAnnouncementTime(post.createdAt?.toDate()),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = aqua.inkMuted,
                         )
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = catBg,
+                            color = accent.copy(alpha = if (aqua.isDark) 0.22f else 0.12f),
+                            border = BorderStroke(0.7.dp, accent.copy(alpha = 0.35f)),
                         ) {
                             Text(
-                                text = "${category.emoji} ${category.labelAr}",
+                                text = category.labelAr,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = catFg,
+                                color = accent,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                             )
                         }
                     }
                 }
+
                 if (isAdmin) {
                     Box {
                         IconButton(
@@ -268,7 +344,7 @@ fun AnnouncementPostCard(
                             Icon(
                                 Icons.Filled.MoreVert,
                                 contentDescription = "خيارات المنشور",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = aqua.inkMuted,
                             )
                         }
                         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
@@ -286,6 +362,14 @@ fun AnnouncementPostCard(
                                 onClick = {
                                     menuExpanded = false
                                     onEdit()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("نسخ النص") },
+                                leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    copyAnnouncementText(context, post, onNotify)
                                 },
                             )
                             DropdownMenuItem(
@@ -307,25 +391,30 @@ fun AnnouncementPostCard(
                 }
             }
 
-            // Message text
+            // Crisp readable message text
             if (post.text.isNotBlank()) {
                 Text(
                     text = post.text,
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    color = aqua.inkPrimary,
                 )
             }
 
-            // Rich attachment (Image / File / Link)
+            // Media Attachment (Image / File / Link)
             val attachment = remember(post) { post.toMediaAttachment() }
             if (attachment != null) {
                 if (attachment.type == "IMAGE") {
                     AnnouncementImagePreview(
                         attachment = attachment,
+                        aqua = aqua,
                         blobRepository = blobRepository,
                         onZoom = { bmp -> onZoomImage(bmp, attachment.name.ifBlank { "صورة الإعلان" }) },
                     )
                 } else {
+                    val isLink = !attachment.url.isNullOrBlank() && attachment.blobId.isNullOrBlank() && attachment.base64.isNullOrBlank()
                     Surface(
                         onClick = {
                             if (openingAttachment) return@Surface
@@ -336,54 +425,51 @@ fun AnnouncementPostCard(
                                 res.onFailure { onNotify(it.localizedMessage ?: "تعذر فتح المرفق.") }
                             }
                         },
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        color = aqua.glassFillSubtle,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = ChannelEmerald.copy(alpha = 0.14f),
-                                modifier = Modifier.size(36.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(accent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (openingAttachment) {
-                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Icon(
-                                            imageVector = if (!attachment.url.isNullOrBlank() && attachment.blobId.isNullOrBlank() && attachment.base64.isNullOrBlank()) {
-                                                Icons.Filled.Link
-                                            } else {
-                                                Icons.Filled.Description
-                                            },
-                                            contentDescription = null,
-                                            tint = ChannelEmerald,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                    }
+                                if (openingAttachment) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = accent,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isLink) Icons.Filled.Link else Icons.Filled.Description,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
                                 }
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = attachment.name.ifBlank { "مرفق الإعلان" },
+                                    text = attachment.name.ifBlank { if (isLink) "رابط خارجي" else "مرفق الإعلان" },
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Bold,
+                                    color = aqua.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = if (!attachment.url.isNullOrBlank() && attachment.blobId.isNullOrBlank() && attachment.base64.isNullOrBlank()) {
-                                        "اضغط لفتح الرابط"
-                                    } else {
-                                        "اضغط لفتح أو تحميل الملف"
-                                    },
+                                    text = if (isLink) "اضغط لفتح الرابط الآمن" else "اضغط لعرض أو حفظ الملف",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = aqua.inkMuted,
                                 )
                             }
                         }
@@ -391,7 +477,7 @@ fun AnnouncementPostCard(
                 }
             }
 
-            // Active WhatsApp-style emoji reactions strip + quick reaction button
+            // Frosted Reactions Strip
             val activeReactions = remember(post) {
                 AnnouncementReaction.entries.filter { post.reactionsFor(it).isNotEmpty() }
             }
@@ -406,15 +492,21 @@ fun AnnouncementPostCard(
                     Surface(
                         onClick = { onToggleReaction(reaction) },
                         shape = RoundedCornerShape(999.dp),
-                        color = if (selected) ChannelEmerald.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        color = if (selected) {
+                            aqua.accentOcean.copy(alpha = if (aqua.isDark) 0.30f else 0.16f)
+                        } else {
+                            aqua.glassFillSubtle
+                        },
                         border = BorderStroke(
-                            1.dp,
-                            if (selected) ChannelEmerald else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            width = 1.dp,
+                            color = if (selected) aqua.accentOcean.copy(alpha = 0.72f) else aqua.hairline,
                         ),
-                        modifier = Modifier.testTag("announcement_react_${post.id}_${reaction.name}"),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("announcement_react_${post.id}_${reaction.name}"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -423,7 +515,7 @@ fun AnnouncementPostCard(
                                 text = users.size.toString(),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (selected) ChannelEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (selected) aqua.accentOcean else aqua.inkSecondary,
                             )
                         }
                     }
@@ -432,26 +524,28 @@ fun AnnouncementPostCard(
                 Surface(
                     onClick = { showReactionPicker = !showReactionPicker },
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                    modifier = Modifier.testTag("announcement_react_picker_toggle_${post.id}"),
+                    color = aqua.glassFillSubtle,
+                    border = BorderStroke(1.dp, aqua.hairline),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("announcement_react_picker_toggle_${post.id}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
                             Icons.Filled.AddReaction,
                             contentDescription = "تفاعل",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
+                            tint = aqua.inkMuted,
+                            modifier = Modifier.size(16.dp),
                         )
                         if (activeReactions.isEmpty()) {
                             Text(
                                 text = "تفاعل",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = aqua.inkSecondary,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
@@ -459,14 +553,20 @@ fun AnnouncementPostCard(
                 }
             }
 
-            AnimatedVisibility(visible = showReactionPicker) {
+            // Animated Frosted Glass Reaction Picker Bar
+            AnimatedVisibility(
+                visible = showReactionPicker,
+                enter = fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.92f),
+                exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.92f),
+            ) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = aqua.glassFillStrong,
+                    border = BorderStroke(1.dp, aqua.glassRimStart.copy(alpha = 0.85f)),
+                    shadowElevation = 6.dp,
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -480,7 +580,7 @@ fun AnnouncementPostCard(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (selected) ChannelEmerald.copy(alpha = 0.18f) else Color.Transparent),
+                                    .background(if (selected) aqua.accentOcean.copy(alpha = 0.18f) else Color.Transparent),
                             ) {
                                 Text(text = reaction.emoji, fontSize = 20.sp)
                             }
@@ -489,9 +589,9 @@ fun AnnouncementPostCard(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = aqua.hairline)
 
-            // Footer: Comments & Share
+            // Action Footer: Comments + Copy + Share
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -499,39 +599,56 @@ fun AnnouncementPostCard(
             ) {
                 Surface(
                     onClick = onOpenComments,
-                    shape = RoundedCornerShape(12.dp),
-                    color = ChannelEmerald.copy(alpha = 0.08f),
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("announcement_comments_button_${post.id}"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = aqua.accentOcean.copy(alpha = if (aqua.isDark) 0.22f else 0.11f),
+                    border = BorderStroke(0.9.dp, aqua.accentOcean.copy(alpha = 0.28f)),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("announcement_comments_button_${post.id}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Icon(
                             Icons.Filled.ChatBubbleOutline,
                             contentDescription = "التعليقات",
-                            tint = ChannelEmerald,
+                            tint = aqua.accentOcean,
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
-                            text = if (post.commentCount > 0L) "التعليقات (${post.commentCount})" else "علّق برأيك",
+                            text = if (post.commentCount > 0L) "التعليقات (${post.commentCount})" else "شارك رأيك",
                             style = MaterialTheme.typography.labelLarge,
-                            color = ChannelEmerald,
+                            color = aqua.accentOcean,
                             fontWeight = FontWeight.Bold,
                         )
                     }
                 }
 
-                IconButton(
-                    onClick = { shareAnnouncement(context, post) },
-                    modifier = Modifier.testTag("announcement_share_button_${post.id}"),
-                ) {
-                    Icon(
-                        Icons.Filled.Share,
-                        contentDescription = "مشاركة الإعلان",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { copyAnnouncementText(context, post, onNotify) },
+                        modifier = Modifier.testTag("announcement_copy_button_${post.id}"),
+                    ) {
+                        Icon(
+                            Icons.Filled.ContentCopy,
+                            contentDescription = "نسخ نص الإعلان",
+                            tint = aqua.inkMuted,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = { shareAnnouncement(context, post) },
+                        modifier = Modifier.testTag("announcement_share_button_${post.id}"),
+                    ) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = "مشاركة الإعلان",
+                            tint = aqua.inkMuted,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
             }
         }
@@ -541,6 +658,7 @@ fun AnnouncementPostCard(
 @Composable
 private fun AnnouncementImagePreview(
     attachment: MediaAttachment,
+    aqua: AquaGlassColors,
     blobRepository: FileBlobRepository?,
     onZoom: (Bitmap) -> Unit,
 ) {
@@ -571,8 +689,8 @@ private fun AnnouncementImagePreview(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 160.dp, max = 360.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .clip(RoundedCornerShape(18.dp))
+            .background(aqua.glassFillSubtle)
             .clickable(enabled = bitmap != null) { bitmap?.let(onZoom) },
         contentAlignment = Alignment.Center,
     ) {
@@ -585,15 +703,58 @@ private fun AnnouncementImagePreview(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                 )
+                // Sleek frosted zoom indicator
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.42f),
+                    border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.38f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.ZoomIn,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "تكبير",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
             }
             loading -> {
-                CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(24.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = aqua.accentOcean,
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp,
+                    )
+                    Text(
+                        text = "جاري تحميل الصورة...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = aqua.inkMuted,
+                    )
+                }
             }
             else -> {
                 Text(
                     text = "تعذر تحميل الصورة",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = aqua.inkMuted,
                     modifier = Modifier.padding(16.dp),
                 )
             }

@@ -180,6 +180,7 @@ class AnnouncementsRepository(
         text: String,
         attachment: MediaAttachment?,
         pinned: Boolean,
+        currentlyPinnedOthers: List<AnnouncementPost> = emptyList(),
     ): Result<String> = try {
         val uid = requireUid()
         val cleanText = text.trim().take(3000)
@@ -216,7 +217,19 @@ class AnnouncementsRepository(
             put("createdAt", FieldValue.serverTimestamp())
             put("updatedAt", FieldValue.serverTimestamp())
         }
-        docRef.set(payload).await()
+        if (pinned && currentlyPinnedOthers.any { it.pinned }) {
+            val batch = db.batch()
+            currentlyPinnedOthers.filter { it.pinned }.forEach { other ->
+                batch.update(
+                    collection.document(other.id),
+                    mapOf("pinned" to false, "updatedAt" to FieldValue.serverTimestamp()),
+                )
+            }
+            batch.set(docRef, payload)
+            batch.commit().await()
+        } else {
+            docRef.set(payload).await()
+        }
         Result.success(docRef.id)
     } catch (e: CancellationException) {
         throw e

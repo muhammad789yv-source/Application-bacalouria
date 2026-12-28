@@ -110,9 +110,10 @@ class AnnouncementsViewModel(
         onComplete: (Boolean) -> Unit,
     ) {
         if (_isPublishing.value) return
+        val currentPosts = (_postsState.value as? UiState.Success)?.data.orEmpty()
         viewModelScope.launch {
             _isPublishing.value = true
-            val res = repository.createPost(authorName, authorRole, category, text, attachment, pinned)
+            val res = repository.createPost(authorName, authorRole, category, text, attachment, pinned, currentPosts)
             _isPublishing.value = false
             res.onSuccess {
                 onNotify("تم نشر الإعلان في قناة الإعلامات الموثقة ✅")
