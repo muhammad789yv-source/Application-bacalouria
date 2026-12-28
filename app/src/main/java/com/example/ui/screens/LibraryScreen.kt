@@ -1383,7 +1383,9 @@ private object BotCatalogueApi {
             val displayName = buildDisplayName(book, extension)
             val mimeType = if (extension == ".mp4") "video/mp4" else "application/pdf"
 
-            val temp = File(context.cacheDir, "bot_${book.id}$extension")
+            val downloadsDir = File(context.cacheDir, "bot_downloads").apply { mkdirs() }
+            val safeId = com.example.data.FileBlobRepository.sanitizeFileName(book.id)
+            val temp = com.example.data.FileBlobRepository.resolveConfinedFile(downloadsDir, "bot_${safeId}$extension")
             val primaryUrl = URL("$ENDPOINT?action=dl&id=${Uri.encode(book.id)}")
             var connection = (primaryUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"

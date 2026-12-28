@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.net.http.SslError
 import android.webkit.JavascriptInterface
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -438,8 +440,22 @@ fun SandboxedYouTubePlayer(
                     if (YouTubeUrlHelper.isAllowedEmbedHost(host) || host == context.packageName.lowercase()) {
                         return false
                     }
-                    SafeUrl.openExternalUrl(context, uri.toString(), requireHttps = true)
+                    if (request.isForMainFrame) {
+                        SafeUrl.openExternalUrl(context, uri.toString(), requireHttps = true)
+                    }
                     return true
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?,
+                ) {
+                    handler?.cancel()
+                    post {
+                        fatalErrorCode = -2
+                        onPlaybackStateChanged(false, false)
+                    }
                 }
 
                 override fun onReceivedError(

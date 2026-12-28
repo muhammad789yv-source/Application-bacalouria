@@ -239,10 +239,9 @@ suspend fun encodeFileUriToAttachment(
 
 fun buildLinkAttachment(title: String, rawUrl: String): Result<MediaAttachment> = runCatching {
     val cleanUrl = rawUrl.trim()
-    require(cleanUrl.startsWith("https://") || cleanUrl.startsWith("http://")) {
-        "الرابط يجب أن يبدأ بـ https:// أو http://"
+    require(SafeUrl.isSafeHttpUrl(cleanUrl) && cleanUrl.length <= 800) {
+        "الرابط غير صالح — يجب أن يبدأ بـ https:// أو http://"
     }
-    require(cleanUrl.length <= 800) { "الرابط طويل جداً." }
     val cleanName = title.trim().ifBlank { "ملف / رابط مرفق" }.take(140)
     MediaAttachment(
         type = "FILE",
@@ -286,6 +285,10 @@ suspend fun openForumAttachmentAsync(
         return@runCatching
     }
 
+    if (FileBlobRepository.isDangerousAttachment(attachment.name, attachment.mime)) {
+        error("تم حظر فتح هذا الملف لأسباب أمنية (ملف تنفيذي أو حزمة تثبيت).")
+    }
+
     val targetFile: File = if (!attachment.blobId.isNullOrBlank() && blobRepository != null) {
         blobRepository.downloadBlobToCache(
             context = context,
@@ -301,13 +304,14 @@ suspend fun openForumAttachmentAsync(
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             val safeName = FileBlobRepository.sanitizeFileName(attachment.name.ifBlank { "attachment.bin" })
             val dir = FileBlobRepository.forumMediaCacheDir(context)
-            File(dir, safeName).apply { writeBytes(bytes) }
+            FileBlobRepository.resolveConfinedFile(dir, safeName).apply { writeBytes(bytes) }
         }
     }
 
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", targetFile)
+    val safeMime = attachment.mime.ifBlank { "application/octet-stream" }
     val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, attachment.mime.ifBlank { "*/*" })
+        setDataAndType(uri, safeMime)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     context.startActivity(Intent.createChooser(intent, "فتح الملف المرفق"))

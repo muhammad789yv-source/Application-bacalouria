@@ -3,8 +3,11 @@ package com.example.ui.screens
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -79,11 +82,33 @@ fun SandboxedTelegramWebPlayer(
         if (useFullWeb) telegramRef.webUrl else telegramRef.embedUrl
     }
 
+    fun isAllowedTelegramUri(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        return scheme == "https" && (
+            host == "t.me" ||
+                host.endsWith(".t.me") ||
+                host == "telegram.me" ||
+                host == "telegram.org" ||
+                host.endsWith(".telegram.org") ||
+                host.endsWith(".telesco.pe")
+            )
+    }
+
+    val safeTargetUrl = remember(targetUrl) {
+        targetUrl.takeIf { isAllowedTelegramUri(SafeUrl.parseSafeHttpUri(it, requireHttps = true)) }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.apply {
-                stopLoading()
-                destroy()
+                runCatching {
+                    (parent as? ViewGroup)?.removeView(this)
+                    stopLoading()
+                    loadUrl("about:blank")
+                    destroy()
+                }
             }
             webViewRef = null
         }
@@ -151,23 +176,22 @@ fun SandboxedTelegramWebPlayer(
                             displayZoomControls = false
                             allowFileAccess = false
                             allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            allowUniversalAccessFromFileURLs = false
+                            javaScriptCanOpenWindowsAutomatically = false
+                            setSupportMultipleWindows(false)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                safeBrowsingEnabled = true
+                            }
                             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                         }
                         webChromeClient = WebChromeClient()
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val uri = request?.url ?: return true
-                                val host = uri.host?.lowercase().orEmpty()
-                                val scheme = uri.scheme?.lowercase().orEmpty()
-                                val isAllowedTelegramHost = scheme == "https" && (
-                                    host == "t.me" ||
-                                        host.endsWith(".t.me") ||
-                                        host == "telegram.me" ||
-                                        host == "telegram.org" ||
-                                        host.endsWith(".telegram.org") ||
-                                        host.endsWith(".telesco.pe")
-                                    )
-                                return if (isAllowedTelegramHost) {
+                                return if (isAllowedTelegramUri(uri)) {
                                     false
                                 } else {
                                     if (request.isForMainFrame && SafeUrl.isSafeHttpUrl(uri.toString())) {
@@ -175,6 +199,16 @@ fun SandboxedTelegramWebPlayer(
                                     }
                                     true
                                 }
+                            }
+
+                            override fun onReceivedSslError(
+                                view: WebView?,
+                                handler: SslErrorHandler?,
+                                error: SslError?,
+                            ) {
+                                handler?.cancel()
+                                isLoading = false
+                                loadError = "تعذر التحقق من شهادة الأمان لموقع تيليجرام. تم إلغاء الاتصال لحمايتك."
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -199,17 +233,23 @@ fun SandboxedTelegramWebPlayer(
                             }
                         }
                         webViewRef = this
-                        loadUrl(targetUrl)
+                        if (safeTargetUrl != null) {
+                            loadUrl(safeTargetUrl)
+                        } else {
+                            isLoading = false
+                            loadError = "رابط تيليجرام غير آمن أو غير مدعوم."
+                        }
                     }
                 },
                 update = { view ->
                     val currentLoaded = view.tag as? Pair<String, Int>
-                    val desired = targetUrl to reloadNonce
+                    val target = safeTargetUrl ?: return@AndroidView
+                    val desired = target to reloadNonce
                     if (currentLoaded != desired) {
                         view.tag = desired
                         isLoading = true
                         loadError = null
-                        view.loadUrl(targetUrl)
+                        view.loadUrl(target)
                     }
                 },
                 modifier = Modifier

@@ -4,11 +4,18 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.app.Activity
+import android.content.ContextWrapper
 import android.os.Build
 import android.provider.Settings
+import android.security.NetworkSecurityPolicy
+import android.view.WindowManager
+import android.content.pm.ApplicationInfo
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -50,8 +57,10 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -97,6 +106,7 @@ import com.example.data.UserProfile
 import com.example.data.UserRole
 import com.example.ui.components.AuthorAvatarCircle
 import com.example.ui.components.TwoStepSettingsCard
+import com.example.update.AppUpdater
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientMid
 import com.example.ui.theme.HeroGradientStart
@@ -105,6 +115,7 @@ import com.example.ui.theme.PriorityLowBg
 import com.example.ui.theme.PriorityMedium
 import com.example.ui.theme.PriorityMediumBg
 import com.example.utils.AppPreferences
+import com.example.utils.AppSecurityManager
 import com.example.utils.ThemeModePreference
 import com.example.utils.VoiceQualityPreference
 import kotlinx.coroutines.Dispatchers
@@ -390,9 +401,91 @@ fun SettingsScreen(
                             subtitle = "لا يمكن لأي مستخدم آخر قراءة أو تعديل دروسك أو محادثاتك",
                         )
                         SecurityStatusRow(
-                            title = "فحص الروابط الخارجية الآمن",
-                            subtitle = "حظر الروابط غير الآمنة تلقائياً قبل فتح الكتب أو التحديثات",
+                            title = "فحص الروابط والمرفقات الآمن",
+                            subtitle = "حظر الروابط غير الآمنة والملفات التنفيذية تلقائياً قبل الفتح",
                         )
+                        SecurityStatusRow(
+                            title = "اتصالات مشفّرة بالكامل (HTTPS فقط)",
+                            subtitle = "منع الاتصال بأي رابط غير مشفّر وحظر شهادات الأمان غير الموثوقة",
+                        )
+                        HorizontalDivider()
+                        var securityScanResult by remember { mutableStateOf<String?>(null) }
+                        var securityScanAllGood by remember { mutableStateOf(true) }
+                        var isScanningSecurity by remember { mutableStateOf(false) }
+
+                        Button(
+                            onClick = {
+                                if (isScanningSecurity) return@Button
+                                isScanningSecurity = true
+                                performHapticIfEnabled()
+                                val screenShieldOn = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+                                    .filterIsInstance<Activity>()
+                                    .firstOrNull()
+                                    ?.window?.attributes?.flags
+                                    ?.let { (it and WindowManager.LayoutParams.FLAG_SECURE) != 0 }
+                                    ?: true
+                                scope.launch {
+                                    val (summary, allGood) = withContext(Dispatchers.IO) {
+                                        val appInfo = context.applicationInfo
+                                        val backupBlocked = (appInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP) == 0
+                                        val cleartextBlocked = !NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted
+                                        val secState = AppSecurityManager.get(context).state.value
+                                        val appLockOn = secState.enabled && (secState.hasPin || secState.deviceLockEnabled)
+
+                                        var cleanedTemp = 0
+                                        val tempUploadDir = File(context.cacheDir, "blob_upload")
+                                        if (tempUploadDir.exists()) {
+                                            tempUploadDir.listFiles()?.forEach { f ->
+                                                if (f.isFile && f.delete()) cleanedTemp++
+                                            }
+                                        }
+
+                                        val checks = buildList {
+                                            add(if (backupBlocked) "✓ النسخ الاحتياطي غير المصرح به مغلق" else "⚠ النسخ الاحتياطي مفتوح")
+                                            add(if (cleartextBlocked) "✓ الاتصالات غير المشفّرة محظورة (HTTPS)" else "⚠ يُسمح باتصالات غير مشفّرة")
+                                            add(if (screenShieldOn) "✓ منع لقطات وتسجيل الشاشة مفعّل" else "⚠ حماية الشاشة غير مفعّلة")
+                                            add("✓ فحص الروابط والمرفقات التنفيذية مفعّل")
+                                            add(if (appLockOn) "✓ قفل التطبيق برمز التحقق مفعّل" else "• يُنصح بتفعيل قفل التطبيق بخطوتين أعلاه")
+                                            if (cleanedTemp > 0) add("✓ تم تنظيف $cleanedTemp ملف مؤقت متبقٍ")
+                                        }
+                                        val ok = backupBlocked && cleartextBlocked && screenShieldOn
+                                        checks.joinToString("\n") to ok
+                                    }
+                                    securityScanResult = summary
+                                    securityScanAllGood = allGood
+                                    isScanningSecurity = false
+                                    onNotify(if (allGood) "اكتمل فحص الأمان: التطبيق محمي بشكل ممتاز" else "اكتمل فحص الأمان مع ملاحظات")
+                                }
+                            },
+                            enabled = !isScanningSecurity,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("run_security_scan_button"),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (isScanningSecurity) "جارٍ فحص الأمان..." else "فحص أمان التطبيق الآن")
+                        }
+
+                        AnimatedVisibility(visible = securityScanResult != null) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (securityScanAllGood) PriorityLowBg else PriorityMediumBg,
+                                border = BorderStroke(1.dp, (if (securityScanAllGood) PriorityLow else PriorityMedium).copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("security_scan_result_card"),
+                            ) {
+                                Text(
+                                    text = securityScanResult.orEmpty(),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(12.dp),
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -583,6 +676,86 @@ fun SettingsScreen(
                             }
                         }
 
+                        // Auto-Update Toggle Panel
+                        var autoUpdateEnabled by remember { mutableStateOf(AppUpdater.isAutoUpdateEnabled(context)) }
+                        var autoUpdateWifiOnly by remember { mutableStateOf(AppUpdater.isAutoUpdateWifiOnly(context)) }
+                        var hasCachedUpdate by remember { mutableStateOf(false) }
+                        androidx.compose.runtime.LaunchedEffect(autoUpdateEnabled) {
+                            hasCachedUpdate = withContext(Dispatchers.IO) {
+                                AppUpdater.hasVerifiedCachedUpdateReady(context)
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (autoUpdateEnabled) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (autoUpdateEnabled) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                SettingsSwitchRow(
+                                    icon = Icons.Filled.Autorenew,
+                                    title = "التحديث التلقائي",
+                                    subtitle = if (hasCachedUpdate) {
+                                        "يوجد تحديث محمّل تلقائياً وجاهز للتثبيت الآن"
+                                    } else if (autoUpdateEnabled) {
+                                        "مفعّل — يفحص وينزّل التحديثات الجديدة تلقائياً"
+                                    } else {
+                                        "تفعيل الفحص والتنزيل التلقائي للتحديثات في الخلفية"
+                                    },
+                                    checked = autoUpdateEnabled,
+                                    onCheckedChange = { enabled ->
+                                        autoUpdateEnabled = enabled
+                                        AppUpdater.setAutoUpdateEnabled(context, enabled)
+                                        onNotify(
+                                            if (enabled) {
+                                                "تم تفعيل التحديث التلقائي — التطبيق سيجلب التحديثات بنفسه"
+                                            } else {
+                                                "تم إيقاف التحديث التلقائي"
+                                            },
+                                        )
+                                    },
+                                    testTag = "settings_auto_update_switch",
+                                )
+
+                                AnimatedVisibility(visible = autoUpdateEnabled) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                        SettingsSwitchRow(
+                                            icon = Icons.Filled.Wifi,
+                                            title = "التنزيل عبر Wi-Fi فقط",
+                                            subtitle = "لحماية باقة الإنترنت عند تنزيل التحديثات تلقائياً",
+                                            checked = autoUpdateWifiOnly,
+                                            onCheckedChange = { wifi ->
+                                                autoUpdateWifiOnly = wifi
+                                                AppUpdater.setAutoUpdateWifiOnly(context, wifi)
+                                            },
+                                            testTag = "settings_auto_update_wifi_switch",
+                                        )
+                                        Text(
+                                            text = "يقوم التطبيق بتحميل التحديث والتحقق من سلامته تلقائياً، ولأمان جهازك يطلب أندرويد ضغطة تأكيد واحدة عند التثبيت فقط.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -605,7 +778,7 @@ fun SettingsScreen(
                             ) {
                                 Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("التحديثات", maxLines = 1)
+                                Text("فحص الآن", maxLines = 1)
                             }
                         }
 

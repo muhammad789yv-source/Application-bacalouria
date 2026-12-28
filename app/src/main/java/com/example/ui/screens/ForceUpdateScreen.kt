@@ -384,6 +384,29 @@ fun ForceUpdateScreen(
         }
     }
 
+    // When the student enabled Auto-Update, automatically start downloading or launch installer once per entry.
+    var autoTriggeredOnce by remember(activeInfo?.versionCode) { mutableStateOf(false) }
+    LaunchedEffect(phase, activeInfo?.versionCode, readyApk) {
+        if (autoTriggeredOnce || !AppUpdater.isAutoUpdateEnabled(context)) return@LaunchedEffect
+        val info = activeInfo ?: return@LaunchedEffect
+        when (phase) {
+            UpdatePhase.READY_TO_INSTALL -> {
+                val apk = readyApk
+                if (apk != null && activity != null && AppUpdater.canInstall(activity)) {
+                    autoTriggeredOnce = true
+                    triggerInstaller(apk)
+                }
+            }
+            UpdatePhase.IDLE -> {
+                if (AppUpdater.isValidHttpsUrl(info.downloadUrl)) {
+                    autoTriggeredOnce = true
+                    startInAppDownload()
+                }
+            }
+            else -> Unit
+        }
+    }
+
     val pulseTransition = rememberInfiniteTransition(label = "update_pulse")
     val pulseScale by pulseTransition.animateFloat(
         initialValue = 1f,

@@ -1028,11 +1028,13 @@ fun VideosScreen(
                                                                 }.getOrNull() ?: return@onSuccess
                                                                 if (att.isPdf) {
                                                                     activePdfPreview = Triple(contentUri, att.title, activeCourse.subject)
+                                                                } else if (FileBlobRepository.isDangerousAttachment(att.fileName.ifBlank { att.title }, att.mimeType)) {
+                                                                    onNotify("تم حظر فتح هذا الملف لأسباب أمنية.")
                                                                 } else {
                                                                     runCatching {
                                                                         context.startActivity(
                                                                             Intent(Intent.ACTION_VIEW).apply {
-                                                                                setDataAndType(contentUri, att.mimeType.ifBlank { "*/*" })
+                                                                                setDataAndType(contentUri, att.mimeType.ifBlank { "application/octet-stream" })
                                                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                                                             },
                                                                         )

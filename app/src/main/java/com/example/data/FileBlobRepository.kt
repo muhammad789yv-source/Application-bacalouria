@@ -298,8 +298,9 @@ class FileBlobRepository(
     fun preCacheUploadedBlob(context: Context, blobId: String, name: String, bytes: ByteArray) {
         runCatching {
             val cacheDir = blobCacheDir(context)
-            val safeName = sanitizeFileName(name.ifBlank { "blob_$blobId" })
-            val file = File(cacheDir, "${blobId}_$safeName")
+            val safeBlobId = sanitizeFileName(blobId)
+            val safeName = sanitizeFileName(name.ifBlank { "blob_$safeBlobId" })
+            val file = resolveConfinedFile(cacheDir, "${safeBlobId}_$safeName")
             file.writeBytes(bytes)
             resolvedCacheFiles[blobId] = file
         }
@@ -358,8 +359,9 @@ class FileBlobRepository(
                     return@withContext Result.failure(IllegalStateException("الملف غير موجود أو تم حذفه."))
                 }
                 val expectedName = sanitizeFileName(metaSnap.getString("name") ?: safeHint)
+                val safeBlobId = sanitizeFileName(blobId)
                 val expectedChunks = (metaSnap.get("chunkCount") as? Number)?.toInt() ?: 0
-                val finalFile = File(cacheDir, "${blobId}_$expectedName")
+                val finalFile = resolveConfinedFile(cacheDir, "${safeBlobId}_$expectedName")
                 if (finalFile.exists() && finalFile.length() > 0L) {
                     resolvedCacheFiles[blobId] = finalFile
                     onProgress(1, 1)
@@ -465,11 +467,43 @@ class FileBlobRepository(
             return before
         }
 
-        fun sanitizeFileName(raw: String): String =
-            raw.replace(Regex("[^a-zA-Z0-9._\\-\\u0600-\\u06FF ]"), "_")
+        private val BLOCKED_ATTACHMENT_EXTENSIONS = setOf(
+            "apk", "apks", "xapk", "aab", "dex", "jar", "so",
+            "exe", "msi", "bat", "cmd", "sh", "scr", "com", "ps1", "vbs",
+        )
+
+        private val BLOCKED_ATTACHMENT_MIMES = setOf(
+            "application/vnd.android.package-archive",
+            "application/x-msdownload",
+            "application/x-sh",
+            "application/java-archive",
+            "application/x-dex",
+        )
+
+        fun isDangerousAttachment(name: String, mime: String): Boolean {
+            val cleanMime = mime.substringBefore(';').trim().lowercase()
+            if (cleanMime in BLOCKED_ATTACHMENT_MIMES) return true
+            val ext = name.trim().lowercase().substringAfterLast('.', "")
+            return ext.isNotEmpty() && ext in BLOCKED_ATTACHMENT_EXTENSIONS
+        }
+
+        fun resolveConfinedFile(dir: File, childName: String): File {
+            val safeChild = sanitizeFileName(childName)
+            val baseCanonical = dir.canonicalFile
+            val candidate = File(baseCanonical, safeChild).canonicalFile
+            val prefix = baseCanonical.path.trimEnd(File.separatorChar) + File.separator
+            require(candidate.path.startsWith(prefix)) { "مسار الملف غير آمن." }
+            return candidate
+        }
+
+        fun sanitizeFileName(raw: String): String {
+            val cleaned = raw.replace(Regex("[^a-zA-Z0-9._\\-\\u0600-\\u06FF ]"), "_")
+                .replace(Regex("\\.{2,}"), "_")
                 .trim()
+                .trimStart('.')
                 .take(80)
-                .ifBlank { "file.bin" }
+            return cleaned.ifBlank { "file.bin" }
+        }
 
         fun formatBytes(bytes: Long): String = when {
             bytes < 1024L -> "$bytes B"

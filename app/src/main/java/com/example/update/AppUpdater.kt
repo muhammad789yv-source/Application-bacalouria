@@ -85,6 +85,45 @@ object AppUpdater {
 
     private const val JOB_ID = 4312
     private const val CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    private const val AUTO_CHECK_INTERVAL_MS = 2L * 60L * 60L * 1000L
+
+    private const val KEY_AUTO_UPDATE_ENABLED = "auto_update_enabled"
+    private const val KEY_AUTO_UPDATE_WIFI_ONLY = "auto_update_wifi_only"
+    private const val KEY_LAST_NOTIFIED_READY = "last_notified_ready_version"
+
+    /** True when the student enabled automatic background checking & pre-downloading of updates. */
+    fun isAutoUpdateEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_UPDATE_ENABLED, false)
+
+    /** Persists the Auto-Update toggle and immediately re-arms the background JobScheduler job. */
+    fun setAutoUpdateEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_UPDATE_ENABLED, enabled)
+            .apply()
+        schedulePeriodicCheck(context, forceReschedule = true)
+    }
+
+    /** True when background auto-downloads should only run on Wi-Fi / unmetered networks. */
+    fun isAutoUpdateWifiOnly(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_UPDATE_WIFI_ONLY, true)
+
+    /** Persists the Wi-Fi-only toggle and immediately re-arms the background JobScheduler job. */
+    fun setAutoUpdateWifiOnly(context: Context, wifiOnly: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_AUTO_UPDATE_WIFI_ONLY, wifiOnly)
+            .apply()
+        if (isAutoUpdateEnabled(context)) {
+            schedulePeriodicCheck(context, forceReschedule = true)
+        }
+    }
+
+    /** Returns true if a newer update APK is already downloaded and verified in cache. */
+    fun hasVerifiedCachedUpdateReady(context: Context): Boolean {
+        val info = loadRequiredUpdate(context) ?: return false
+        return getVerifiedCachedApk(context, info) != null
+    }
 
     /** Validates that a URL is HTTPS before downloading an APK inside the app. */
     fun isValidHttpsUrl(url: String): Boolean {
@@ -572,17 +611,80 @@ object AppUpdater {
         }
     }
 
-    /** Schedules a periodic 6-hour background update check. */
-    fun schedulePeriodicCheck(context: Context) {
+    /** Notifies the student once that the new APK finished auto-downloading and is ready to install. */
+    fun notifyUpdateReadyToInstall(context: Context, info: UpdateInfo) {
+        runCatching {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (prefs.getInt(KEY_LAST_NOTIFIED_READY, 0) >= info.versionCode) return
+
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "تحديثات التطبيق",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ).apply {
+                    description = "تنبيه لما ينزل إصدار جديد من التطبيق"
+                }
+                manager.createNotificationChannel(channel)
+            }
+
+            val openApp = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                context,
+                1,
+                openApp,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+            val label = info.versionName.ifBlank { "#${info.versionCode}" }
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("التحديث جاهز للتثبيت الآن")
+                .setContentText("تم تنزيل الإصدار $label تلقائياً والتحقق منه. اضغط لتأكيد التثبيت.")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+
+            manager.notify(NOTIFICATION_ID, notification)
+            prefs.edit().putInt(KEY_LAST_NOTIFIED_READY, info.versionCode).apply()
+        }
+    }
+
+    /** Schedules a periodic background update check (2h + auto-download when Auto-Update is ON, 6h otherwise). */
+    fun schedulePeriodicCheck(context: Context, forceReschedule: Boolean = false) {
         runCatching {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
                 ?: return
+            val autoEnabled = isAutoUpdateEnabled(context)
+            val wifiOnly = isAutoUpdateWifiOnly(context)
+            if (forceReschedule) {
+                scheduler.cancel(JOB_ID)
+            } else if (scheduler.getPendingJob(JOB_ID) != null) {
+                return
+            }
             val component = ComponentName(context, UpdateCheckJobService::class.java)
-            if (scheduler.getPendingJob(JOB_ID) != null) return
+            val interval = if (autoEnabled) AUTO_CHECK_INTERVAL_MS else CHECK_INTERVAL_MS
+            val networkType = if (autoEnabled && wifiOnly) {
+                JobInfo.NETWORK_TYPE_UNMETERED
+            } else {
+                JobInfo.NETWORK_TYPE_ANY
+            }
             val job = JobInfo.Builder(JOB_ID, component)
-                .setPeriodic(CHECK_INTERVAL_MS)
+                .setPeriodic(interval)
                 .setPersisted(true)
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setRequiredNetworkType(networkType)
                 .build()
             scheduler.schedule(job)
         }
@@ -595,7 +697,26 @@ object AppUpdater {
             Thread {
                 runCatching {
                     val found = runBlocking { checkForUpdate(appContext, force = true) }
-                    if (found != null) notifyUpdateAvailable(appContext, found)
+                    if (found != null) {
+                        if (isAutoUpdateEnabled(appContext)) {
+                            val existing = getVerifiedCachedApk(appContext, found)
+                            if (existing != null) {
+                                notifyUpdateReadyToInstall(appContext, found)
+                            } else if (hasRoomFor(appContext, found)) {
+                                val downloaded = runBlocking { downloadApkWithProgress(appContext, found) }
+                                if (downloaded != null && isVerifiedApk(appContext, downloaded)) {
+                                    notifyUpdateReadyToInstall(appContext, found)
+                                } else {
+                                    clearCachedApk(appContext)
+                                    notifyUpdateAvailable(appContext, found)
+                                }
+                            } else {
+                                notifyUpdateAvailable(appContext, found)
+                            }
+                        } else {
+                            notifyUpdateAvailable(appContext, found)
+                        }
+                    }
                 }
                 jobFinished(params, false)
             }.start()

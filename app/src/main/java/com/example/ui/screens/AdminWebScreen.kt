@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -19,6 +20,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.net.http.SslError
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -161,6 +163,10 @@ fun AdminWebScreen(onClose: () -> Unit) {
                             // لوحة الإدارة صفحة ويب بس: مفيش داعي توصّل لملفات الجهاز ولا محتوى مشفّر.
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            settings.allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            settings.allowUniversalAccessFromFileURLs = false
                             settings.javaScriptCanOpenWindowsAutomatically = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -186,14 +192,20 @@ fun AdminWebScreen(onClose: () -> Unit) {
                                     val scheme = uri.scheme?.lowercase().orEmpty()
                                     val host = uri.host?.lowercase().orEmpty()
                                     if (scheme == "https" && host == ADMIN_PANEL_HOST) return false
-                                    if (scheme == "https" || scheme == "http") {
-                                        runCatching {
-                                            viewContext.startActivity(
-                                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                            )
-                                        }
+                                    if (request.isForMainFrame && (scheme == "https" || scheme == "http")) {
+                                        com.example.utils.SafeUrl.openExternalUrl(viewContext, uri.toString())
                                     }
                                     return true
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: SslError?,
+                                ) {
+                                    handler?.cancel()
+                                    failed = true
+                                    loading = false
                                 }
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -320,7 +332,9 @@ private fun startPanelDownload(
     val safeUri = com.example.utils.SafeUrl.parseSafeHttpUri(url, requireHttps = true) ?: return
     try {
         val request = DownloadManager.Request(safeUri)
-        CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+        if (safeUri.host?.lowercase() == ADMIN_PANEL_HOST) {
+            CookieManager.getInstance().getCookie(url)?.let { request.addRequestHeader("Cookie", it) }
+        }
         userAgent?.let { request.addRequestHeader("User-Agent", it) }
         request.setMimeType(mimeType)
         request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)

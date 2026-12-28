@@ -72,6 +72,17 @@ service cloud.firestore {
     }
 
     // --- Validation Helpers ---
+    function isValidLastWatched(lw) {
+      return lw is map &&
+        lw.keys().hasOnly(['videoId', 'title', 'unitId', 'courseId', 'coverUrl', 'updatedAtMs']) &&
+        (!('videoId' in lw) || (lw.videoId is string && lw.videoId.size() <= 128)) &&
+        (!('title' in lw) || (lw.title is string && lw.title.size() <= 160)) &&
+        (!('unitId' in lw) || (lw.unitId is string && lw.unitId.size() <= 128)) &&
+        (!('courseId' in lw) || (lw.courseId is string && lw.courseId.size() <= 128)) &&
+        (!('coverUrl' in lw) || (lw.coverUrl is string && lw.coverUrl.size() <= 800 && (lw.coverUrl.size() == 0 || lw.coverUrl.matches('^https?://.+')))) &&
+        (!('updatedAtMs' in lw) || (lw.updatedAtMs is int && lw.updatedAtMs >= 0));
+    }
+
     function isValidUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
@@ -87,6 +98,7 @@ service cloud.firestore {
         (!('address' in data) || (data.address is string && data.address.size() <= 200)) &&
         (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 24 && data.phoneNumber.matches('^$|^[0-9+()\\-\\s]{7,24}$'))) &&
         (!('preferredDarkMode' in data) || data.preferredDarkMode is bool) &&
+        (!('lastWatched' in data) || isValidLastWatched(data.lastWatched)) &&
         (!('accountStatus' in data) || data.accountStatus in ['ACTIVE', 'MUTED', 'BANNED']) &&
         (!('role' in data) || data.role in ['STUDENT', 'MODERATOR', 'OWNER']) &&
         (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
@@ -108,7 +120,7 @@ service cloud.firestore {
         data.status in ['PENDING', 'IN_PROGRESS', 'COMPLETED'] &&
         data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 600 &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
-        (!('resourceUrl' in data) || (data.resourceUrl is string && data.resourceUrl.size() <= 300)) &&
+        (!('resourceUrl' in data) || (data.resourceUrl is string && data.resourceUrl.size() <= 300 && (data.resourceUrl.size() == 0 || data.resourceUrl.matches('^https?://.+')))) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -150,7 +162,7 @@ service cloud.firestore {
         (!('forceUpdateEnabled' in data) || data.forceUpdateEnabled is bool) &&
         (!('minRequiredVersionCode' in data) || (data.minRequiredVersionCode is int && data.minRequiredVersionCode >= 1 && data.minRequiredVersionCode <= 100000)) &&
         (!('latestVersionName' in data) || (data.latestVersionName is string && data.latestVersionName.size() <= 30)) &&
-        (!('updateUrl' in data) || (data.updateUrl is string && data.updateUrl.size() <= 400)) &&
+        (!('updateUrl' in data) || (data.updateUrl is string && data.updateUrl.size() <= 400 && (data.updateUrl.size() == 0 || data.updateUrl.matches('^https://.+')))) &&
         (!('updateMessage' in data) || (data.updateMessage is string && data.updateMessage.size() <= 400)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 100 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -161,7 +173,7 @@ service cloud.firestore {
       return data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
         data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 600 &&
-        (!('url' in data) || (data.url is string && data.url.size() <= 300)) &&
+        (!('url' in data) || (data.url is string && data.url.size() <= 300 && (data.url.size() == 0 || data.url.matches('^https?://.+')))) &&
         data.published is bool &&
         data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -813,14 +825,28 @@ service cloud.firestore {
         incoming().visibility in ['PUBLIC', 'FRIEND'] &&
         incoming().opponentId == '' &&
         incoming().winnerId == '' &&
+        incoming().questionCount is int &&
         incoming().questionCount >= 1 &&
         incoming().questionCount <= 40 &&
+        incoming().timeLimitMinutes is int &&
         incoming().timeLimitMinutes >= 1 &&
         incoming().timeLimitMinutes <= 60 &&
+        incoming().pointsPerQuestion is int &&
         incoming().pointsPerQuestion >= 1 &&
         incoming().pointsPerQuestion <= 100 &&
+        incoming().challengerScore is int &&
         incoming().challengerScore >= 0 &&
+        incoming().challengerScore <= incoming().questionCount &&
+        incoming().challengerPoints is int &&
         incoming().challengerPoints >= 0 &&
+        incoming().challengerPoints <= incoming().questionCount * incoming().pointsPerQuestion &&
+        incoming().challengerSeconds is int &&
+        incoming().challengerSeconds >= 0 &&
+        incoming().challengerSeconds <= 86400 &&
+        incoming().opponentScore == 0 &&
+        incoming().opponentPoints == 0 &&
+        incoming().opponentSeconds == 0 &&
+        incoming().questions is list &&
         incoming().questions.size() >= 1 &&
         incoming().questions.size() <= 40 &&
         incoming().keys().hasAll(['title', 'subject', 'topic', 'questionCount', 'timeLimitMinutes', 'pointsPerQuestion', 'createdBy', 'createdByName', 'status', 'visibility', 'challengerScore', 'challengerPoints', 'challengerSeconds', 'opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'winnerId', 'questions', 'createdAt', 'updatedAt']) &&
@@ -838,6 +864,15 @@ service cloud.firestore {
             incoming().status == 'OPEN' &&
             incoming().visibility in ['PUBLIC', 'FRIEND'] &&
             incoming().opponentId == '' &&
+            incoming().challengerScore is int &&
+            incoming().challengerScore >= 0 &&
+            incoming().challengerScore <= existing().questionCount &&
+            incoming().challengerPoints is int &&
+            incoming().challengerPoints >= 0 &&
+            incoming().challengerPoints <= existing().questionCount * existing().pointsPerQuestion &&
+            incoming().challengerSeconds is int &&
+            incoming().challengerSeconds >= 0 &&
+            incoming().challengerSeconds <= 86400 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['challengerScore', 'challengerPoints', 'challengerSeconds', 'status', 'visibility', 'updatedAt'])) ||
           // الخصم بيقبل التحدي ويسجل نتيجته
           (request.auth.uid != existing().createdBy &&
@@ -845,8 +880,16 @@ service cloud.firestore {
             existing().opponentId == '' &&
             incoming().status == 'FINISHED' &&
             incoming().opponentId == request.auth.uid &&
+            incoming().opponentScore is int &&
             incoming().opponentScore >= 0 &&
+            incoming().opponentScore <= existing().questionCount &&
+            incoming().opponentPoints is int &&
             incoming().opponentPoints >= 0 &&
+            incoming().opponentPoints <= existing().questionCount * existing().pointsPerQuestion &&
+            incoming().opponentSeconds is int &&
+            incoming().opponentSeconds >= 0 &&
+            incoming().opponentSeconds <= 86400 &&
+            incoming().winnerId in ['', existing().createdBy, request.auth.uid] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['opponentId', 'opponentName', 'opponentScore', 'opponentPoints', 'opponentSeconds', 'status', 'winnerId', 'updatedAt'])) ||
           // ترحيل التحديات القديمة: صاحبها بيحدد نوع الظهور قبل ما حد يقبلها
           (request.auth.uid == existing().createdBy &&
