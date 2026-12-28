@@ -96,13 +96,17 @@ class VideoCourseRepository(private val db: FirebaseFirestore) {
         Unit
     }
 
-    /** ترتيب جديد لمجموعة وحدات مرة واحدة (بيستخدم بعد السحب/التحريك). */
+    /** ترتيب جديد لمجموعة وحدات مرة واحدة (Atomic Batch). */
     suspend fun applyUnitOrder(ordered: List<VideoUnit>): Result<Unit> = runCatching {
+        if (ordered.isEmpty()) return@runCatching
+        val batch = db.batch()
         ordered.forEachIndexed { index, unit ->
-            unitsCollection.document(unit.id).update(
+            batch.update(
+                unitsCollection.document(unit.id),
                 mapOf("order" to index, "updatedAt" to FieldValue.serverTimestamp()),
-            ).await()
+            )
         }
+        batch.commit().await()
         Unit
     }
 

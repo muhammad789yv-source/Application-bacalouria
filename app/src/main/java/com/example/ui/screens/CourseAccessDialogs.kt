@@ -102,17 +102,28 @@ private fun extractDigitsFromPrice(label: String): String =
 fun RedeemCourseCodeDialog(
     course: VideoCourse,
     onRedeem: (code: String, onDone: (Boolean, String?) -> Unit) -> Unit,
+    onLookupCoupon: (code: String, onDone: (com.example.data.CourseCoupon?, String?) -> Unit) -> Unit = { _, cb -> cb(null, "غير متاح حالياً.") },
+    onRedeemFreeCoupon: (code: String, onDone: (Boolean, String?) -> Unit) -> Unit = { _, cb -> cb(false, "غير متاح حالياً.") },
     onOpenSupport: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var codeInput by remember { mutableStateOf("") }
+    // 0 = اشترك الآن (دفع + كوبون خصم), 1 = لدي كود تفعيل
+    var tabMode by remember(course.id) { mutableIntStateOf(0) }
+    var codeInput by remember(course.id) { mutableStateOf("") }
+    var couponInput by remember(course.id) { mutableStateOf("") }
+    var appliedCoupon by remember(course.id) { mutableStateOf<com.example.data.CourseCoupon?>(null) }
+    var checkingCoupon by remember(course.id) { mutableStateOf(false) }
+    var couponError by remember(course.id) { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var copiedHint by remember { mutableStateOf(false) }
 
+    val basePriceInt = remember(course.priceLabel) { extractDigitsFromPrice(course.priceLabel).toIntOrNull() ?: 0 }
+    val finalPriceInt = appliedCoupon?.computeFinalPrice(basePriceInt) ?: basePriceInt
+
     AlertDialog(
-        onDismissRequest = { if (!submitting) onDismiss() },
+        onDismissRequest = { if (!submitting && !checkingCoupon) onDismiss() },
         shape = RoundedCornerShape(24.dp),
         icon = {
             Surface(
@@ -129,7 +140,7 @@ fun RedeemCourseCodeDialog(
         },
         title = {
             Text(
-                text = "تفعيل الكورس بكود",
+                text = "اشترك الآن في الكورس",
                 fontWeight = FontWeight.ExtraBold,
                 style = MaterialTheme.typography.titleLarge,
             )
@@ -145,100 +156,250 @@ fun RedeemCourseCodeDialog(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (course.priceLabel.isNotBlank()) {
+
+                // Segmented switch between Subscribe+Coupon and Activation Code
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = tabMode == 0,
+                        onClick = { tabMode = 0; errorMsg = null },
+                        label = { Text("دفع وكوبون", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f).testTag("subscribe_tab_pay"),
+                    )
+                    FilterChip(
+                        selected = tabMode == 1,
+                        onClick = { tabMode = 1; errorMsg = null },
+                        label = { Text("لدي كود تفعيل", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f).testTag("subscribe_tab_code"),
+                    )
+                }
+
+                // Price banner (shows live discount if coupon applied)
+                if (course.priceLabel.isNotBlank() || basePriceInt > 0) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFFEF3C7),
-                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f)),
+                        color = if (appliedCoupon != null) Color(0xFFECFDF5) else Color(0xFFFEF3C7),
+                        border = BorderStroke(
+                            1.dp,
+                            if (appliedCoupon != null) Color(0xFF059669).copy(alpha = 0.5f) else Color(0xFFF59E0B).copy(alpha = 0.5f),
+                        ),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Payments,
-                                contentDescription = null,
-                                tint = Color(0xFFB45309),
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Text(
-                                text = "سعر الكورس: ${course.priceLabel}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFF92400E),
-                            )
-                        }
-                    }
-                }
-                if (course.purchaseContact.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    ) {
                         Column(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text(
-                                text = "طريقة الدفع للحصول على الكود:",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = course.purchaseContact,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
+                                Icon(
+                                    imageVector = Icons.Filled.Payments,
+                                    contentDescription = null,
+                                    tint = if (appliedCoupon != null) Color(0xFF047857) else Color(0xFFB45309),
+                                    modifier = Modifier.size(20.dp),
                                 )
-                                IconButton(
-                                    onClick = {
-                                        copyText(context, "بيانات دفع الكورس", course.purchaseContact)
-                                        copiedHint = true
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = if (copiedHint) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
-                                        contentDescription = "نسخ بيانات الدفع",
-                                        tint = if (copiedHint) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp),
+                                if (appliedCoupon != null && basePriceInt > 0) {
+                                    Text(
+                                        text = if (finalPriceInt == 0) "السعر بعد الخصم: مجاني!" else "السعر بعد الخصم: $finalPriceInt جنيه",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF047857),
+                                    )
+                                } else {
+                                    Text(
+                                        text = "سعر الكورس: ${course.priceLabel}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF92400E),
                                     )
                                 }
                             }
-                            if (copiedHint) {
+                            if (appliedCoupon != null) {
                                 Text(
-                                    text = "تم نسخ بيانات الدفع بنجاح.",
+                                    text = "تم تطبيق الكوبون ${appliedCoupon!!.code} (${appliedCoupon!!.discountLabel()})" +
+                                        if (basePriceInt > 0) " بدل $basePriceInt جنيه" else "",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color(0xFF059669),
-                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF065F46),
+                                    fontWeight = FontWeight.SemiBold,
                                 )
                             }
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = codeInput,
-                    onValueChange = {
-                        codeInput = it.uppercase().replace(" ", "")
-                        errorMsg = null
-                    },
-                    label = { Text("كود التفعيل") },
-                    placeholder = { Text("مثال: BAC-A1B2-C3D4") },
-                    singleLine = true,
-                    enabled = !submitting,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                    leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("redeem_code_input"),
-                )
+
+                if (tabMode == 0) {
+                    // Coupon input row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = couponInput,
+                            onValueChange = {
+                                couponInput = it.uppercase().replace(" ", "")
+                                couponError = null
+                                if (appliedCoupon?.code != couponInput) appliedCoupon = null
+                            },
+                            label = { Text("كوبون خصم (اختياري)") },
+                            placeholder = { Text("SAVE20") },
+                            singleLine = true,
+                            enabled = !checkingCoupon && !submitting,
+                            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).testTag("coupon_redeem_input"),
+                        )
+                        Button(
+                            onClick = {
+                                val clean = couponInput.trim()
+                                if (clean.length < 3) {
+                                    couponError = "اكتب كود الكوبون الأول."
+                                    return@Button
+                                }
+                                checkingCoupon = true
+                                couponError = null
+                                onLookupCoupon(clean) { found, err ->
+                                    checkingCoupon = false
+                                    if (found != null) {
+                                        appliedCoupon = found
+                                        couponError = null
+                                    } else {
+                                        appliedCoupon = null
+                                        couponError = err ?: "الكوبون غير صالح."
+                                    }
+                                }
+                            },
+                            enabled = !checkingCoupon && !submitting && couponInput.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(52.dp).testTag("apply_coupon_button"),
+                        ) {
+                            if (checkingCoupon) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            } else {
+                                Text("تطبيق", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                    if (!couponError.isNullOrBlank()) {
+                        Text(
+                            text = couponError.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
+                    if (course.purchaseContact.isNotBlank() && appliedCoupon?.isHundredPercentFree != true) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "طريقة الدفع للحصول على الكود:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = course.purchaseContact,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            val summary = buildString {
+                                                append("طلب اشتراك كورس: ${course.title}")
+                                                if (appliedCoupon != null) {
+                                                    append("\nالكوبون: ${appliedCoupon!!.code} (${appliedCoupon!!.discountLabel()})")
+                                                    if (basePriceInt > 0) append("\nالسعر بعد الخصم: $finalPriceInt جنيه بدل $basePriceInt جنيه")
+                                                } else if (course.priceLabel.isNotBlank()) {
+                                                    append("\nالسعر: ${course.priceLabel}")
+                                                }
+                                                append("\nبيانات الدفع: ${course.purchaseContact}")
+                                            }
+                                            copyText(context, "بيانات دفع الكورس", summary)
+                                            copiedHint = true
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = if (copiedHint) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
+                                            contentDescription = "نسخ بيانات الدفع",
+                                            tint = if (copiedHint) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                if (copiedHint) {
+                                    Text(
+                                        text = "تم نسخ تفاصيل الاشتراك والدفع بنجاح.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF059669),
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (appliedCoupon?.isHundredPercentFree != true) {
+                        OutlinedButton(
+                            onClick = {
+                                val summary = buildString {
+                                    append("طلب اشتراك كورس: ${course.title}")
+                                    if (appliedCoupon != null) {
+                                        append(" • كوبون: ${appliedCoupon!!.code} (${appliedCoupon!!.discountLabel()})")
+                                        if (basePriceInt > 0) append(" • المطلوب: $finalPriceInt جنيه")
+                                    } else if (course.priceLabel.isNotBlank()) {
+                                        append(" • السعر: ${course.priceLabel}")
+                                    }
+                                }
+                                copyText(context, "تفاصيل الاشتراك", summary)
+                                onDismiss()
+                                onOpenSupport()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("أرسل إيصال الدفع للدعم (تم النسخ)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = codeInput,
+                        onValueChange = {
+                            codeInput = it.uppercase().replace(" ", "")
+                            errorMsg = null
+                        },
+                        label = { Text("كود التفعيل") },
+                        placeholder = { Text("مثال: BAC-A1B2-C3D4") },
+                        singleLine = true,
+                        enabled = !submitting,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                        leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("redeem_code_input"),
+                    )
+                }
+
                 if (!errorMsg.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -252,52 +413,75 @@ fun RedeemCourseCodeDialog(
                         )
                     }
                 }
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onOpenSupport()
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) {
-                    Icon(Icons.Filled.SupportAgent, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("أرسل إيصال الدفع للدعم المباشر", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val clean = codeInput.trim()
-                    if (clean.length < 4) {
-                        errorMsg = "اكتب كود التفعيل كاملاً الأول."
-                        return@Button
+            if (tabMode == 0 && appliedCoupon?.isHundredPercentFree == true) {
+                Button(
+                    onClick = {
+                        val couponCode = appliedCoupon?.code ?: return@Button
+                        submitting = true
+                        errorMsg = null
+                        onRedeemFreeCoupon(couponCode) { ok, err ->
+                            submitting = false
+                            if (ok) onDismiss() else errorMsg = err ?: "تعذر تفعيل الكوبون."
+                        }
+                    },
+                    enabled = !submitting,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("redeem_free_coupon_button"),
+                ) {
+                    if (submitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
                     }
-                    submitting = true
-                    errorMsg = null
-                    onRedeem(clean) { ok, err ->
-                        submitting = false
-                        if (ok) onDismiss() else errorMsg = err ?: "الكود غير صالح."
-                    }
-                },
-                enabled = !submitting && codeInput.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.testTag("redeem_code_submit_button"),
-            ) {
-                if (submitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
+                    Text(if (submitting) "جاري التفعيل..." else "تفعيل مجاناً الآن", fontWeight = FontWeight.Bold)
                 }
-                Text(if (submitting) "جاري التفعيل..." else "تفعيل الكورس", fontWeight = FontWeight.Bold)
+            } else if (tabMode == 1) {
+                Button(
+                    onClick = {
+                        val clean = codeInput.trim()
+                        if (clean.length < 4) {
+                            errorMsg = "اكتب كود التفعيل كاملاً الأول."
+                            return@Button
+                        }
+                        submitting = true
+                        errorMsg = null
+                        onRedeem(clean) { ok, err ->
+                            submitting = false
+                            if (ok) onDismiss() else errorMsg = err ?: "الكود غير صالح."
+                        }
+                    },
+                    enabled = !submitting && codeInput.isNotBlank(),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("redeem_code_submit_button"),
+                ) {
+                    if (submitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(if (submitting) "جاري التفعيل..." else "تفعيل الكورس", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = { tabMode = 1 },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("switch_to_code_button"),
+                ) {
+                    Text("إدخال كود التفعيل", fontWeight = FontWeight.Bold)
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !submitting) { Text("إلغاء") }
+            TextButton(onClick = onDismiss, enabled = !submitting && !checkingCoupon) { Text("إغلاق") }
         },
     )
 }
@@ -483,6 +667,23 @@ fun CourseAccessCodesAdminCard(
                             )
                         }
                     }
+                }
+            }
+
+            if (paid && !course.paid) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFFEF3C7),
+                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "تنبيه: بمجرد الحفظ سيُطلب من جميع الطلاب (حتى لو كانوا يشاهدونه مجاناً سابقاً) الاشتراك والدفع فوراً لفتح الكورس.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF92400E),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(8.dp),
+                    )
                 }
             }
 

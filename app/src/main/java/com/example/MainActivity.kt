@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -175,13 +176,14 @@ private fun AppContent(
 
     // Listen to own profile doc so owner remote PIN reset/replacement works even on the lock screen
     val activeUid = currentUser?.uid
-    DisposableEffect(activeUid) {
+    val firestoreDatabaseId = stringResource(com.example.R.string.firestore_database_id)
+    DisposableEffect(activeUid, firestoreDatabaseId) {
         if (activeUid.isNullOrBlank()) {
             return@DisposableEffect onDispose {}
         }
         // نفس قاعدة Firestore المسماة اللي باقي التطبيق بيستخدمها، مش (default).
         val profileDb = com.google.firebase.firestore.FirebaseFirestore
-            .getInstance(context.getString(com.example.R.string.firestore_database_id))
+            .getInstance(firestoreDatabaseId)
         val reg = profileDb.collection("users").document(activeUid)
             .addSnapshotListener { snap, _ ->
                 if (snap == null || !snap.exists()) return@addSnapshotListener

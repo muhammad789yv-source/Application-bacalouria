@@ -61,7 +61,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.CourseAccessCode
+import com.example.data.CourseCoupon
+import com.example.data.CourseManualGrant
 import com.example.data.StudyVideo
+import com.example.data.UserProfile
 import com.example.data.VideoCourse
 import com.example.data.VideoUnit
 
@@ -95,15 +98,31 @@ fun AdminCoursesSection(
     onDeleteCourse: (VideoCourse) -> Unit,
     onOpenUnitsManager: () -> Unit,
     onNotify: (String) -> Unit,
+    allUsers: List<UserProfile> = emptyList(),
+    coupons: List<CourseCoupon> = emptyList(),
+    couponsError: String? = null,
+    onObserveCoupons: () -> Unit = {},
+    onCreateCoupon: (String, String, String, Int, Int, String) -> Unit = { _, _, _, _, _, _ -> },
+    onToggleCouponActive: (CourseCoupon) -> Unit = {},
+    onDeleteCoupon: (CourseCoupon) -> Unit = {},
+    manualGrants: List<CourseManualGrant> = emptyList(),
+    grantsError: String? = null,
+    onObserveManualGrants: (String) -> Unit = {},
+    onGrantCourseWithoutCode: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onRevokeManualGrant: (CourseManualGrant) -> Unit = {},
 ) {
     var filter by remember { mutableStateOf("ALL") } // ALL, PAID, FREE
     var selectedCourseId by remember { mutableStateOf<String?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var showCouponsPanel by remember { mutableStateOf(false) }
     var pendingDeleteCourse by remember { mutableStateOf<VideoCourse?>(null) }
+
+    LaunchedEffect(Unit) { onObserveCoupons() }
 
     LaunchedEffect(selectedCourseId) {
         val id = selectedCourseId ?: return@LaunchedEffect
         onObserveCourseCodes(id)
+        onObserveManualGrants(id)
     }
 
     val filtered = remember(courses, filter) {
@@ -261,6 +280,24 @@ fun AdminCoursesSection(
                 selected = filter == "FREE",
                 onClick = { filter = "FREE" },
                 label = { Text("مجانية ($freeCount)") },
+            )
+            FilterChip(
+                selected = showCouponsPanel,
+                onClick = { showCouponsPanel = !showCouponsPanel },
+                label = { Text("كوبونات الخصم (${coupons.size})") },
+                modifier = Modifier.testTag("toggle_coupons_panel_chip"),
+            )
+        }
+
+        if (showCouponsPanel) {
+            CourseCouponsAdminCard(
+                courses = courses,
+                coupons = coupons,
+                couponsError = couponsError,
+                onCreateCoupon = onCreateCoupon,
+                onToggleActive = onToggleCouponActive,
+                onDeleteCoupon = onDeleteCoupon,
+                onNotify = onNotify,
             )
         }
 
@@ -446,6 +483,16 @@ fun AdminCoursesSection(
                                 onToggleCodeActive = onToggleCodeActive,
                                 onDeleteCode = onDeleteCourseCode,
                                 onNotify = onNotify,
+                            )
+                            CourseManualGrantsAdminCard(
+                                course = course,
+                                users = allUsers,
+                                grants = manualGrants.filter { it.courseId == course.id },
+                                grantsError = grantsError,
+                                onGrantStudent = { uid, name, email, note ->
+                                    onGrantCourseWithoutCode(course.id, uid, name, email, note)
+                                },
+                                onRevokeGrant = onRevokeManualGrant,
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

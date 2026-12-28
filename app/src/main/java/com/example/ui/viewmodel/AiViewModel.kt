@@ -54,6 +54,7 @@ class AiViewModel(
     private var summaryJob: Job? = null
     private var lastPromptText: String = ""
     private var lastPromptBitmap: Bitmap? = null
+    private var hasAutoRestoredLatest: Boolean = false
 
     private val _activeConversationId = MutableStateFlow<String?>(null)
     val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
@@ -120,8 +121,32 @@ class AiViewModel(
         historyRepository = repository
         if (_historyUserId.value != userId) {
             _historyUserId.value = userId
+            hasAutoRestoredLatest = false
             if (userId == null) {
                 _activeConversationId.value = null
+            } else {
+                // Auto-restore the most recent saved conversation once on open
+                viewModelScope.launch {
+                    try {
+                        repository.observeConversations(userId).collect { list ->
+                            if (!hasAutoRestoredLatest &&
+                                _activeConversationId.value == null &&
+                                !_hasUsedAi.value &&
+                                !_isChatLoading.value &&
+                                list.isNotEmpty()
+                            ) {
+                                hasAutoRestoredLatest = true
+                                loadConversation(list.first())
+                            } else if (list.isEmpty()) {
+                                hasAutoRestoredLatest = true
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Auto-restore history check failed", e)
+                    }
+                }
             }
         }
     }
@@ -247,6 +272,10 @@ class AiViewModel(
                 val convId = _activeConversationId.value ?: run {
                     val autoTitle = userText.replace('\n', ' ').trim().take(52).ifBlank { "محادثة دراسية" }
                     repo.createConversation(autoTitle, studyMode, assistantReply.take(160))
+                        .onFailure { err ->
+                            Log.w(TAG, "Failed creating AI conversation", err)
+                            _chatError.value = "لم يُحفظ سجل المحادثة: ${friendlyArabicFirestoreError(err)}"
+                        }
                         .getOrNull()
                         ?.also { _activeConversationId.value = it }
                 } ?: return@launch
@@ -257,7 +286,10 @@ class AiViewModel(
                     hasImage = hasImage,
                     assistantReply = assistantReply,
                     studyMode = studyMode,
-                )
+                ).onFailure { err ->
+                    Log.w(TAG, "Failed saving AI turn", err)
+                    _chatError.value = "تعذر حفظ آخر رسالة في السجل: ${friendlyArabicFirestoreError(err)}"
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -267,6 +299,7 @@ class AiViewModel(
     }
 
     fun startNewConversation() {
+        hasAutoRestoredLatest = true
         cancelStreaming()
         chatHistory.clear()
         _activeConversationId.value = null

@@ -283,11 +283,17 @@ fun AiTutorScreen(
                                 if (savedCount > 0) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = Color(0xFF2DD4BF),
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .align(Alignment.TopEnd),
-                                    ) {}
+                                        color = Color(0xFF0D9488),
+                                        modifier = Modifier.align(Alignment.TopEnd),
+                                    ) {
+                                        Text(
+                                            text = if (savedCount > 99) "99+" else "$savedCount",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

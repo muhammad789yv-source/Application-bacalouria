@@ -239,8 +239,8 @@ fun CourseCard(
                                 Text(
                                     text = when {
                                         isUnlocked -> "مفعّل"
-                                        priceLabel.isNotBlank() -> priceLabel
-                                        else -> "مدفوع • كود"
+                                        priceLabel.isNotBlank() -> "اشترك الآن • $priceLabel"
+                                        else -> "اشترك الآن"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
@@ -398,8 +398,34 @@ fun CourseCard(
                     }
                 }
 
-                // Completion progress bar
-                if (lessonCount > 0 && completedCount > 0) {
+                // Prominent Subscribe Now button for locked paid courses
+                if (isPaid && !isUnlocked) {
+                    Button(
+                        onClick = onClick,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFD97706),
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("course_subscribe_button_$coverKey"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (priceLabel.isNotBlank()) "اشترك الآن • $priceLabel" else "اشترك الآن لفتح الكورس",
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (lessonCount > 0 && completedCount > 0) {
                     LinearProgressIndicator(
                         progress = { completionFraction },
                         modifier = Modifier

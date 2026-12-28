@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -209,6 +210,8 @@ fun VideosScreen(
     onToggleCodeActive: (CourseAccessCode) -> Unit = {},
     onDeleteCourseCode: (CourseAccessCode) -> Unit = {},
     onRedeemCourseCode: (String, String, (Boolean, String?) -> Unit) -> Unit = { _, _, cb -> cb(false, "الخدمة غير متاحة حالياً.") },
+    onLookupCoupon: (String, String, (com.example.data.CourseCoupon?, String?) -> Unit) -> Unit = { _, _, cb -> cb(null, "الخدمة غير متاحة حالياً.") },
+    onRedeemFreeCoupon: (String, String, (Boolean, String?) -> Unit) -> Unit = { _, _, cb -> cb(false, "الخدمة غير متاحة حالياً.") },
     onOpenSupport: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -609,6 +612,16 @@ fun VideosScreen(
                     val resumeVideo = resumeEntry?.let { entry ->
                         videosState.data.firstOrNull { it.id == entry.videoId }
                     }
+                    val openVideoSafely: (StudyVideo) -> Unit = { target ->
+                        val unit = units.firstOrNull { it.id == target.unitId }
+                        val owningCourse = unit?.let { u -> courses.firstOrNull { it.id == u.courseId } }
+                        if (owningCourse != null && owningCourse.paid && !isAdmin && owningCourse.id !in enrolledCourseIds) {
+                            lockedCoursePrompt = owningCourse
+                            onNotify("هذا الكورس مدفوع — اشترك الآن لمتابعة المشاهدة.")
+                        } else {
+                            activeVideo = target
+                        }
+                    }
                     if (resumeEntry != null && resumeVideo != null) {
                         val resumeCourse = courses.firstOrNull { it.id == resumeEntry.courseId }
                         item(key = "last_watched_card") {
@@ -617,7 +630,7 @@ fun VideosScreen(
                                 positionMs = progressMap[resumeVideo.id]?.positionMs ?: 0L,
                                 courseCoverUrl = resumeCourse?.coverUrl.orEmpty(),
                                 courseCoverData = resumeCourse?.coverData.orEmpty(),
-                                onOpen = { activeVideo = resumeVideo },
+                                onOpen = { openVideoSafely(resumeVideo) },
                             )
                         }
                     }
@@ -647,7 +660,7 @@ fun VideosScreen(
                                 ) {
                                     items(continueList, key = { "resume_${it.first.id}" }) { (vid, prog) ->
                                         Surface(
-                                            onClick = { activeVideo = vid },
+                                            onClick = { openVideoSafely(vid) },
                                             shape = RoundedCornerShape(16.dp),
                                             color = MaterialTheme.colorScheme.surface,
                                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
@@ -872,6 +885,7 @@ fun VideosScreen(
                                     }
                                 }
                             } else {
+                                val isActiveCourseUnlocked = isAdmin || !activeCourse.paid || activeCourse.id in enrolledCourseIds
                                 val courseUnits = units.filter { it.courseId == activeCourse.id }.sortedBy { it.order }
                                 val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
                                 val orderedCourseLessons = courseUnits.flatMap { u ->
@@ -894,7 +908,11 @@ fun VideosScreen(
                                         completedCount = completedInCourse,
                                         attachmentCount = activeCourse.attachments.size,
                                         nextLessonTitle = nextLesson?.title,
-                                        onStartNext = nextLesson?.let { target -> { activeVideo = target } },
+                                        onStartNext = if (isActiveCourseUnlocked) {
+                                            nextLesson?.let { target -> { activeVideo = target } }
+                                        } else {
+                                            { lockedCoursePrompt = activeCourse }
+                                        },
                                         isPaid = activeCourse.paid,
                                         priceLabel = activeCourse.priceLabel,
                                         onBack = { selectedCourseId = null },
@@ -908,6 +926,56 @@ fun VideosScreen(
                                         },
                                     )
                                 }
+                                if (!isActiveCourseUnlocked) {
+                                    item(key = "course_locked_gate") {
+                                        Surface(
+                                            shape = RoundedCornerShape(22.dp),
+                                            color = androidx.compose.ui.graphics.Color(0xFFFEF3C7),
+                                            border = BorderStroke(1.5.dp, androidx.compose.ui.graphics.Color(0xFFF59E0B)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp)
+                                                .testTag("course_locked_paywall_card"),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(20.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(
+                                                    text = "هذا الكورس مدفوع الآن",
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = androidx.compose.ui.graphics.Color(0xFF92400E),
+                                                )
+                                                Text(
+                                                    text = "حتى لو كان الكورس مجانياً من قبل، لازم تشترك وتفعّل الوصول لمتابعة مشاهدة الدروس والملفات." +
+                                                        if (activeCourse.priceLabel.isNotBlank()) " السعر: ${activeCourse.priceLabel}." else "",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = androidx.compose.ui.graphics.Color(0xFF78350F),
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                                Button(
+                                                    onClick = { lockedCoursePrompt = activeCourse },
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = androidx.compose.ui.graphics.Color(0xFFD97706),
+                                                        contentColor = androidx.compose.ui.graphics.Color.White,
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(50.dp)
+                                                        .testTag("course_paywall_subscribe_button"),
+                                                ) {
+                                                    Text(
+                                                        text = if (activeCourse.priceLabel.isNotBlank()) "اشترك الآن • ${activeCourse.priceLabel}" else "اشترك الآن لفتح الكورس",
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
                                 item(key = "course_nav") {
                                     CourseSectionNav(
                                         selected = courseSection,
@@ -1024,9 +1092,8 @@ fun VideosScreen(
                                                             dm.enqueue(req)
                                                             onNotify("بدأ تحميل «${att.title}» إلى مجلد التنزيلات.")
                                                         }.onFailure {
-                                                            runCatching {
-                                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(att.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                                            }.onFailure { onNotify("تعذر تحميل الرابط.") }
+                                                            SafeUrl.openExternalUrl(context, att.url)
+                                                                .onFailure { onNotify("تعذر تحميل الرابط.") }
                                                         }
                                                     }
                                                 },
@@ -1160,6 +1227,7 @@ fun VideosScreen(
                                         }
                                     }
                                 }
+                                }
                             }
                         } else {
                         val course = selectedCourse
@@ -1232,18 +1300,27 @@ fun VideosScreen(
         }
     }
 
-    // Active Video Player Dialog
+    // Active Video Player Dialog (with real-time paid course enforcement)
     activeVideo?.let { playing ->
         val fresh = (videosState as? UiState.Success)?.data?.firstOrNull { it.id == playing.id } ?: playing
-        VideoPlayerDialog(
-            video = fresh,
-            isLiked = currentUserId in fresh.likedBy,
-            blobRepository = blobRepository,
-            onToggleLike = { onToggleLike(fresh) },
-            onRecordView = { onRecordView(fresh.id) },
-            onNotify = onNotify,
-            onDismiss = { activeVideo = null },
-        )
+        val owningUnit = units.firstOrNull { it.id == fresh.unitId }
+        val owningCourse = owningUnit?.let { u -> courses.firstOrNull { it.id == u.courseId } }
+        val blockedByPayment = owningCourse != null && owningCourse.paid && !isAdmin && owningCourse.id !in enrolledCourseIds
+        if (blockedByPayment) {
+            activeVideo = null
+            lockedCoursePrompt = owningCourse
+            onNotify("هذا الكورس أصبح مدفوعاً — اشترك الآن لمتابعة المشاهدة.")
+        } else {
+            VideoPlayerDialog(
+                video = fresh,
+                isLiked = currentUserId in fresh.likedBy,
+                blobRepository = blobRepository,
+                onToggleLike = { onToggleLike(fresh) },
+                onRecordView = { onRecordView(fresh.id) },
+                onNotify = onNotify,
+                onDismiss = { activeVideo = null },
+            )
+        }
     }
 
     // شيت تعديل بيانات الفيديو (الاسم/الرابط/الغلاف) + إضافة مادة جديدة
@@ -1365,6 +1442,18 @@ fun VideosScreen(
             course = lockedCourse,
             onRedeem = { code, onDone ->
                 onRedeemCourseCode(lockedCourse.id, code) { ok, err ->
+                    onDone(ok, err)
+                    if (ok) {
+                        lockedCoursePrompt = null
+                        selectedCourseId = lockedCourse.id
+                    }
+                }
+            },
+            onLookupCoupon = { couponCode, onDone ->
+                onLookupCoupon(couponCode, lockedCourse.id, onDone)
+            },
+            onRedeemFreeCoupon = { couponCode, onDone ->
+                onRedeemFreeCoupon(lockedCourse.id, couponCode) { ok, err ->
                     onDone(ok, err)
                     if (ok) {
                         lockedCoursePrompt = null

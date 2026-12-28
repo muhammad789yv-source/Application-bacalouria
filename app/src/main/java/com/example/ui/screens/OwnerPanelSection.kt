@@ -205,6 +205,17 @@ fun OwnerPanelSection(
     onDeleteCourse: (VideoCourse) -> Unit = {},
     onOpenUnitsManager: () -> Unit = {},
     onNotify: (String) -> Unit = {},
+    coupons: List<com.example.data.CourseCoupon> = emptyList(),
+    couponsError: String? = null,
+    onObserveCoupons: () -> Unit = {},
+    onCreateCoupon: (String, String, String, Int, Int, String) -> Unit = { _, _, _, _, _, _ -> },
+    onToggleCouponActive: (com.example.data.CourseCoupon) -> Unit = {},
+    onDeleteCoupon: (com.example.data.CourseCoupon) -> Unit = {},
+    manualGrants: List<com.example.data.CourseManualGrant> = emptyList(),
+    grantsError: String? = null,
+    onObserveManualGrants: (String) -> Unit = {},
+    onGrantCourseWithoutCode: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
+    onRevokeManualGrant: (com.example.data.CourseManualGrant) -> Unit = {},
 ) {
     var activeSection by remember { mutableIntStateOf(0) }
     LaunchedEffect(externalSectionRequest?.first, externalSectionRequest?.second) {
@@ -761,6 +772,18 @@ fun OwnerPanelSection(
                         onDeleteCourse = onDeleteCourse,
                         onOpenUnitsManager = onOpenUnitsManager,
                         onNotify = onNotify,
+                        allUsers = users,
+                        coupons = coupons,
+                        couponsError = couponsError,
+                        onObserveCoupons = onObserveCoupons,
+                        onCreateCoupon = onCreateCoupon,
+                        onToggleCouponActive = onToggleCouponActive,
+                        onDeleteCoupon = onDeleteCoupon,
+                        manualGrants = manualGrants,
+                        grantsError = grantsError,
+                        onObserveManualGrants = onObserveManualGrants,
+                        onGrantCourseWithoutCode = onGrantCourseWithoutCode,
+                        onRevokeManualGrant = onRevokeManualGrant,
                     )
                 }
             }

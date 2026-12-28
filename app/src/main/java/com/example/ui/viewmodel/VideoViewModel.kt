@@ -10,6 +10,10 @@ import com.example.data.BookCoverCatalog
 import com.example.data.CourseAttachment
 import com.example.data.CourseAccessCode
 import com.example.data.CourseCodeRepository
+import com.example.data.CourseCoupon
+import com.example.data.CourseCouponRepository
+import com.example.data.CourseManualGrant
+import com.example.data.TelegramVideoHelper
 import com.example.data.VideoCourse
 import com.example.data.CourseRepository
 import java.util.UUID
@@ -145,6 +149,20 @@ class VideoViewModel(
     private val _codesError = MutableStateFlow<String?>(null)
     val codesError: StateFlow<String?> = _codesError.asStateFlow()
 
+    private val couponRepository: CourseCouponRepository by lazy { CourseCouponRepository.create(db) }
+    private val _allCoupons = MutableStateFlow<List<CourseCoupon>>(emptyList())
+    val allCoupons: StateFlow<List<CourseCoupon>> = _allCoupons.asStateFlow()
+    private val _couponsError = MutableStateFlow<String?>(null)
+    val couponsError: StateFlow<String?> = _couponsError.asStateFlow()
+    private var couponsJob: Job? = null
+
+    private val _selectedCourseGrants = MutableStateFlow<List<CourseManualGrant>>(emptyList())
+    val selectedCourseGrants: StateFlow<List<CourseManualGrant>> = _selectedCourseGrants.asStateFlow()
+    private val _grantsError = MutableStateFlow<String?>(null)
+    val grantsError: StateFlow<String?> = _grantsError.asStateFlow()
+    private var grantsJob: Job? = null
+    private var observedGrantsCourseId: String = ""
+
     init {
         startObserving(isAdmin = false)
         refreshCatalogCovers()
@@ -245,6 +263,151 @@ class VideoViewModel(
             }.onFailure { err ->
                 val msg = userMessage(err, "تعذر تفعيل الكود.", "تفعيل")
                 onComplete(false, msg)
+            }
+        }
+    }
+
+    // ---------- كوبونات الخصم ----------
+
+    fun observeAllCoupons() {
+        if (!currentIsAdmin) {
+            couponsJob?.cancel()
+            _allCoupons.value = emptyList()
+            _couponsError.value = null
+            return
+        }
+        if (couponsJob?.isActive == true) return
+        _couponsError.value = null
+        couponsJob = viewModelScope.launch {
+            couponRepository.observeAllCoupons()
+                .catch { err -> _couponsError.value = userMessage(err, "تعذر تحميل الكوبونات.", "كوبون") }
+                .collect { list ->
+                    _allCoupons.value = list
+                    _couponsError.value = null
+                }
+        }
+    }
+
+    fun createCoupon(
+        customCode: String,
+        courseId: String,
+        discountType: String,
+        discountValue: Int,
+        maxUses: Int,
+        note: String = "",
+    ) {
+        viewModelScope.launch {
+            guarded("كوبون") {
+                couponRepository.createCoupon(customCode, courseId, discountType, discountValue, maxUses, note)
+            }.onSuccess { created ->
+                notify("تم إنشاء كوبون الخصم ${created.code} (${created.discountLabel()}) بنجاح.")
+            }.onFailure { err ->
+                notify(userMessage(err, "تعذر إنشاء الكوبون.", "كوبون"))
+            }
+        }
+    }
+
+    fun toggleCouponActive(coupon: CourseCoupon) {
+        viewModelScope.launch {
+            guarded("كوبون") { couponRepository.toggleCouponActive(coupon.code, !coupon.active) }
+                .onSuccess {
+                    notify(if (!coupon.active) "تم تفعيل الكوبون ${coupon.code}." else "تم إيقاف الكوبون ${coupon.code}.")
+                }
+                .onFailure { notify(userMessage(it, "تعذر تحديث الكوبون.", "كوبون")) }
+        }
+    }
+
+    fun deleteCoupon(coupon: CourseCoupon) {
+        viewModelScope.launch {
+            guarded("كوبون") { couponRepository.deleteCoupon(coupon.code) }
+                .onSuccess { notify("تم حذف الكوبون ${coupon.code}.") }
+                .onFailure { notify(userMessage(it, "تعذر حذف الكوبون.", "كوبون")) }
+        }
+    }
+
+    fun lookupCoupon(
+        rawCode: String,
+        courseId: String,
+        onComplete: (CourseCoupon?, String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = guarded("كوبون") {
+                couponRepository.lookupCoupon(rawCode, courseId, currentUserId)
+            }
+            res.onSuccess { onComplete(it, null) }
+                .onFailure { err -> onComplete(null, userMessage(err, "الكوبون غير صالح.", "كوبون")) }
+        }
+    }
+
+    fun redeemFreeCoupon(
+        courseId: String,
+        rawCode: String,
+        onComplete: (Boolean, String?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val res = guarded("كوبون") {
+                couponRepository.redeemHundredPercentCoupon(currentUserId, courseId, rawCode)
+            }
+            res.onSuccess {
+                _enrolledCourseIds.value = _enrolledCourseIds.value + courseId
+                notify("تم تفعيل الكورس مجاناً بكوبون الخصم 100%! استمتع بالمشاهدة.")
+                onComplete(true, null)
+            }.onFailure { err ->
+                onComplete(false, userMessage(err, "تعذر تفعيل الكوبون.", "كوبون"))
+            }
+        }
+    }
+
+    // ---------- فتح الكورس يدوياً لطالب بدون كود (للإدارة) ----------
+
+    fun observeGrantsForCourse(courseId: String) {
+        if (!currentIsAdmin || courseId.isBlank()) {
+            grantsJob?.cancel()
+            observedGrantsCourseId = ""
+            _selectedCourseGrants.value = emptyList()
+            _grantsError.value = null
+            return
+        }
+        if (observedGrantsCourseId == courseId && grantsJob?.isActive == true) return
+        observedGrantsCourseId = courseId
+        grantsJob?.cancel()
+        _grantsError.value = null
+        grantsJob = viewModelScope.launch {
+            courseCodeRepository.observeManualGrantsForCourse(courseId)
+                .catch { err -> _grantsError.value = userMessage(err, "تعذر تحميل قائمة الفتح اليدوي.", "وصول") }
+                .collect { list ->
+                    _selectedCourseGrants.value = list
+                    _grantsError.value = null
+                }
+        }
+    }
+
+    fun grantCourseWithoutCode(
+        courseId: String,
+        targetUserId: String,
+        userName: String = "",
+        userEmail: String = "",
+        note: String = "",
+    ) {
+        viewModelScope.launch {
+            guarded("وصول") {
+                courseCodeRepository.grantCourseWithoutCode(courseId, targetUserId, userName, userEmail, note)
+            }.onSuccess {
+                notify("تم فتح الكورس لـ ${userName.ifBlank { userEmail.ifBlank { "الطالب" } }} بدون كود بنجاح.")
+            }.onFailure { err ->
+                notify(userMessage(err, "تعذر فتح الكورس للطالب.", "وصول"))
+            }
+        }
+    }
+
+    fun revokeManualGrant(grant: CourseManualGrant) {
+        viewModelScope.launch {
+            guarded("وصول") {
+                courseCodeRepository.revokeManualGrant(grant.courseId, grant.userId)
+            }.onSuccess {
+                notify("تم إلغاء فتح الكورس عن ${grant.userName.ifBlank { grant.userEmail.ifBlank { "الطالب" } }}.")
+            }.onFailure { err ->
+                notify(userMessage(err, "تعذر إلغاء الوصول.", "وصول"))
             }
         }
     }
@@ -772,18 +935,33 @@ class VideoViewModel(
             notify("درس: حط رابط الفيديو الأول.")
             return
         }
+        val tgRef = TelegramVideoHelper.parse(url)
         val ytIdPreview = YouTubeUrlHelper.extractVideoId(url)
-        if (ytIdPreview.isNullOrBlank() && !SafeUrl.isSafeHttpUrl(url)) {
-            notify("درس: حط رابط يوتيوب صالح أو رابط فيديو مباشر يبدأ بـ https://")
+        if (tgRef == null && ytIdPreview.isNullOrBlank() && !SafeUrl.isSafeHttpUrl(url)) {
+            notify("درس: حط رابط يوتيوب أو تيليجرام (عام/خاص) أو Drive أو رابط مباشر يبدأ بـ https://")
             return
         }
         viewModelScope.launch {
-            val youtubeId = YouTubeUrlHelper.extractVideoId(url)
-            val sourceType = if (!youtubeId.isNullOrBlank()) "YOUTUBE" else "DIRECT_URL"
-            val normalizedUrl = if (!youtubeId.isNullOrBlank()) {
-                YouTubeUrlHelper.watchUrl(youtubeId)
-            } else {
-                if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+            val youtubeId = if (tgRef == null) YouTubeUrlHelper.extractVideoId(url) else null
+            val sourceType = when {
+                tgRef != null -> "TELEGRAM"
+                !youtubeId.isNullOrBlank() -> "YOUTUBE"
+                else -> "DIRECT_URL"
+            }
+            var autoThumb = youtubeId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" }
+            var autoDuration = durationLabel.trim().take(20)
+            val normalizedUrl = when {
+                tgRef != null -> {
+                    _uploadStatusLabel.value = "جاري جلب بيانات فيديو تيليجرام..."
+                    val meta = TelegramVideoHelper.fetchMeta(url).getOrNull()
+                    if (meta != null) {
+                        if (autoThumb.isNullOrBlank() && meta.thumbnailUrl.isNotBlank()) autoThumb = meta.thumbnailUrl
+                        if (autoDuration.isBlank() && meta.durationLabel.isNotBlank()) autoDuration = meta.durationLabel
+                    }
+                    tgRef.normalizedUrl
+                }
+                !youtubeId.isNullOrBlank() -> YouTubeUrlHelper.watchUrl(youtubeId)
+                else -> VideoRepository.normalizeDirectVideoUrl(url)
             }
             val created = try {
                 _uploadStatusLabel.value = "جاري حفظ الدرس..."
@@ -793,14 +971,14 @@ class VideoViewModel(
                         subject = course.subject.ifBlank { "عام" },
                         grade = "تانية بكالوريا",
                         term = "الترم الأول",
-                        description = "",
+                        description = if (tgRef?.isPrivate == true) "رابط قناة تيليجرام خاصة" else "",
                         sourceType = sourceType,
                         videoUrl = normalizedUrl,
                         videoBlobId = null,
                         youtubeId = youtubeId,
-                        thumbnailUrl = youtubeId?.let { "https://img.youtube.com/vi/$it/hqdefault.jpg" },
+                        thumbnailUrl = autoThumb,
                         fileSizeLabel = null,
-                        durationLabel = durationLabel.trim().take(20),
+                        durationLabel = autoDuration,
                         published = true,
                         createdByName = course.teacherName.ifBlank { "المدرس" },
                     )
@@ -871,7 +1049,7 @@ class VideoViewModel(
                 notify(
                     userMessage(
                         uploadResult.exceptionOrNull() ?: IllegalStateException("فشل رفع الفيديو."),
-                        "فشل رفع الفيديو. اتأكد إن الحجم أقل من 50 ميجابايت أو استخدم رابط يوتيوب.",
+                        "فشل رفع الفيديو. حد الرفع المباشر للسحابة 50 ميجا؛ للفيديوهات حتى 5 جيجا استخدم رابط Google Drive / YouTube داخل التطبيق.",
                         "درس",
                     ),
                 )
@@ -1022,6 +1200,7 @@ class VideoViewModel(
         if (isAdmin != currentIsAdmin) {
             currentIsAdmin = isAdmin
             startObserving(isAdmin)
+            if (isAdmin) observeAllCoupons()
         }
     }
 
@@ -1078,7 +1257,45 @@ class VideoViewModel(
     ) {
         viewModelScope.launch {
             val cleaned = rawUrl.trim()
-            if (sourceType == "YOUTUBE") {
+            val tgRef = TelegramVideoHelper.parse(cleaned)
+            if (tgRef != null) {
+                _isUploading.value = true
+                _uploadStatusLabel.value = "جاري جلب بيانات فيديو تيليجرام..."
+                val meta = TelegramVideoHelper.fetchMeta(cleaned).getOrNull()
+                val finalTitle = title.trim().ifBlank { meta?.title.orEmpty().ifBlank { "درس تيليجرام" } }
+                val finalDuration = durationLabel.trim().ifBlank { meta?.durationLabel.orEmpty() }
+                val result = repository.createOrUpdateVideo(
+                    title = finalTitle,
+                    subject = subject,
+                    grade = grade,
+                    term = term,
+                    description = description.ifBlank { if (tgRef.isPrivate) "رابط قناة تيليجرام خاصة" else "" },
+                    sourceType = "TELEGRAM",
+                    videoUrl = tgRef.normalizedUrl,
+                    videoBlobId = null,
+                    youtubeId = null,
+                    thumbnailUrl = meta?.thumbnailUrl?.takeIf { it.isNotBlank() },
+                    fileSizeLabel = null,
+                    durationLabel = finalDuration,
+                    published = true,
+                    createdByName = createdByName,
+                )
+                _isUploading.value = false
+                _uploadStatusLabel.value = ""
+                result.onSuccess {
+                    notify(
+                        if (tgRef.isPrivate) {
+                            "تم إضافة فيديو القناة الخاصة من تيليجرام. سيعمل داخل مشغل التطبيق بعد تسجيل الدخول."
+                        } else {
+                            "تم إضافة فيديو تيليجرام بنجاح."
+                        },
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    notify(userMessage(err, "تعذر حفظ فيديو تيليجرام.", "درس"))
+                    onComplete(false)
+                }
+            } else if (sourceType == "YOUTUBE") {
                 val ytId = YouTubeUrlHelper.extractVideoId(cleaned)
                 if (ytId.isNullOrBlank()) {
                     notify("رابط يوتيوب غير صالح. تأكد من نسخ الرابط كامل مثل youtube.com/watch?v=...")
@@ -1127,7 +1344,7 @@ class VideoViewModel(
                     term = term,
                     description = description,
                     sourceType = "DIRECT_URL",
-                    videoUrl = cleaned,
+                    videoUrl = VideoRepository.normalizeDirectVideoUrl(cleaned),
                     videoBlobId = null,
                     youtubeId = null,
                     thumbnailUrl = null,
@@ -1186,12 +1403,19 @@ class VideoViewModel(
                 _isUploading.value = false
                 _uploadProgress.value = null
                 _uploadStatusLabel.value = ""
-                notify(userMessage(err, "فشل رفع الفيديو. تأكد أن الحجم أقل من 50 ميجابايت أو استخدم رابط يوتيوب.", "درس"))
+                notify(userMessage(err, "فشل رفع الفيديو. حد الرفع المباشر 50 ميجا؛ للفيديوهات حتى 5 جيجا استخدم رابط مباشر (Google Drive / YouTube).", "درس"))
                 onComplete(false)
                 return@launch
             }
 
-            val blob = uploadResult.getOrNull()!!
+            val blob = uploadResult.getOrNull() ?: run {
+                _isUploading.value = false
+                _uploadProgress.value = null
+                _uploadStatusLabel.value = ""
+                notify("تعذر قراءة بيانات الملف المرفوع. حاول مرة أخرى.")
+                onComplete(false)
+                return@launch
+            }
             _uploadStatusLabel.value = "جاري حفظ بيانات الفيديو..."
             val saveResult = repository.createOrUpdateVideo(
                 title = title,
@@ -1320,7 +1544,7 @@ class VideoViewModel(
                 if (unit.courseId.isNotBlank()) it.courseId == unit.courseId
                 else it.courseId.isBlank() && it.subject == unit.subject
             }
-            .sortedBy { it.order }
+            .sortedWith(compareBy({ it.order }, { it.title }))
         val index = siblings.indexOfFirst { it.id == unit.id }
         val target = if (up) index - 1 else index + 1
         if (index < 0 || target !in siblings.indices) return
@@ -1330,11 +1554,12 @@ class VideoViewModel(
         }
         viewModelScope.launch {
             guarded("وحدة") { courseRepositoryRunner.applyUnitOrder(reordered) }
+                .onSuccess { notify("تم تحديث ترتيب الوحدات.") }
                 .onFailure { notify(userMessage(it, "تعذر ترتيب الوحدات.", "وحدة")) }
         }
     }
 
-    /** ترتيب الدروس جوه وحدتها. */
+    /** ترتيب الدروس جوه وحدتها في عملية واحدة (Atomic Batch). */
     fun moveLesson(video: StudyVideo, up: Boolean) {
         val siblings = currentVideos()
             .filter { it.unitId.orEmpty() == video.unitId.orEmpty() }
@@ -1347,16 +1572,9 @@ class VideoViewModel(
             add(target, item)
         }
         viewModelScope.launch {
-            var reported = false
-            reordered.forEachIndexed { position, lesson ->
-                repository.setLessonPlacement(lesson.id, lesson.unitId, position)
-                    .onFailure { error ->
-                        if (!reported) {
-                            reported = true
-                            notify(userMessage(error, "تعذر ترتيب الدروس.", "درس"))
-                        }
-                    }
-            }
+            guarded("درس") { repository.applyLessonOrder(reordered) }
+                .onSuccess { notify("تم تحديث ترتيب الدروس.") }
+                .onFailure { error -> notify(userMessage(error, "تعذر ترتيب الدروس.", "درس")) }
         }
     }
 

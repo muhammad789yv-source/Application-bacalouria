@@ -125,7 +125,7 @@ class VideoRepository(
         val cleanTerm = term.trim().ifBlank { "الترم الأول" }.take(40)
         val cleanDesc = description.trim().take(800)
         val cleanType = when (sourceType) {
-            "YOUTUBE", "DIRECT_URL", "UPLOADED" -> sourceType
+            "YOUTUBE", "DIRECT_URL", "UPLOADED", "TELEGRAM" -> sourceType
             else -> "YOUTUBE"
         }
         val cleanYtId = youtubeId?.trim().orEmpty().take(32)
@@ -133,8 +133,8 @@ class VideoRepository(
         val cleanVideoUrl = when {
             cleanType == "YOUTUBE" && cleanYtId.isNotEmpty() ->
                 YouTubeUrlHelper.watchUrl(cleanYtId)
-            rawVideoUrl.isNotEmpty() && !rawVideoUrl.startsWith("http://") && !rawVideoUrl.startsWith("https://") ->
-                "https://$rawVideoUrl"
+            rawVideoUrl.isNotEmpty() ->
+                normalizeDirectVideoUrl(rawVideoUrl)
             else -> rawVideoUrl
         }
         val cleanBlobId = videoBlobId?.trim().orEmpty().take(128)
@@ -221,6 +221,50 @@ class VideoRepository(
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.UPDATE, "study_videos")
         Result.failure(e)
+    }
+
+    /** ترتيب جديد لمجموعة دروس داخل نفس الوحدة في عملية واحدة (Atomic Batch). */
+    suspend fun applyLessonOrder(ordered: List<StudyVideo>): Result<Unit> = try {
+        if (ordered.isNotEmpty()) {
+            val batch = db.batch()
+            ordered.forEachIndexed { index, lesson ->
+                val ref = videosCollection.document(lesson.id)
+                val payload = mapOf(
+                    "unitId" to if (lesson.unitId.isNullOrBlank()) FieldValue.delete() else lesson.unitId,
+                    "order" to index,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                batch.update(ref, payload)
+            }
+            batch.commit().await()
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "study_videos")
+        Result.failure(e)
+    }
+
+    companion object {
+        private val DRIVE_FILE_ID_REGEX = Regex("drive\\.google\\.com/file/d/([a-zA-Z0-9_-]{10,})")
+        private val DRIVE_OPEN_ID_REGEX = Regex("drive\\.google\\.com/(?:open|uc)\\?(?:.*&)?id=([a-zA-Z0-9_-]{10,})")
+
+        /**
+         * يحوّل روابط Google Drive إلى رابط تشغيل مباشر داخل مشغل التطبيق (مفيد لفيديوهات حتى 5 جيجا).
+         */
+        fun normalizeDirectVideoUrl(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return ""
+            val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
+            val driveId = DRIVE_FILE_ID_REGEX.find(withScheme)?.groupValues?.getOrNull(1)
+                ?: DRIVE_OPEN_ID_REGEX.find(withScheme)?.groupValues?.getOrNull(1)
+            return if (!driveId.isNullOrBlank()) {
+                "https://drive.usercontent.google.com/download?id=$driveId&export=download&confirm=t"
+            } else {
+                withScheme
+            }
+        }
     }
 
     suspend fun toggleLike(videoId: String, currentlyLiked: Boolean): Result<Unit> = try {

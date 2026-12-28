@@ -123,6 +123,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
+import com.example.data.TelegramVideoHelper
 import com.example.data.YouTubeUrlHelper
 import com.example.utils.SafeUrl
 import com.example.utils.VideoProgressStore
@@ -154,6 +155,9 @@ fun shareStudyVideo(
                 val ytId = video.youtubeId?.takeIf { it.isNotBlank() }
                     ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)
                 if (ytId != null) YouTubeUrlHelper.watchUrl(ytId, startSeconds) else video.videoUrl
+            }
+            video.sourceType == "TELEGRAM" -> {
+                TelegramVideoHelper.parse(video.videoUrl)?.normalizedUrl ?: video.videoUrl
             }
             else -> video.videoUrl
         }.takeIf { SafeUrl.isSafeHttpUrl(it) }
@@ -260,6 +264,18 @@ fun VideoPlayerDialog(
     var seekCounter by remember { mutableIntStateOf(0) }
 
     val speedOptions = remember { listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f) }
+    val telegramRef = remember(video.sourceType, video.videoUrl) {
+        if (video.sourceType == "TELEGRAM" || TelegramVideoHelper.isTelegramUrl(video.videoUrl)) {
+            TelegramVideoHelper.parse(video.videoUrl)
+        } else null
+    }
+    val isTelegram = telegramRef != null
+    var telegramDirectUrl by remember(video.id, reloadNonce) { mutableStateOf<String?>(null) }
+    var isResolvingTelegram by remember(video.id, reloadNonce) {
+        mutableStateOf(telegramRef != null && !telegramRef.isPrivate)
+    }
+    val usingTelegramWebView = isTelegram && !isResolvingTelegram && telegramDirectUrl.isNullOrBlank()
+
     val youtubeId = remember(video.youtubeId, video.videoUrl, video.thumbnailUrl) {
         video.youtubeId?.takeIf { it.isNotBlank() }
             ?: YouTubeUrlHelper.extractVideoId(video.videoUrl)
@@ -398,6 +414,20 @@ fun VideoPlayerDialog(
             blobProgress = null
             loadError = null
         }
+    }
+
+    // Resolve fresh direct MP4 URL for public Telegram posts (private channels go straight to WebView)
+    LaunchedEffect(video.id, telegramRef, reloadNonce) {
+        val ref = telegramRef
+        if (ref == null || ref.isPrivate) {
+            isResolvingTelegram = false
+            telegramDirectUrl = null
+            return@LaunchedEffect
+        }
+        isResolvingTelegram = true
+        val res = TelegramVideoHelper.fetchMeta(ref.normalizedUrl)
+        telegramDirectUrl = res.getOrNull()?.directVideoUrl?.takeIf { it.isNotBlank() }
+        isResolvingTelegram = false
     }
 
     fun seekToMs(targetMs: Long) {
@@ -630,12 +660,38 @@ fun VideoPlayerDialog(
                             )
                         }
 
+                        isResolvingTelegram -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(24.dp),
+                            ) {
+                                CircularProgressIndicator(color = Color.White)
+                                Text(
+                                    text = "جاري تجهيز فيديو تيليجرام...",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+
+                        usingTelegramWebView && telegramRef != null -> {
+                            SandboxedTelegramWebPlayer(
+                                telegramRef = telegramRef,
+                                onOpenExternal = {
+                                    SafeUrl.openExternalUrl(context, telegramRef.normalizedUrl)
+                                        .onFailure { onNotify("تعذر فتح رابط تيليجرام.") }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
                         else -> {
-                            val mediaUri = remember(video.sourceType, video.videoUrl, resolvedLocalFile) {
-                                if (video.sourceType == "UPLOADED") {
-                                    resolvedLocalFile?.let { Uri.fromFile(it) }
-                                } else {
-                                    SafeUrl.parseSafeHttpUri(video.videoUrl)
+                            val mediaUri = remember(video.sourceType, video.videoUrl, resolvedLocalFile, telegramDirectUrl) {
+                                when {
+                                    video.sourceType == "UPLOADED" -> resolvedLocalFile?.let { Uri.fromFile(it) }
+                                    !telegramDirectUrl.isNullOrBlank() -> SafeUrl.parseSafeHttpUri(telegramDirectUrl)
+                                    else -> SafeUrl.parseSafeHttpUri(video.videoUrl)
                                 }
                             }
                             if (mediaUri == null) {
@@ -694,8 +750,8 @@ fun VideoPlayerDialog(
                         )
                     }
 
-                    // Unified App-Owned Controls Overlay (replaces BOTH YouTube UI & stock Media3 UI)
-                    if (!isLoadingBlob && !stageHasFatalError && !controlsLocked) {
+                    // Unified App-Owned Controls Overlay (replaces BOTH YouTube UI & stock Media3 UI; hidden on Telegram WebView so user taps reach the embedded player/login directly)
+                    if (!isLoadingBlob && !isResolvingTelegram && !usingTelegramWebView && !stageHasFatalError && !controlsLocked) {
                         CustomVideoControlsOverlay(
                             title = video.title,
                             isFullscreen = isFullscreen,
@@ -805,7 +861,7 @@ fun VideoPlayerDialog(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         // Resume Playback Notification Banner
-                        AnimatedVisibility(visible = showResumeBanner && initialResumeMs > 0L) {
+                        AnimatedVisibility(visible = showResumeBanner && initialResumeMs > 0L && !usingTelegramWebView) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -845,8 +901,49 @@ fun VideoPlayerDialog(
                             }
                         }
 
-                        // Quick Seek & Pro Controls Deck
-                        Surface(
+                        // Quick Seek & Pro Controls Deck (or Telegram WebView status card)
+                        if (usingTelegramWebView) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (telegramRef?.isPrivate == true) {
+                                            "فيديو قناة تيليجرام خاصة"
+                                        } else {
+                                            "مشغل تيليجرام المدمج"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = if (telegramRef?.isPrivate == true) {
+                                            "يمكنك المشاهدة مباشرة داخل المشغل أعلاه بعد تسجيل الدخول بحساب تيليجرام مشترك في القناة."
+                                        } else {
+                                            "استخدم أزرار التحكم داخل مشغل تيليجرام أعلاه. ويمكنك التبديل إلى «عرض كامل» أو فتح الرابط في تطبيق تيليجرام."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    val isDone = savedProgress?.completed == true
+                                    FilterChip(
+                                        selected = isDone,
+                                        onClick = {
+                                            progressStore.markCompleted(video.id, !isDone)
+                                            onNotify(if (!isDone) "تم تمييز الدرس كمكتمل ✓" else "تم إلغاء تمييز الاكتمال.")
+                                        },
+                                        leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        label = { Text(if (isDone) "مكتمل ✓" else "تمييز كمكتمل") },
+                                    )
+                                }
+                            }
+                        } else Surface(
                             shape = RoundedCornerShape(18.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

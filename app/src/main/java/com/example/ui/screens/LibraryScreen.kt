@@ -203,10 +203,8 @@ fun LibraryScreen(
             onNotify("ملف «${saved.title}» مش موجود في التنزيلات. نزّله تاني.")
         }
     }
-    val openInTelegramBot: (BotBook) -> Unit = { book ->
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(BotCatalogueApi.botLinkFor(book.id)))
-        runCatching { context.startActivity(intent) }
-            .onFailure { onNotify("مفيش تطبيق على الجهاز يفتح تيليجرام. نزّل تيليجرام الأول.") }
+    val openInTelegramBot: (BotBook) -> Unit = { _ ->
+        onNotify("التنزيل متاح داخل التطبيق مباشرة بدون تحويل للبوت.")
     }
     val startBotDownload: (BotBook) -> Unit = { book ->
         if (botDownloadingId == null) {
@@ -234,7 +232,7 @@ fun LibraryScreen(
                     .onFailure { error ->
                         if (error is BotBookTooBigException) {
                             botTooBigIds = botTooBigIds + book.id
-                            onNotify("الكتاب ده أكبر من 20 ميجا، متاح من البوت.")
+                            onNotify("تعذر تنزيل هذا الملف حالياً بسبب حد الخادم. يمكنك إعادة المحاولة داخل التطبيق.")
                         } else {
                             onNotify(error.localizedMessage ?: "تعذر تحميل الكتاب. جرّب تاني.")
                         }
@@ -1271,8 +1269,8 @@ private data class BotSavedBook(
     val savedAt: Long,
 )
 
-/** الكتاب أكبر من الحد اللي سيرفر البوت بيسمح بيه (20 ميجا)، فبيتحمّل من البوت بس. */
-private class BotBookTooBigException : Exception("الكتاب أكبر من 20 ميجا، متاح من البوت.")
+/** الملف تجاوز حد الخادم المؤقت للتنزيل المباشر. */
+private class BotBookTooBigException : Exception("تعذر تنزيل الملف حالياً من الخادم. أعد المحاولة داخل التطبيق.")
 
 /**
  * فهرس بسيط للكتب اللي التطبيق نزّلها، عشان قسم «اللي نزّلته» يفضل موجود بعد قفل التطبيق.
@@ -1332,7 +1330,6 @@ private object BotDownloadsStore {
  */
 private object BotCatalogueApi {
     private const val ENDPOINT = "https://bacalouria-books-bot.vercel.app/api/miniapp"
-    private const val BOT_LINK_PREFIX = "https://t.me/Bacalouriabot?start=book_"
     private const val CACHE_TTL_MS = 2 * 60 * 1000L
 
     @Volatile
@@ -1340,8 +1337,6 @@ private object BotCatalogueApi {
 
     @Volatile
     private var cachedAt: Long = 0L
-
-    fun botLinkFor(bookId: String): String = BOT_LINK_PREFIX + Uri.encode(bookId)
 
     /** يقرأ كتالوج محفوظ على الجهاز من غير ما يلمس النت. */
     fun parseCached(raw: String): List<BotBook> = runCatching { parse(raw) }.getOrDefault(emptyList())
@@ -1389,14 +1384,24 @@ private object BotCatalogueApi {
             val mimeType = if (extension == ".mp4") "video/mp4" else "application/pdf"
 
             val temp = File(context.cacheDir, "bot_${book.id}$extension")
-            val url = URL("$ENDPOINT?action=dl&id=${Uri.encode(book.id)}")
-            val connection = (url.openConnection() as HttpURLConnection).apply {
+            val primaryUrl = URL("$ENDPOINT?action=dl&id=${Uri.encode(book.id)}")
+            var connection = (primaryUrl.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 20_000
-                readTimeout = 180_000
+                readTimeout = 300_000
             }
             try {
-                val code = connection.responseCode
+                var code = connection.responseCode
+                if (code == 413) {
+                    runCatching { connection.disconnect() }
+                    val fallbackUrl = URL("$ENDPOINT?action=dl&id=${Uri.encode(book.id)}&direct=1")
+                    connection = (fallbackUrl.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 20_000
+                        readTimeout = 300_000
+                    }
+                    code = connection.responseCode
+                }
                 if (code == 413) throw BotBookTooBigException()
                 if (code !in 200..299) error("تعذر تحميل الكتاب (كود $code). جرّب تاني.")
                 val total = connection.contentLength.toLong()
@@ -1463,6 +1468,7 @@ private object BotCatalogueApi {
     }
 
     /** أندرويد 10 وأحدث: مجلد التنزيلات العام عن طريق MediaStore، من غير أي صلاحية. */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun publishToMediaStore(
         context: Context,
         source: File,
@@ -1492,6 +1498,7 @@ private object BotCatalogueApi {
         return uri
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun uniqueMediaStoreName(resolver: android.content.ContentResolver, desiredName: String): String {
         var candidate = desiredName
         var counter = 1
@@ -1502,6 +1509,7 @@ private object BotCatalogueApi {
         return candidate
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private fun mediaStoreNameTaken(resolver: android.content.ContentResolver, name: String): Boolean {
         val projection = arrayOf(MediaStore.MediaColumns._ID)
         val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
@@ -1684,10 +1692,8 @@ private fun ColumnScope.BotLibraryTab(
         }
     }
 
-    val openInBot: (BotBook) -> Unit = { book ->
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(BotCatalogueApi.botLinkFor(book.id)))
-        runCatching { context.startActivity(intent) }
-            .onFailure { onNotify("مفيش تطبيق على الجهاز يفتح تيليجرام. نزّل تيليجرام الأول.") }
+    val openInBot: (BotBook) -> Unit = { _ ->
+        onNotify("التنزيل متاح داخل التطبيق مباشرة بدون تحويل للبوت.")
     }
 
     val startDownload: (BotBook) -> Unit = { book ->
@@ -1716,7 +1722,7 @@ private fun ColumnScope.BotLibraryTab(
                     .onFailure { error ->
                         if (error is BotBookTooBigException) {
                             tooBigIds = tooBigIds + book.id
-                            onNotify("الكتاب ده أكبر من 20 ميجا، متاح من البوت.")
+                            onNotify("تعذر تنزيل هذا الملف حالياً بسبب حد الخادم. يمكنك إعادة المحاولة داخل التطبيق.")
                         } else {
                             onNotify(error.localizedMessage ?: "تعذر تحميل الكتاب. جرّب تاني.")
                         }
@@ -1891,7 +1897,7 @@ private fun ColumnScope.BotLibraryTab(
                             )
                         }
                         Text(
-                            text = "كل كتب البوت جوه التطبيق: ابحث، اضغط تنزيل، والكتاب بيتحفظ في مجلد التنزيلات على جهازك وتقرأه من هنا أو من أي قارئ PDF.",
+                            text = "كل الكتب تُنزّل وتُقرأ داخل التطبيق مباشرة بدون تحويل لأي بوت خارجي: ابحث واضغط تنزيل، ويُحفظ الملف على جهازك وتفتحه هنا فوراً.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
@@ -2276,22 +2282,16 @@ private fun BotBookCard(
                     Text("افتح الكتاب", fontWeight = FontWeight.Bold)
                 }
             } else if (isTooBig) {
-                OutlinedButton(
-                    onClick = onOpenInBot,
+                Button(
+                    onClick = onRetryDownload,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
                 ) {
-                    Icon(Icons.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("أكبر من 20 ميجا — متاح من البوت", fontWeight = FontWeight.Bold)
-                }
-                TextButton(
-                    onClick = onRetryDownload,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("جرّب التنزيل تاني", style = MaterialTheme.typography.labelMedium)
+                    Text("إعادة التنزيل داخل التطبيق", fontWeight = FontWeight.Bold)
                 }
             } else {
                 Button(
@@ -2452,7 +2452,7 @@ private fun BotStatusPill(isDownloaded: Boolean, isTooBig: Boolean, isDownloadin
             MaterialTheme.colorScheme.onSecondaryContainer,
         )
         isTooBig -> Triple(
-            "من البوت",
+            "إعادة المحاولة",
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.onErrorContainer,
         )

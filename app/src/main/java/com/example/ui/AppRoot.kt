@@ -68,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -174,9 +175,9 @@ fun AppRoot(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val appPreferences = remember(context) { AppPreferences.get(context) }
     val appSettings by appPreferences.state.collectAsStateWithLifecycle()
-    val fileBlobRepository = remember(context, currentUserId) {
-        val databaseId = context.getString(R.string.firestore_database_id)
-        FileBlobRepository(FirebaseFirestore.getInstance(databaseId))
+    val firestoreDatabaseId = stringResource(R.string.firestore_database_id)
+    val fileBlobRepository = remember(firestoreDatabaseId, currentUserId) {
+        FileBlobRepository(FirebaseFirestore.getInstance(firestoreDatabaseId))
     }
 
     val mainViewModel: MainViewModel = viewModel(
@@ -295,6 +296,10 @@ fun AppRoot(
     val enrolledCourseIds by videoViewModel.enrolledCourseIds.collectAsStateWithLifecycle()
     val selectedCourseCodes by videoViewModel.selectedCourseCodes.collectAsStateWithLifecycle()
     val videoCodesError by videoViewModel.codesError.collectAsStateWithLifecycle()
+    val allCoupons by videoViewModel.allCoupons.collectAsStateWithLifecycle()
+    val couponsError by videoViewModel.couponsError.collectAsStateWithLifecycle()
+    val selectedCourseGrants by videoViewModel.selectedCourseGrants.collectAsStateWithLifecycle()
+    val grantsError by videoViewModel.grantsError.collectAsStateWithLifecycle()
 
     val supportViewModel: SupportViewModel = viewModel(
         key = "sup_$currentUserId",
@@ -329,9 +334,8 @@ fun AppRoot(
         },
     )
 
-    LaunchedEffect(currentUserId) {
-        val databaseId = context.getString(R.string.firestore_database_id)
-        val historyRepo = AiHistoryRepository(FirebaseFirestore.getInstance(databaseId))
+    LaunchedEffect(currentUserId, firestoreDatabaseId) {
+        val historyRepo = AiHistoryRepository(FirebaseFirestore.getInstance(firestoreDatabaseId))
         aiViewModel.attachHistory(historyRepo, currentUserId)
     }
 
@@ -890,6 +894,12 @@ fun AppRoot(
                     onRedeemCourseCode = { courseId, rawCode, cb ->
                         videoViewModel.redeemCourseCode(courseId, rawCode, cb)
                     },
+                    onLookupCoupon = { rawCode, courseId, cb ->
+                        videoViewModel.lookupCoupon(rawCode, courseId, cb)
+                    },
+                    onRedeemFreeCoupon = { courseId, rawCode, cb ->
+                        videoViewModel.redeemFreeCoupon(courseId, rawCode, cb)
+                    },
                     onOpenSupport = openDirectSupport,
                 )
             }
@@ -1180,6 +1190,21 @@ fun AppRoot(
                 },
                 onToggleCodeActive = { code -> videoViewModel.toggleCourseCodeActive(code) },
                 onDeleteCourseCode = { code -> videoViewModel.deleteCourseCode(code) },
+                coupons = allCoupons,
+                couponsError = couponsError,
+                onObserveCoupons = { videoViewModel.observeAllCoupons() },
+                onCreateCoupon = { code, courseId, type, value, maxUses, note ->
+                    videoViewModel.createCoupon(code, courseId, type, value, maxUses, note)
+                },
+                onToggleCouponActive = { coupon -> videoViewModel.toggleCouponActive(coupon) },
+                onDeleteCoupon = { coupon -> videoViewModel.deleteCoupon(coupon) },
+                manualGrants = selectedCourseGrants,
+                grantsError = grantsError,
+                onObserveManualGrants = { courseId -> videoViewModel.observeGrantsForCourse(courseId) },
+                onGrantCourseWithoutCode = { courseId, uid, name, email, note ->
+                    videoViewModel.grantCourseWithoutCode(courseId, uid, name, email, note)
+                },
+                onRevokeManualGrant = { grant -> videoViewModel.revokeManualGrant(grant) },
                 supportTickets = supportAdminTickets,
                 selectedSupportMessages = supportSelectedMessages,
                 supportTicketsError = supportTicketsError,
@@ -1380,37 +1405,6 @@ fun AppRoot(
         }
     }
 
-    val showFloatingSupport = currentTab !in setOf(AppTab.AI, AppTab.FORUM, AppTab.CONTROL)
-    val floatingSupportButton: @Composable () -> Unit = {
-        ExtendedFloatingActionButton(
-            onClick = openDirectSupport,
-            containerColor = if (unreadSupportForUser > 0) androidx.compose.ui.graphics.Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
-            contentColor = androidx.compose.ui.graphics.Color.White,
-            icon = {
-                if (unreadSupportForUser > 0) {
-                    BadgedBox(badge = { Badge { Text(unreadSupportForUser.coerceAtMost(9).toString()) } }) {
-                        Icon(
-                            imageVector = Icons.Filled.SupportAgent,
-                            contentDescription = "الدعم الفني المباشر",
-                        )
-                    }
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.SupportAgent,
-                        contentDescription = "الدعم الفني المباشر",
-                    )
-                }
-            },
-            text = {
-                Text(
-                    text = if (unreadSupportForUser > 0) "رد الدعم" else "الدعم",
-                    maxLines = 1,
-                )
-            },
-            modifier = Modifier.testTag("floating_support_button"),
-        )
-    }
-
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 1300.dp
 
@@ -1419,9 +1413,6 @@ fun AppRoot(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
-                floatingActionButton = {
-                    if (showFloatingSupport) floatingSupportButton()
-                },
             ) { innerPadding ->
                 Row(
                     modifier = Modifier
@@ -1468,9 +1459,6 @@ fun AppRoot(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
-                floatingActionButton = {
-                    if (showFloatingSupport) floatingSupportButton()
-                },
                 bottomBar = {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,

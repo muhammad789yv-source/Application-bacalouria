@@ -352,7 +352,7 @@ service cloud.firestore {
         data.grade is string && data.grade.size() >= 1 && data.grade.size() <= 60 &&
         data.term is string && data.term.size() >= 1 && data.term.size() <= 40 &&
         data.description is string && data.description.size() <= 800 &&
-        data.sourceType in ['YOUTUBE', 'DIRECT_URL', 'UPLOADED'] &&
+        data.sourceType in ['YOUTUBE', 'DIRECT_URL', 'UPLOADED', 'TELEGRAM'] &&
         data.videoUrl is string && data.videoUrl.size() <= 800 &&
         (hasVideoUrl || (data.videoUrl.size() == 0 && hasVideoBlob)) &&
         (!('videoBlobId' in data) || (data.videoBlobId is string && data.videoBlobId.size() <= 128)) &&
@@ -1052,7 +1052,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(codeId);
     }
 
-    // --- Per-user Course Enrollments unlocked atomically via a valid course access code ---
+    // --- Per-user Course Enrollments unlocked atomically via a valid course access code, 100% coupon, or direct admin grant ---
     match /users/{userId}/course_enrollments/{courseId} {
       allow get, list: if isOwner(userId) || isAdmin();
 
@@ -1066,15 +1066,98 @@ service cloud.firestore {
           incoming().code == incoming().codeId &&
           incoming().redeemedAt is timestamp && incoming().redeemedAt <= request.time &&
           incoming().keys().hasAll(['userId', 'courseId', 'codeId', 'code', 'redeemedAt']) &&
-          incoming().keys().hasOnly(['userId', 'courseId', 'codeId', 'code', 'redeemedAt']) &&
-          get(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.courseId == courseId &&
-          get(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.active == true &&
-          request.auth.uid in getAfter(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.usedBy
+          incoming().keys().hasOnly(['userId', 'courseId', 'codeId', 'code', 'grantType', 'redeemedAt']) && (
+            // Valid course access code
+            ((!('grantType' in incoming()) || incoming().grantType == 'CODE') &&
+              get(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.courseId == courseId &&
+              get(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.active == true &&
+              request.auth.uid in getAfter(/databases/$(database)/documents/course_codes/$(incoming().codeId)).data.usedBy) ||
+            // Valid 100% discount coupon
+            (('grantType' in incoming()) && incoming().grantType == 'COUPON_100' &&
+              get(/databases/$(database)/documents/course_coupons/$(incoming().codeId)).data.active == true &&
+              get(/databases/$(database)/documents/course_coupons/$(incoming().codeId)).data.discountType == 'PERCENT' &&
+              get(/databases/$(database)/documents/course_coupons/$(incoming().codeId)).data.discountValue == 100 &&
+              (get(/databases/$(database)/documents/course_coupons/$(incoming().codeId)).data.courseId == 'ALL' ||
+                get(/databases/$(database)/documents/course_coupons/$(incoming().codeId)).data.courseId == courseId) &&
+              request.auth.uid in getAfter(/databases/$(database)/documents/course_coupons/$(incoming().codeId)).data.usedBy)
+          )
         )
       );
 
       allow update: if false;
       allow delete: if isAdmin();
+    }
+
+    // --- Course Discount Coupons (Admin creates/lists/manages; students can lookup exact code and redeem 100% coupons once) ---
+    match /course_coupons/{couponId} {
+      allow get: if isSignedIn() && isValidId(couponId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidId(couponId) &&
+        incoming().code == couponId &&
+        incoming().courseId is string && incoming().courseId.size() >= 1 && incoming().courseId.size() <= 128 &&
+        incoming().discountType in ['PERCENT', 'FIXED'] &&
+        incoming().discountValue is int &&
+        ((incoming().discountType == 'PERCENT' && incoming().discountValue >= 1 && incoming().discountValue <= 100) ||
+         (incoming().discountType == 'FIXED' && incoming().discountValue >= 1 && incoming().discountValue <= 100000)) &&
+        incoming().maxUses is int && incoming().maxUses >= 1 && incoming().maxUses <= 10000 &&
+        incoming().usedCount == 0 &&
+        incoming().usedBy is list && incoming().usedBy.size() == 0 &&
+        incoming().active is bool &&
+        (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 160)) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+        incoming().keys().hasAll(['code', 'courseId', 'discountType', 'discountValue', 'maxUses', 'usedCount', 'usedBy', 'active', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['code', 'courseId', 'discountType', 'discountValue', 'maxUses', 'usedCount', 'usedBy', 'active', 'note', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() && isValidId(couponId) &&
+        incoming().code == existing().code &&
+        incoming().courseId == existing().courseId &&
+        incoming().discountType == existing().discountType &&
+        incoming().discountValue == existing().discountValue &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+          // Admin manages active status, note, or maxUses
+          (isAdmin() &&
+            incoming().maxUses is int && incoming().maxUses >= existing().usedCount && incoming().maxUses <= 10000 &&
+            incoming().active is bool &&
+            (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 160)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['active', 'maxUses', 'note', 'updatedAt'])) ||
+          // Active student redeems an exact valid 100%-discount coupon once
+          (isUserActiveForCommunity() &&
+            existing().active == true &&
+            existing().discountType == 'PERCENT' &&
+            existing().discountValue == 100 &&
+            existing().usedCount is int &&
+            existing().maxUses is int &&
+            existing().usedCount < existing().maxUses &&
+            existing().usedBy is list &&
+            !(request.auth.uid in existing().usedBy) &&
+            incoming().usedBy is list &&
+            incoming().usedCount == existing().usedCount + 1 &&
+            incoming().usedBy.size() == existing().usedBy.size() + 1 &&
+            request.auth.uid in incoming().usedBy &&
+            incoming().usedBy.hasAll(existing().usedBy) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'usedBy', 'updatedAt']))
+        );
+
+      allow delete: if isAdmin() && isValidId(couponId);
+    }
+
+    // --- Direct Admin Course Grants (Admin unlocks/revokes course access for any student without a code) ---
+    match /course_grants/{grantId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(grantId) &&
+        incoming().courseId is string && isValidId(incoming().courseId) &&
+        incoming().userId is string && isValidId(incoming().userId) &&
+        (!('userName' in incoming()) || (incoming().userName is string && incoming().userName.size() <= 80)) &&
+        (!('userEmail' in incoming()) || (incoming().userEmail is string && incoming().userEmail.size() <= 120)) &&
+        (!('note' in incoming()) || (incoming().note is string && incoming().note.size() <= 160)) &&
+        incoming().grantedAt is timestamp && incoming().grantedAt <= request.time &&
+        incoming().keys().hasAll(['courseId', 'userId', 'grantedAt']) &&
+        incoming().keys().hasOnly(['courseId', 'userId', 'userName', 'userEmail', 'note', 'grantedAt']);
+      allow delete: if isAdmin() && isValidId(grantId);
     }
 
     // --- Technical Support Tickets (AI escalation + Human Admin replies) ---

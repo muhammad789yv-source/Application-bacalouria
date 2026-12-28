@@ -37,7 +37,7 @@ private const val FAST_MODEL = "gemini-3.5-flash-lite"
 // Split per-attempt timeouts keeping total retry budget <= 60s
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
-private const val FAST_FIRST_TIMEOUT_MS = 16_000L
+private const val FAST_FIRST_TIMEOUT_MS = 20_000L
 private const val FAST_JSON_TIMEOUT_MS = 20_000L
 private const val ADVICE_TIMEOUT_MS = 14_000L
 // قراءة صور الصفحات أبطأ من النص، فبناخد وقت أطول قبل ما نعتبرها فشلت.
@@ -432,6 +432,13 @@ class AiRepository {
     private val primaryScheduleModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, scheduleSchema) }
     private val fastScheduleModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, scheduleSchema) }
 
+    private fun isNonFallbackAuthError(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        return "app check" in message ||
+            "attestation" in message ||
+            Regex("\\b(?:401|403)\\b").containsMatchIn(message)
+    }
+
     private fun isTransientFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
@@ -494,33 +501,45 @@ class AiRepository {
         val firstTimeout = if (fastMode) FAST_FIRST_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
         val secondTimeout = if (fastMode) PRIMARY_TIMEOUT_MS else FALLBACK_TIMEOUT_MS
         var emittedAny = false
+        var shouldFallback = false
         try {
             withTimeout(firstTimeout) {
                 block(firstModel) { text ->
-                    emittedAny = true
+                    if (text.isNotBlank()) {
+                        emittedAny = true
+                    }
                     emitChunk(text)
                 }
+            }
+            if (!emittedAny) {
+                Log.w(TAG, "First stream completed with empty text; falling back to secondary model")
+                shouldFallback = true
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             if (!emittedAny) {
                 Log.w(TAG, "First stream timed out before first token (${firstTimeout}ms); falling back", e)
-                withTimeout(secondTimeout) {
-                    block(secondModel, emitChunk)
-                }
+                shouldFallback = true
             } else {
                 throw e
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!emittedAny && isTransientFailure(e)) {
-                Log.w(TAG, "First stream hit transient error before first token; falling back", e)
-                withTimeout(secondTimeout) {
-                    block(secondModel, emitChunk)
-                }
+            if (!emittedAny && !isNonFallbackAuthError(e)) {
+                Log.w(TAG, "First stream failed before first token; falling back: ${aiDiagnostic(e)}", e)
+                shouldFallback = true
             } else {
                 throw e
+            }
+        }
+        if (shouldFallback) {
+            currentCoroutineContext().ensureActive()
+            withTimeout(secondTimeout) {
+                block(secondModel) { text ->
+                    if (text.isNotBlank()) emittedAny = true
+                    emitChunk(text)
+                }
             }
         }
     }
@@ -1223,6 +1242,7 @@ class AiRepository {
         val firstModel = fastSupportModel
         val secondModel = primarySupportModel
         var emittedAny = false
+        var shouldFallback = false
         try {
             withTimeout(FAST_FIRST_TIMEOUT_MS) {
                 val chat = firstModel.startChat(history = normalizedHistory)
@@ -1234,20 +1254,22 @@ class AiRepository {
                     }
                 }
             }
+            if (!emittedAny) {
+                Log.w(TAG, "Fast support model returned empty response; retrying with primary")
+                shouldFallback = true
+            }
         } catch (e: CancellationException) {
             if (e !is TimeoutCancellationException) throw e
             if (emittedAny) throw e
             Log.w(TAG, "Fast support model timed out; retrying with primary", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                val chat = secondModel.startChat(history = normalizedHistory)
-                chat.sendMessageStream(userMessage).collect { chunk ->
-                    val piece = chunk.text.orEmpty()
-                    if (piece.isNotEmpty()) emit(piece)
-                }
-            }
+            shouldFallback = true
         } catch (e: Exception) {
-            if (emittedAny) throw e
+            if (emittedAny || isNonFallbackAuthError(e)) throw e
             Log.w(TAG, "Fast support model failed; retrying with primary: ${aiDiagnostic(e)}", e)
+            shouldFallback = true
+        }
+        if (shouldFallback) {
+            currentCoroutineContext().ensureActive()
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 val chat = secondModel.startChat(history = normalizedHistory)
                 chat.sendMessageStream(userMessage).collect { chunk ->

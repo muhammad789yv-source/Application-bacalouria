@@ -29,6 +29,7 @@ object FileBlobLimits {
     const val CHUNK_RAW_BYTES = 360_000
     const val MAX_CHUNKS = 200
     const val MAX_TOTAL_BYTES = 52_428_800 // 50 MB safety ceiling for Firestore chunk storage
+    const val MAX_VIDEO_SELECTION_BYTES = 5L * 1024L * 1024L * 1024L // 5 GB supported via direct cloud links
     const val MAX_INLINE_BASE64_CHARS = 500_000
     const val MAX_AUDIO_DURATION_SEC = 600L // 10 minutes
     const val UPLOAD_PARALLELISM = 3
@@ -72,7 +73,7 @@ class FileBlobRepository(
             val uid = requireUserId()
             require(bytes.isNotEmpty()) { "الملف المختار فارغ." }
             require(bytes.size <= FileBlobLimits.MAX_TOTAL_BYTES) {
-                "حجم الملف أكبر من 50 ميجابايت. يرجى ضغط الملف أو إرفاق رابط خارجي (Google Drive)."
+                "حجم الملف (${formatBytes(bytes.size.toLong())}) أكبر من حد الرفع المباشر (50 ميجا). للفيديوهات حتى 5 جيجا استخدم رابط مباشر (Google Drive / YouTube)."
             }
 
             val totalChunks = ceil(bytes.size.toDouble() / FileBlobLimits.CHUNK_RAW_BYTES.toDouble()).toInt()
@@ -168,7 +169,7 @@ class FileBlobRepository(
                         if (read <= 0) break
                         total += read
                         if (total > FileBlobLimits.MAX_TOTAL_BYTES) {
-                            error("حجم الملف أكبر من 50 ميجابايت. للملفات الأكبر يمكنك وضع رابط Google Drive مباشر.")
+                            error("حجم الملف أكبر من حد الرفع المباشر للسحابة (50 ميجا). للفيديوهات الكبيرة حتى 5 جيجا ارفعه على Google Drive أو أي استضافة وأضف الرابط وسيعمل داخل التطبيق مباشرة.")
                         }
                         out.write(buf, 0, read)
                     }
@@ -473,7 +474,8 @@ class FileBlobRepository(
         fun formatBytes(bytes: Long): String = when {
             bytes < 1024L -> "$bytes B"
             bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
-            else -> "${"%.2f".format(bytes / (1024.0 * 1024.0))} MB"
+            bytes < 1024L * 1024L * 1024L -> "${"%.2f".format(bytes / (1024.0 * 1024.0))} MB"
+            else -> "${"%.2f".format(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
         }
     }
 }

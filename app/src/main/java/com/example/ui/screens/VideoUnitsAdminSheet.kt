@@ -32,6 +32,9 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -85,6 +88,7 @@ import androidx.compose.ui.platform.testTag
 import com.example.data.CourseAccessCode
 import com.example.data.CourseAttachment
 import com.example.data.StudyVideo
+import com.example.data.TelegramVideoHelper
 import com.example.data.VideoCourse
 import com.example.data.VideoUnit
 import com.example.ui.components.StableCoverImage
@@ -609,8 +613,8 @@ fun VideoUnitsAdminSheet(
                                     wizardCourse == null -> "اختر الكورس أولاً."
                                     wizardUnit == null -> "اختر الوحدة (أو أنشئ وحدة داخل الكورس أولاً)."
                                     newLessonTitle.trim().length < 2 -> "اكتب اسم الدرس (حرفان على الأقل) لينزل في «${wizardUnit.title}»."
-                                    lessonInputMode == 0 && newLessonUrl.isBlank() -> "ضع رابط يوتيوب أو رابط فيديو مباشر يبدأ بـ https://."
-                                    lessonInputMode == 1 && pickedLessonUri == null -> "اختر ملف فيديو من الجهاز (حتى 50 ميجابايت)."
+                                    lessonInputMode == 0 && newLessonUrl.isBlank() -> "ضع رابط يوتيوب أو Google Drive أو رابط فيديو مباشر (يدعم حتى 5 جيجا داخل التطبيق)."
+                                    lessonInputMode == 1 && pickedLessonUri == null -> "اختر ملف فيديو (رفع مباشر حتى 50 ميجا • أو حتى 5 جيجا برابط سحابي)."
                                     else -> null
                                 },
                             )
@@ -1417,8 +1421,8 @@ fun VideoUnitsAdminSheet(
                                     },
                                     helperText = when {
                                         newLessonTitle.trim().length < 2 -> "اكتب اسم الدرس (حرفان على الأقل)."
-                                        lessonInputMode == 0 && newLessonUrl.isBlank() -> "ضع رابط يوتيوب أو رابط فيديو مباشر يبدأ بـ https://."
-                                        lessonInputMode == 1 && pickedLessonUri == null -> "اختر ملف فيديو من الجهاز (حتى 50 ميجابايت)."
+                                        lessonInputMode == 0 && newLessonUrl.isBlank() -> "ضع رابط يوتيوب أو Google Drive أو رابط فيديو مباشر (يدعم حتى 5 جيجا داخل التطبيق)."
+                                        lessonInputMode == 1 && pickedLessonUri == null -> "اختر ملف فيديو (رفع مباشر حتى 50 ميجا • أو حتى 5 جيجا برابط سحابي)."
                                         else -> null
                                     },
                                 )
@@ -1628,17 +1632,139 @@ private fun LessonAddFields(
             }
         }
         if (inputMode == 0) {
+            val tgScope = rememberCoroutineScope()
+            val telegramRef = remember(url) { TelegramVideoHelper.parse(url) }
+            var tgFetching by remember { mutableStateOf(false) }
+            var tgStatus by remember(url) { mutableStateOf<String?>(null) }
+            var tgStatusError by remember(url) { mutableStateOf(false) }
+
             OutlinedTextField(
                 value = url,
                 onValueChange = onUrlChange,
-                label = { Text("رابط الفيديو (يوتيوب أو رابط مباشر)") },
-                placeholder = { Text("https://youtu.be/... أو https://.../video.mp4") },
+                label = { Text("رابط الفيديو (يوتيوب / تيليجرام / مباشر)") },
+                placeholder = { Text("https://youtu.be/... أو https://t.me/... أو .mp4") },
                 leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null) },
                 singleLine = true,
                 enabled = !isUploading,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (telegramRef != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (telegramRef.isPrivate) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (telegramRef.isPrivate) {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        },
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (tgStatusError) Icons.Filled.Info else Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = if (telegramRef.isPrivate) {
+                                    MaterialTheme.colorScheme.secondary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (telegramRef.isPrivate) {
+                                    "تم اكتشاف رابط قناة تيليجرام خاصة (#${telegramRef.postId})"
+                                } else {
+                                    "تم اكتشاف رابط قناة تيليجرام عامة (@${telegramRef.channelOrId}/${telegramRef.postId})"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (!tgStatus.isNullOrBlank()) {
+                            Text(
+                                text = tgStatus.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (tgStatusError) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        } else if (telegramRef.isPrivate) {
+                            Text(
+                                text = "تنبيه: تيليجرام يمنع تشغيل روابط القنوات الخاصة بدون تسجيل دخول الطالب. ليعمل الفيديو داخل التطبيق تلقائياً كأنه مرفوع وبدون اشتراك: اجعل القناة عامة، أو استخدم رابط Google Drive / YouTube غير مدرج / MP4 مباشر.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (tgFetching) return@OutlinedButton
+                                tgFetching = true
+                                tgStatusError = false
+                                tgStatus = "جاري جلب بيانات الفيديو من تيليجرام..."
+                                tgScope.launch {
+                                    val res = TelegramVideoHelper.fetchMeta(url)
+                                    tgFetching = false
+                                    res.onSuccess { meta ->
+                                        if (meta.title.isNotBlank() && (title.isBlank() || title.startsWith("درس من قناة تيليجرام"))) {
+                                            onTitleChange(meta.title)
+                                        }
+                                        if (meta.durationLabel.isNotBlank() && duration.isBlank()) {
+                                            onDurationChange(meta.durationLabel)
+                                        }
+                                        tgStatus = meta.note
+                                        tgStatusError = false
+                                    }.onFailure { err ->
+                                        tgStatus = err.localizedMessage ?: "تعذر جلب البيانات من تيليجرام."
+                                        tgStatusError = true
+                                    }
+                                }
+                            },
+                            enabled = !isUploading && !tgFetching,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("fetch_telegram_meta_button"),
+                        ) {
+                            if (tgFetching) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (tgFetching) "جاري الجلب..." else "جلب بيانات الفيديو من تيليجرام",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+            }
         } else {
             OutlinedButton(
                 onClick = onPickFile,
@@ -1651,13 +1777,13 @@ private fun LessonAddFields(
                 Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = pickedName.ifBlank { "اختار فيديو من الجهاز (حتى 50 ميجا)" },
+                    text = pickedName.ifBlank { "اختار فيديو من الجهاز (رفع مباشر حتى 50 ميجا)" },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
-                text = "الملف المختار بيترفع ويتشغّل زي أي درس برابط. أقصى حجم 50 ميجا.",
+                text = "الرفع المباشر للسحابة حتى 50 ميجا. للفيديوهات الكبيرة حتى 5 جيجا: ارفعه على Google Drive أو أي استضافة وحط الرابط في تبويب «رابط فيديو» وهيتشغّل داخل التطبيق مباشرة.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1753,15 +1879,24 @@ private fun LessonRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = { onMove(true) }) {
-            Icon(Icons.Filled.ArrowUpward, contentDescription = "لأعلى", modifier = Modifier.size(16.dp))
+        IconButton(
+            onClick = { onMove(true) },
+            modifier = Modifier.testTag("lesson_move_up_${lesson.id}"),
+        ) {
+            Icon(Icons.Filled.ArrowUpward, contentDescription = "نقل لأعلى", modifier = Modifier.size(18.dp))
         }
-        IconButton(onClick = { onMove(false) }) {
-            Icon(Icons.Filled.ArrowDownward, contentDescription = "لأسفل", modifier = Modifier.size(16.dp))
+        IconButton(
+            onClick = { onMove(false) },
+            modifier = Modifier.testTag("lesson_move_down_${lesson.id}"),
+        ) {
+            Icon(Icons.Filled.ArrowDownward, contentDescription = "نقل لأسفل", modifier = Modifier.size(18.dp))
         }
         Box {
-            IconButton(onClick = { menuOpen = true }) {
-                Icon(Icons.Filled.MoreVert, contentDescription = "نقل الدرس", modifier = Modifier.size(18.dp))
+            IconButton(
+                onClick = { menuOpen = true },
+                modifier = Modifier.testTag("lesson_move_menu_${lesson.id}"),
+            ) {
+                Icon(Icons.Filled.MoreVert, contentDescription = "نقل لوحدة أخرى", modifier = Modifier.size(18.dp))
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 units.forEach { target ->

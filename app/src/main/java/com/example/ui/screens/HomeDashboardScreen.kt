@@ -296,26 +296,6 @@ fun HomeDashboardScreen(
                                             .testTag("live_cloud_badge"),
                                     )
                                     IconButton(
-                                        onClick = onGoToSupport,
-                                        modifier = Modifier.testTag("home_support_button"),
-                                    ) {
-                                        if (unreadSupportCount > 0) {
-                                            BadgedBox(badge = { Badge { Text(unreadSupportCount.coerceAtMost(9).toString()) } }) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.SupportAgent,
-                                                    contentDescription = "الدعم الفني المباشر",
-                                                    tint = Color.White,
-                                                )
-                                            }
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Filled.SupportAgent,
-                                                contentDescription = "الدعم الفني المباشر",
-                                                tint = Color.White,
-                                            )
-                                        }
-                                    }
-                                    IconButton(
                                         onClick = onGoToNotifications,
                                         modifier = Modifier.testTag("home_notifications_button"),
                                     ) {

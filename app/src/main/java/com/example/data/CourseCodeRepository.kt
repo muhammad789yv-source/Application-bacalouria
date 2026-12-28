@@ -251,7 +251,120 @@ class CourseCodeRepository(private val db: FirebaseFirestore) {
         )
     }
 
+    // ---------- فتح الكورس يدوياً لأي طالب بدون كود (للإدارة فقط) ----------
+
+    fun observeManualGrantsForCourse(courseId: String): Flow<List<CourseManualGrant>> = callbackFlow {
+        if (courseId.isBlank()) {
+            trySend(emptyList())
+            awaitClose {}
+            return@callbackFlow
+        }
+        val reg = db.collection("course_grants")
+            .whereEqualTo("courseId", courseId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val list = snapshot?.documents.orEmpty().mapNotNull { doc ->
+                    runCatching {
+                        CourseManualGrant(
+                            id = doc.id,
+                            courseId = doc.getString("courseId").orEmpty(),
+                            userId = doc.getString("userId").orEmpty(),
+                            userName = doc.getString("userName").orEmpty(),
+                            userEmail = doc.getString("userEmail").orEmpty(),
+                            note = doc.getString("note").orEmpty(),
+                            grantedAtMs = doc.getTimestamp("grantedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                ?.toDate()?.time ?: 0L,
+                        )
+                    }.getOrNull()
+                }.sortedByDescending { it.grantedAtMs }
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun grantCourseWithoutCode(
+        courseId: String,
+        targetUserId: String,
+        userName: String = "",
+        userEmail: String = "",
+        note: String = "",
+    ): Result<Unit> = runCatching {
+        val safeCourseId = courseId.trim()
+        val safeUserId = targetUserId.trim()
+        require(safeCourseId.isNotBlank()) { "اختار الكورس الأول." }
+        require(safeUserId.isNotBlank()) { "اختار الطالب أو اكتب معرّف الحساب (UID)." }
+        require(safeUserId.matches(Regex("^[a-zA-Z0-9_-]{1,128}$"))) {
+            "معرّف الطالب غير صالح."
+        }
+        val safeName = userName.trim().take(80)
+        val safeEmail = userEmail.trim().take(120)
+        val safeNote = note.trim().take(160)
+
+        val grantId = "${safeCourseId}__${safeUserId}"
+        val grantRef = db.collection("course_grants").document(grantId)
+        val enrollmentRef = db.collection("users")
+            .document(safeUserId)
+            .collection("course_enrollments")
+            .document(safeCourseId)
+
+        val batch = db.batch()
+        batch.set(
+            enrollmentRef,
+            buildMap<String, Any> {
+                put("userId", safeUserId)
+                put("courseId", safeCourseId)
+                put("codeId", "ADMIN_GRANT")
+                put("code", "ADMIN_GRANT")
+                put("grantType", "ADMIN_GRANT")
+                put("redeemedAt", FieldValue.serverTimestamp())
+            },
+        )
+        batch.set(
+            grantRef,
+            buildMap<String, Any> {
+                put("courseId", safeCourseId)
+                put("userId", safeUserId)
+                if (safeName.isNotBlank()) put("userName", safeName)
+                if (safeEmail.isNotBlank()) put("userEmail", safeEmail)
+                if (safeNote.isNotBlank()) put("note", safeNote)
+                put("grantedAt", FieldValue.serverTimestamp())
+            },
+        )
+        batch.commit().await()
+        Unit
+    }
+
+    suspend fun revokeManualGrant(courseId: String, targetUserId: String): Result<Unit> = runCatching {
+        val safeCourseId = courseId.trim()
+        val safeUserId = targetUserId.trim()
+        val grantId = "${safeCourseId}__${safeUserId}"
+        val grantRef = db.collection("course_grants").document(grantId)
+        val enrollmentRef = db.collection("users")
+            .document(safeUserId)
+            .collection("course_enrollments")
+            .document(safeCourseId)
+
+        val batch = db.batch()
+        batch.delete(enrollmentRef)
+        batch.delete(grantRef)
+        batch.commit().await()
+        Unit
+    }
+
     companion object {
         fun create(db: FirebaseFirestore): CourseCodeRepository = CourseCodeRepository(db)
     }
 }
+
+data class CourseManualGrant(
+    val id: String = "",
+    val courseId: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userEmail: String = "",
+    val note: String = "",
+    val grantedAtMs: Long = 0L,
+)
