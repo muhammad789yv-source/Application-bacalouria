@@ -20,6 +20,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
 import com.example.MainActivity
+import com.example.R
+import com.example.data.LiveAppConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -64,11 +66,13 @@ object AppUpdater {
     private const val FILE_PROVIDER_SUFFIX = ".fileprovider"
     private const val MAX_REDIRECTS = 6
 
-    private val VERSION_CODE_REGEX = Regex("versionCode\\s*:\\s*(\\d+)")
+    private val VERSION_CODE_REGEX = Regex("versionCode\\s*[:=]\\s*(\\d+)", RegexOption.IGNORE_CASE)
+    private val BUILD_NUMBER_REGEX = Regex("(?:build|ver|v|#)[\\s._-]*(\\d{2,6})", RegexOption.IGNORE_CASE)
+    private val SEMVER_PATCH_REGEX = Regex("v?\\d+\\.\\d+\\.(\\d{2,6})")
 
     private const val KEY_LAST_CHECK_AT = "last_check_at_ms"
     private const val KEY_LAST_CHECK_VERSION = "last_check_version"
-    private const val CHECK_CACHE_MS = 60L * 60L * 1000L
+    private const val CHECK_CACHE_MS = 30L * 60L * 1000L
 
     // Persistent lock keys so offline/relaunch cannot bypass a discovered mandatory update.
     private const val KEY_REQUIRED_VERSION = "required_version_code"
@@ -77,6 +81,13 @@ object AppUpdater {
     private const val KEY_REQUIRED_NAME = "required_version_name"
     private const val KEY_REQUIRED_NOTES = "required_release_notes"
     private const val KEY_DOWNLOADED_VERSION = "downloaded_apk_version_code"
+
+    // Persistent remote Firestore force-update config (locks app even before login / offline / GitHub rate-limit).
+    private const val KEY_REMOTE_FORCE_ENABLED = "remote_force_enabled"
+    private const val KEY_REMOTE_MIN_VERSION = "remote_min_version_code"
+    private const val KEY_REMOTE_LATEST_NAME = "remote_latest_version_name"
+    private const val KEY_REMOTE_UPDATE_URL = "remote_update_url"
+    private const val KEY_REMOTE_UPDATE_MSG = "remote_update_message"
 
     private const val CHANNEL_ID = "app_updates"
     private const val NOTIFICATION_ID = 4311
@@ -179,8 +190,8 @@ object AppUpdater {
                 .apply()
             if (found != null) {
                 saveRequiredUpdate(context, found)
-            } else {
-                // Server explicitly confirmed this build is up to date.
+            } else if (loadRemoteMandatoryConfig(context) == null) {
+                // Only clear cached GitHub lock when no remote Firestore mandatory gate is active.
                 clearRequiredUpdate(context)
                 clearCachedApk(context)
             }
@@ -191,6 +202,57 @@ object AppUpdater {
     /** Convenience wrapper returning the newer release or null. */
     suspend fun checkForUpdate(context: Context, force: Boolean = false): UpdateInfo? =
         checkForUpdateDetailed(context, force).second
+
+    /** Stores the latest Firestore `app_config/live` mandatory-update directive locally. */
+    fun saveRemoteMandatoryConfig(context: Context, config: LiveAppConfig) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        val isMandatoryNow = config.forceUpdateEnabled &&
+            config.minRequiredVersionCode > BuildConfig.VERSION_CODE.toLong()
+        if (isMandatoryNow) {
+            prefs
+                .putBoolean(KEY_REMOTE_FORCE_ENABLED, true)
+                .putLong(KEY_REMOTE_MIN_VERSION, config.minRequiredVersionCode)
+                .putString(KEY_REMOTE_LATEST_NAME, config.latestVersionName)
+                .putString(KEY_REMOTE_UPDATE_URL, config.updateUrl)
+                .putString(KEY_REMOTE_UPDATE_MSG, config.updateMessage.ifBlank { config.changelogNote })
+        } else {
+            prefs
+                .putBoolean(KEY_REMOTE_FORCE_ENABLED, false)
+                .remove(KEY_REMOTE_MIN_VERSION)
+                .remove(KEY_REMOTE_LATEST_NAME)
+                .remove(KEY_REMOTE_UPDATE_URL)
+                .remove(KEY_REMOTE_UPDATE_MSG)
+        }
+        prefs.apply()
+    }
+
+    /** Restores a locally persisted Firestore mandatory-update directive if this build is still older. */
+    fun loadRemoteMandatoryConfig(context: Context): LiveAppConfig? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_REMOTE_FORCE_ENABLED, false)) return null
+        val minVersion = prefs.getLong(KEY_REMOTE_MIN_VERSION, 0L)
+        if (minVersion <= BuildConfig.VERSION_CODE.toLong()) {
+            clearRemoteMandatoryConfig(context)
+            return null
+        }
+        return LiveAppConfig(
+            forceUpdateEnabled = true,
+            minRequiredVersionCode = minVersion,
+            latestVersionName = prefs.getString(KEY_REMOTE_LATEST_NAME, "").orEmpty(),
+            updateUrl = prefs.getString(KEY_REMOTE_UPDATE_URL, "").orEmpty(),
+            updateMessage = prefs.getString(KEY_REMOTE_UPDATE_MSG, "").orEmpty(),
+        )
+    }
+
+    fun clearRemoteMandatoryConfig(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_REMOTE_FORCE_ENABLED, false)
+            .remove(KEY_REMOTE_MIN_VERSION)
+            .remove(KEY_REMOTE_LATEST_NAME)
+            .remove(KEY_REMOTE_UPDATE_URL)
+            .remove(KEY_REMOTE_UPDATE_MSG)
+            .apply()
+    }
 
     /** Stores a required update so closing/reopening offline cannot bypass it. */
     fun saveRequiredUpdate(context: Context, info: UpdateInfo) {
@@ -275,17 +337,19 @@ object AppUpdater {
             val body = connection.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
             val rawBody = json.optString("body")
+            val releaseName = json.optString("name").trim()
+            val tagName = json.optString("tag_name").trim().ifBlank { releaseName }
 
-            val remoteVersionCode = VERSION_CODE_REGEX
-                .find(rawBody)
-                ?.groupValues
-                ?.getOrNull(1)
-                ?.toIntOrNull()
+            val remoteVersionCode = VERSION_CODE_REGEX.find(rawBody)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: VERSION_CODE_REGEX.find(releaseName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: BUILD_NUMBER_REGEX.find(tagName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: BUILD_NUMBER_REGEX.find(releaseName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: SEMVER_PATCH_REGEX.find(tagName)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    ?.takeIf { it >= 100 }
                 ?: return@withContext true to null
 
             if (remoteVersionCode <= BuildConfig.VERSION_CODE) return@withContext true to null
 
-            val tagName = json.optString("tag_name").trim().ifBlank { json.optString("name").trim() }
             val cleanNotes = sanitizeReleaseNotes(rawBody)
 
             val assets = json.optJSONArray("assets") ?: return@withContext true to null
@@ -598,7 +662,8 @@ object AppUpdater {
             )
 
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(R.drawable.ic_stat_baccalaureate)
+                .setColor(0xFF0284C7.toInt())
                 .setContentTitle("تحديث إجباري متاح للتطبيق")
                 .setContentText("الإصدار #${info.versionCode} متاح الآن. افتح التطبيق للتحديث من الداخل.")
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -649,7 +714,8 @@ object AppUpdater {
 
             val label = info.versionName.ifBlank { "#${info.versionCode}" }
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(R.drawable.ic_stat_baccalaureate)
+                .setColor(0xFF0F766E.toInt())
                 .setContentTitle("التحديث جاهز للتثبيت الآن")
                 .setContentText("تم تنزيل الإصدار $label تلقائياً والتحقق منه. اضغط لتأكيد التثبيت.")
                 .setPriority(NotificationCompat.PRIORITY_HIGH)

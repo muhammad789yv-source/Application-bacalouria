@@ -1,6 +1,11 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.Context
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -480,12 +485,36 @@ fun AppRoot(
     val notifInbox by StudyNotificationManager.inbox.collectAsStateWithLifecycle()
     val unreadNotifCount = notifInbox.count { !it.isRead }
 
+    // Persist Firestore mandatory update state immediately so next launch/offline/AuthScreen stays locked too.
+    LaunchedEffect(liveConfigState) {
+        val loaded = (liveConfigState as? UiState.Success)?.data ?: return@LaunchedEffect
+        AppUpdater.saveRemoteMandatoryConfig(context, loaded)
+    }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            StudyNotificationManager.schedulePeriodicReminders(context, forceReschedule = true)
+        }
+    }
+
     LaunchedEffect(context, currentUserId) {
         StudyNotificationManager.ensureInitialized(context)
         StudyNotificationManager.schedulePeriodicReminders(context)
         FocusTimerService.syncOnAppForeground(context)
         FocusTimerStore.consumePendingSessionLog(context)?.let { (subj, mins, title) ->
             mainViewModel.logStudySession(subj, mins, title)
+        }
+        // Ask once for notification permission on Android 13+ so background reminders & timer alerts actually arrive.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !StudyNotificationManager.hasNotificationPermission(context)
+        ) {
+            val sp = context.getSharedPreferences("app_onboarding_prefs", Context.MODE_PRIVATE)
+            if (!sp.getBoolean("asked_notif_perm_once", false)) {
+                sp.edit().putBoolean("asked_notif_perm_once", true).apply()
+                runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            }
         }
     }
 
@@ -979,6 +1008,8 @@ fun AppRoot(
                     prefilledTopic = lesson.title
                     currentTab = AppTab.FOCUS
                 },
+                dailyGoalMinutes = profile?.dailyGoalMinutes ?: 180L,
+                examDateEpochDays = profile?.examDateEpochDays ?: 0L,
             )
 
             AppTab.SCHEDULE -> ScheduleScreen(

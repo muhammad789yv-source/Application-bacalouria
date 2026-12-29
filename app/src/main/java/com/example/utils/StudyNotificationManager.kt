@@ -221,6 +221,23 @@ object StudyNotificationManager {
         runCatching { context.startActivity(intent) }
     }
 
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun openBatteryOptimizationSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        } else {
+            Intent(Settings.ACTION_SETTINGS)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
     fun createChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -262,7 +279,7 @@ object StudyNotificationManager {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_PREFS_JSON, encodePrefs(updated).toString())
             .apply()
-        schedulePeriodicReminders(context)
+        schedulePeriodicReminders(context, forceReschedule = true)
     }
 
     fun syncLiveDigest(context: Context, snapshot: StudyDigestSnapshot) {
@@ -361,7 +378,7 @@ object StudyNotificationManager {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
-            val smallIconRes = R.mipmap.ic_launcher
+            val smallIconRes = R.drawable.ic_stat_baccalaureate
             val notification = NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(smallIconRes)
                 .setColor(
@@ -535,7 +552,7 @@ object StudyNotificationManager {
      * plus a persistent `JobScheduler` backup so reminders keep arriving even after closing the app
      * or rebooting the device.
      */
-    fun schedulePeriodicReminders(context: Context) {
+    fun schedulePeriodicReminders(context: Context, forceReschedule: Boolean = false) {
         ensureInitialized(context)
         val app = context.applicationContext
         val p = _prefs.value
@@ -543,11 +560,16 @@ object StudyNotificationManager {
         scheduleNextPeriodicDhikrAlarm(app, p)
         runCatching {
             val scheduler = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler ?: return
-            if (scheduler.getPendingJob(JOB_ID) != null) return
+            if (forceReschedule) {
+                scheduler.cancel(JOB_ID)
+            } else if (scheduler.getPendingJob(JOB_ID) != null) {
+                return
+            }
             val component = ComponentName(app, StudyNotificationJobService::class.java)
             val job = JobInfo.Builder(JOB_ID, component)
                 .setPeriodic(CHECK_INTERVAL_MS)
                 .setPersisted(true)
+                .setRequiresBatteryNotLow(false)
                 .build()
             scheduler.schedule(job)
         }
@@ -662,10 +684,11 @@ object StudyNotificationManager {
                 pickNextRotatingMessage(context, p.dhikrEnabled, p.motivationEnabled)?.let { (cat, title, body) ->
                     val target = if (cat == StudyNotifCategory.MOTIVATION) "FOCUS" else "HOME"
                     addInboxItem(context, title, body, cat, target)
+                    val rotId = 6200 + (sp.getInt(KEY_ROTATE_COUNTER, 0) % 4)
                     postSystemNotification(
                         context = context,
                         channelId = CHANNEL_DHIKR,
-                        notifId = 6200,
+                        notifId = rotId,
                         title = title,
                         body = body,
                         targetTabName = target,
@@ -735,21 +758,31 @@ object StudyNotificationManager {
         override fun onReceive(context: Context, intent: Intent?) {
             val action = intent?.action ?: return
             val app = context.applicationContext
-            when (action) {
-                Intent.ACTION_BOOT_COMPLETED,
-                Intent.ACTION_MY_PACKAGE_REPLACED,
-                Intent.ACTION_TIME_CHANGED,
-                Intent.ACTION_TIMEZONE_CHANGED,
-                -> schedulePeriodicReminders(app)
+            val pendingResult = goAsync()
+            Thread {
+                try {
+                    when (action) {
+                        Intent.ACTION_BOOT_COMPLETED,
+                        Intent.ACTION_MY_PACKAGE_REPLACED,
+                        Intent.ACTION_TIME_CHANGED,
+                        Intent.ACTION_TIMEZONE_CHANGED,
+                        -> {
+                            schedulePeriodicReminders(app, forceReschedule = true)
+                            FocusTimerService.rearmAlarmIfRunning(app)
+                        }
 
-                ACTION_MORNING_REMINDER,
-                ACTION_EVENING_REMINDER,
-                ACTION_PERIODIC_DHIKR,
-                -> {
-                    evaluateAndDispatchDueReminders(app, forcedAction = action)
-                    schedulePeriodicReminders(app)
+                        ACTION_MORNING_REMINDER,
+                        ACTION_EVENING_REMINDER,
+                        ACTION_PERIODIC_DHIKR,
+                        -> {
+                            evaluateAndDispatchDueReminders(app, forcedAction = action)
+                            schedulePeriodicReminders(app)
+                        }
+                    }
+                } finally {
+                    pendingResult.finish()
                 }
-            }
+            }.start()
         }
     }
 

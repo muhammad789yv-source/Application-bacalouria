@@ -170,21 +170,38 @@ class VideoRepository(
             put("updatedAt", FieldValue.serverTimestamp())
         }
 
-        if (videoId.isNullOrBlank()) {
-            val docRef = videosCollection.document()
-            val createPayload = payload + mapOf(
-                "viewsCount" to 0L,
-                "likedBy" to emptyList<String>(),
-                "createdBy" to uid,
-                "createdByName" to cleanAuthorName,
-                "createdAt" to FieldValue.serverTimestamp(),
-            )
-            docRef.set(createPayload).await()
-            Result.success(docRef.id)
-        } else {
-            videosCollection.document(videoId).update(payload).await()
-            Result.success(videoId)
+        val writeAction: suspend () -> String = {
+            if (videoId.isNullOrBlank()) {
+                val docRef = videosCollection.document()
+                val createPayload = payload + mapOf(
+                    "viewsCount" to 0L,
+                    "likedBy" to emptyList<String>(),
+                    "createdBy" to uid,
+                    "createdByName" to cleanAuthorName,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+                docRef.set(createPayload).await()
+                docRef.id
+            } else {
+                videosCollection.document(videoId).update(payload).await()
+                videoId
+            }
         }
+
+        val savedId = try {
+            writeAction()
+        } catch (firstErr: com.google.firebase.firestore.FirebaseFirestoreException) {
+            if (firstErr.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                firstErr.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                firstErr.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAVAILABLE
+            ) {
+                runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                writeAction()
+            } else {
+                throw firstErr
+            }
+        }
+        Result.success(savedId)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -194,8 +211,14 @@ class VideoRepository(
 
     /** يحدّث غلاف الفيديو بس (فاضي = مسح الغلاف) — بيستخدمه رفع الغلاف بعد ما السيرفر يرجّع الرابط. */
     suspend fun setThumbnailUrl(videoId: String, url: String): Result<Unit> = try {
+        val raw = url.trim().take(800)
+        val safeUrl = when {
+            raw.isEmpty() -> ""
+            raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true) -> raw
+            else -> "https://$raw"
+        }
         val payload = mapOf(
-            "thumbnailUrl" to url.trim().take(800),
+            "thumbnailUrl" to safeUrl,
             "updatedAt" to FieldValue.serverTimestamp(),
         )
         videosCollection.document(videoId).update(payload).await()

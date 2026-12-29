@@ -49,6 +49,7 @@
         <service
             android:name=".utils.FocusTimerService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -60,6 +61,16 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="com.example.action.FOCUS_FINISHED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".utils.FocusTimerService$ActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.action.FOCUS_PAUSE" />
+                <action android:name="com.example.action.FOCUS_RESUME" />
+                <action android:name="com.example.action.FOCUS_STOP" />
             </intent-filter>
         </receiver>
 

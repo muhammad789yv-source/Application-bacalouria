@@ -37,6 +37,51 @@ class AppRepository(
     private fun isOwnerSession(expectedUid: String): Boolean =
         auth.currentUser?.uid == expectedUid
 
+    private fun normalizeOptionalHttpUrl(raw: String?, maxLen: Int = 300): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase()
+        val withScheme = when {
+            lower.startsWith("https://") || lower.startsWith("http://") -> trimmed
+            lower.startsWith("javascript:") || lower.startsWith("data:") || lower.startsWith("file:") ->
+                throw IllegalArgumentException("الرابط غير آمن — استخدم رابط يبدأ بـ https://")
+            '.' in trimmed && ' ' !in trimmed -> "https://$trimmed"
+            else -> throw IllegalArgumentException("صيغة الرابط غير صحيحة — اكتب رابطاً كاملاً يبدأ بـ https://")
+        }
+        return withScheme.take(maxLen)
+    }
+
+    private fun normalizeOptionalHttpsUrl(raw: String?, maxLen: Int = 400): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val lower = trimmed.lowercase()
+        val withScheme = when {
+            lower.startsWith("https://") -> trimmed
+            lower.startsWith("http://") -> "https://" + trimmed.removePrefix("http://").removePrefix("HTTP://")
+            lower.startsWith("javascript:") || lower.startsWith("data:") || lower.startsWith("file:") ->
+                throw IllegalArgumentException("رابط التحديث يجب أن يبدأ بـ https://")
+            '.' in trimmed && ' ' !in trimmed -> "https://$trimmed"
+            else -> throw IllegalArgumentException("رابط التحديث غير صحيح — يجب أن يبدأ بـ https://")
+        }
+        return withScheme.take(maxLen)
+    }
+
+    private suspend fun <T> withAuthRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                e.code == FirebaseFirestoreException.Code.UNAVAILABLE
+            ) {
+                runCatching { auth.currentUser?.getIdToken(true)?.await() }
+                block()
+            } else {
+                throw e
+            }
+        }
+    }
+
     private fun logStreamError(error: Throwable, operation: OperationType, path: String, expectedUid: String) {
         val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -194,7 +239,9 @@ class AppRepository(
                     }
                 }
             }
-            db.collection("users").document(uid).update(updates).await()
+            withAuthRetry {
+                db.collection("users").document(uid).update(updates).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -275,6 +322,7 @@ class AppRepository(
             require(cleanTitle.isNotEmpty()) { "يرجى كتابة عنوان الدرس" }
             val docRef = db.collection("users").document(uid).collection("lessons").document()
             docPath = docRef.path
+            val normalizedUrl = normalizeOptionalHttpUrl(resourceUrl, 300)
             val payload = mapOf(
                 "userId" to uid,
                 "subject" to subject.trim().ifBlank { "فيزياء" }.take(50),
@@ -284,11 +332,11 @@ class AppRepository(
                 "status" to LessonStatus.PENDING.name,
                 "estimatedMinutes" to estimatedMinutes.coerceIn(5L, 600L),
                 "notes" to notes?.trim()?.take(500)?.ifEmpty { null },
-                "resourceUrl" to resourceUrl?.trim()?.take(300)?.ifEmpty { null },
+                "resourceUrl" to normalizedUrl,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
-            docRef.set(payload).await()
+            withAuthRetry { docRef.set(payload).await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -317,6 +365,7 @@ class AppRepository(
             require(lessonId.isNotBlank()) { "Lesson ID required" }
             val cleanTitle = title.trim().take(120)
             require(cleanTitle.isNotEmpty()) { "يرجى كتابة عنوان الدرس" }
+            val normalizedUrl = normalizeOptionalHttpUrl(resourceUrl, 300)
             val updates = mapOf(
                 "subject" to subject.trim().ifBlank { "فيزياء" }.take(50),
                 "title" to cleanTitle,
@@ -325,12 +374,14 @@ class AppRepository(
                 "status" to status.name,
                 "estimatedMinutes" to estimatedMinutes.coerceIn(5L, 600L),
                 "notes" to notes?.trim()?.take(500)?.ifEmpty { null },
-                "resourceUrl" to resourceUrl?.trim()?.take(300)?.ifEmpty { null },
+                "resourceUrl" to normalizedUrl,
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
-            db.collection("users").document(uid).collection("lessons").document(lessonId)
-                .update(updates)
-                .await()
+            withAuthRetry {
+                db.collection("users").document(uid).collection("lessons").document(lessonId)
+                    .update(updates)
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -345,14 +396,16 @@ class AppRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch" }
-            db.collection("users").document(uid).collection("lessons").document(lessonId)
-                .update(
-                    mapOf(
-                        "status" to status.name,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                .await()
+            withAuthRetry {
+                db.collection("users").document(uid).collection("lessons").document(lessonId)
+                    .update(
+                        mapOf(
+                            "status" to status.name,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                    .await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -430,7 +483,7 @@ class AppRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
-            docRef.set(payload).await()
+            withAuthRetry { docRef.set(payload).await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -610,15 +663,16 @@ class AppRepository(
                 "lessonTitle" to lessonTitle?.trim()?.take(120)?.ifEmpty { null },
                 "createdAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
-            docRef.set(payload).await()
-
-            // Increment user totalStudyMinutes atomically
-            db.collection("users").document(uid).update(
-                mapOf(
-                    "totalStudyMinutes" to FieldValue.increment(clampedMinutes),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+            withAuthRetry {
+                docRef.set(payload).await()
+                // Increment user totalStudyMinutes atomically
+                db.collection("users").document(uid).update(
+                    mapOf(
+                        "totalStudyMinutes" to FieldValue.increment(clampedMinutes),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -688,6 +742,7 @@ class AppRepository(
             val snap = ref.get().await()
             val cleanVersion = nextVersion.coerceIn(1L, 100000L)
             val cleanMinVersionCode = minRequiredVersionCode.coerceIn(1L, 100000L)
+            val normalizedUpdateUrl = normalizeOptionalHttpsUrl(updateUrl, 400)
             val common = mapOf(
                 "configVersion" to cleanVersion,
                 "bannerTitle" to bannerTitle.trim().take(120),
@@ -703,15 +758,17 @@ class AppRepository(
                 "forceUpdateEnabled" to forceUpdateEnabled,
                 "minRequiredVersionCode" to cleanMinVersionCode,
                 "latestVersionName" to latestVersionName.trim().ifBlank { "1.0" }.take(30),
-                "updateUrl" to updateUrl.trim().take(400),
+                "updateUrl" to normalizedUpdateUrl,
                 "updateMessage" to updateMessage.trim().take(400),
                 "updatedBy" to BaccalaureateDefaults.DEVELOPER_CREDIT,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            if (snap.exists()) {
-                ref.update(common).await()
-            } else {
-                ref.set(common + ("createdAt" to FieldValue.serverTimestamp())).await()
+            withAuthRetry {
+                if (snap.exists()) {
+                    ref.update(common).await()
+                } else {
+                    ref.set(common + ("createdAt" to FieldValue.serverTimestamp())).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -964,17 +1021,18 @@ class AppRepository(
             }
             val ref = db.collection("public_resources").document()
             docPath = ref.path
+            val normalizedUrl = normalizeOptionalHttpUrl(url, 300)
             val payload = mapOf(
                 "subject" to subject.trim().ifBlank { "نصائح عامة" }.take(50),
                 "title" to cleanTitle,
                 "summary" to cleanSummary,
-                "url" to url?.trim()?.take(300)?.ifEmpty { null },
+                "url" to normalizedUrl,
                 "published" to published,
                 "createdBy" to uid,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null }
-            ref.set(payload).await()
+            withAuthRetry { ref.set(payload).await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

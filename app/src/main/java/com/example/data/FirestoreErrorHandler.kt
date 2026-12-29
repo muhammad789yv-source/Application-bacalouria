@@ -50,15 +50,35 @@ fun handleFirestoreError(
 }
 
 fun friendlyArabicFirestoreError(exception: Throwable): String {
-    val root = generateSequence(exception) { it.cause }
-        .firstOrNull { it is FirebaseFirestoreException } as? FirebaseFirestoreException
-    val message = root?.message.orEmpty().lowercase()
+    val causes = generateSequence(exception) { it.cause }.toList()
+    val root = causes.firstOrNull { it is FirebaseFirestoreException } as? FirebaseFirestoreException
+    val rawMessage = (root?.message ?: exception.localizedMessage).orEmpty()
+    val lower = rawMessage.lowercase()
+
+    // Preserve explicit Arabic validation errors thrown by repositories/UI
+    if (root == null && rawMessage.any { it in '\u0600'..'\u06FF' }) {
+        return rawMessage
+    }
+
     return when {
-        "quota" in message -> "تم تجاوز الحصة اليومية لقاعدة البيانات. سيتجدد الاستخدام تلقائياً غداً."
-        root?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-            "ليس لديك صلاحية تنفيذ هذا الإجراء. تأكد من تسجيل الدخول بالحساب الصحيح."
-        root?.code == FirebaseFirestoreException.Code.UNAVAILABLE ->
-            "تعذر الاتصال بالخادم حالياً. تم حفظ التغييرات للتحقق عند عودة الاتصال."
-        else -> "حدث خطأ أثناء المزامنة السحابية. يرجى المحاولة مرة أخرى."
+        "quota" in lower || root?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED ->
+            "تم تجاوز الحصة المؤقتة لقاعدة البيانات. يرجى المحاولة بعد قليل."
+        root?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+            "انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول بحساب Google مرة أخرى."
+        root?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED || "permission" in lower ->
+            "رفض السيرفر العملية لعدم كفاية الصلاحيات أو عدم مطابقة البيانات لقواعد الأمان. تأكد من حسابك وصحة الروابط."
+        root?.code == FirebaseFirestoreException.Code.INVALID_ARGUMENT ->
+            "البيانات المرسلة غير صالحة أو حجم الملف/الصورة أكبر من المسموح به."
+        root?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION ->
+            "العملية تحتاج تهيئة أو فهرس في قاعدة البيانات (FAILED_PRECONDITION). يرجى المحاولة لاحقاً."
+        root?.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED || "timeout" in lower || "deadline" in lower ->
+            "تأخر السيرفر في الرد (انتهت المهلة). قد يكون الاتصال بطيئاً — يرجى المحاولة مرة أخرى."
+        root?.code == FirebaseFirestoreException.Code.UNAVAILABLE || "unavailable" in lower ->
+            "تعذر الوصول إلى السيرفر حالياً. تأكد من الاتصال بالإنترنت وحاول مرة أخرى."
+        root?.code == FirebaseFirestoreException.Code.NOT_FOUND ->
+            "العنصر المطلوب غير موجود على السيرفر."
+        root?.code == FirebaseFirestoreException.Code.ALREADY_EXISTS ->
+            "هذا العنصر مسجّل بالفعل على السيرفر."
+        else -> "تعذر إتمام المزامنة السحابية (${root?.code?.name ?: "ERROR"}). يرجى المحاولة مرة أخرى."
     }
 }

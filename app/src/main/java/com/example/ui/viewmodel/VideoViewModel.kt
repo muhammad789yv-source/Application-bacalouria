@@ -51,7 +51,7 @@ class VideoViewModel(
      * القاعدة الافتراضية اللي مش موجودة أصلًا في المشروع، فكانت كل عملية بتفضل
      * معلّقة لحد الـtimeout.
      */
-    private val db: FirebaseFirestore = Firebase.firestore,
+    private val db: FirebaseFirestore,
 ) : ViewModel() {
 
     /**
@@ -71,32 +71,39 @@ class VideoViewModel(
      */
     private suspend fun <T> guarded(scope: String, block: suspend () -> Result<T>): Result<T> =
         try {
-            withTimeout(20_000) { block() }
+            withTimeout(45_000) { block() }
         } catch (e: TimeoutCancellationException) {
-            Result.failure(IllegalStateException("$scope: العملية خدت وقت طويل (TIMEOUT) — جرّب تاني."))
+            Result.failure(IllegalStateException("$scope: تأخر السيرفر في الرد (DEADLINE_EXCEEDED) — الاتصال بطيء أو السيرفر مشغول، جرّب تاني."))
         }
 
     /** رسالة مفهومة للطالب بدل نص الخطأ الإنجليزي من السيرفر. */
     private fun userMessage(error: Throwable, fallback: String, scope: String = ""): String {
-        val raw = error.localizedMessage.orEmpty()
-        val code = (error as? com.google.firebase.firestore.FirebaseFirestoreException)?.code?.name
+        val rootFs = generateSequence(error) { it.cause }
+            .firstOrNull { it is com.google.firebase.firestore.FirebaseFirestoreException }
+            as? com.google.firebase.firestore.FirebaseFirestoreException
+        val raw = (rootFs?.message ?: error.localizedMessage).orEmpty()
+        val code = rootFs?.code?.name
             ?: Regex("^([A-Z_]{3,})").find(raw)?.groupValues?.getOrNull(1)
         val label = if (scope.isBlank()) "" else "$scope: "
         return when {
+            code == "UNAUTHENTICATED" ->
+                label + "انتهت جلسة الدخول — سجّل دخولك بحساب جوجل تاني."
             code == "PERMISSION_DENIED" || raw.contains("Missing or insufficient permissions", true) ->
-                label + "مش مسموح بالحفظ (PERMISSION_DENIED) — قواعد Firestore محتاجة تتحدّث."
+                label + "السيرفر رفض الحفظ (PERMISSION_DENIED) — اتأكد من صلاحية حسابك وصحة البيانات والروابط."
             code == "INVALID_ARGUMENT" ->
-                label + "البيانات مرفوضة (INVALID_ARGUMENT) — غالبًا الغلاف كبير أو حقل مش صح."
-            code == "UNAVAILABLE" || code == "DEADLINE_EXCEEDED" ||
-                raw.contains("network", true) || raw.contains("timeout", true) ->
-                label + "النت مش شغال دلوقتي (UNAVAILABLE) — اتأكد و جرّب تاني."
+                label + "البيانات مرفوضة (INVALID_ARGUMENT) — غالبًا حجم الصورة/الغلاف أكبر من المسموح أو فيه حقل مش صحيح."
+            code == "DEADLINE_EXCEEDED" || raw.contains("DEADLINE_EXCEEDED", true) || raw.contains("timeout", true) ->
+                label + "السيرفر اتأخر في الرد (انتهت المهلة) — جرّب تاني بعد لحظة."
+            code == "UNAVAILABLE" ->
+                label + "تعذّر الوصول للسيرفر دلوقتي (UNAVAILABLE) — اتأكد من النت وحاول تاني."
             code == "RESOURCE_EXHAUSTED" ->
-                label + "حد الاستخدام اتعدّى (RESOURCE_EXHAUSTED) — جرّب بعد شوية."
+                label + "حد الاستخدام المؤقت اتعدّى — جرّب بعد شوية."
             code == "NOT_FOUND" -> label + "الحاجة دي مش موجودة على السيرفر (NOT_FOUND)."
             code == "ALREADY_EXISTS" -> label + "الحاجة دي موجودة بالفعل (ALREADY_EXISTS)."
             code == "FAILED_PRECONDITION" ->
                 label + "السيرفر رافض العملية دلوقتي (FAILED_PRECONDITION) — جرّب تاني."
-            raw.isNotBlank() -> label + raw
+            raw.any { it in '\u0600'..'\u06FF' } -> label + raw
+            raw.isNotBlank() -> label + "$fallback (${code ?: "ERROR"})"
             else -> label + fallback
         }
     }
@@ -466,26 +473,26 @@ class VideoViewModel(
             notify("اكتب اسم الكورس الأول.")
             return
         }
+        val cleanCoverData = coverData?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanCoverData != null && cleanCoverData.length > 750_000) {
+            notify("كورس: صورة الغلاف كبيرة جداً — اختر صورة أصغر أو ضغّطها الأول.")
+            return
+        }
         viewModelScope.launch {
             val nextOrder = (_courses.value.maxOfOrNull { it.order } ?: -1) + 1
-            val result = try {
-                withTimeout(20_000) {
-                    courseRepository.createCourse(
-                        clean,
-                        subject,
-                        nextOrder,
-                        coverData = coverData,
-                        description = description,
-                        teacherName = teacherName,
-                        teacherBio = teacherBio,
-                        paid = paid,
-                        priceLabel = priceLabel,
-                        purchaseContact = purchaseContact,
-                    )
-                }
-            } catch (e: TimeoutCancellationException) {
-                notify("كورس: الحفظ خد وقت طويل (TIMEOUT) — اتأكد من النت و جرّب تاني.")
-                return@launch
+            val result = guarded("كورس") {
+                courseRepository.createCourse(
+                    clean,
+                    subject,
+                    nextOrder,
+                    coverData = cleanCoverData,
+                    description = description,
+                    teacherName = teacherName,
+                    teacherBio = teacherBio,
+                    paid = paid,
+                    priceLabel = priceLabel,
+                    purchaseContact = purchaseContact,
+                )
             }
             result
                 .onSuccess { newId ->
@@ -494,6 +501,7 @@ class VideoViewModel(
                         title = clean,
                         subject = subject,
                         description = description.orEmpty(),
+                        coverData = cleanCoverData.orEmpty(),
                         teacherName = teacherName.orEmpty(),
                         teacherBio = teacherBio.orEmpty(),
                         order = nextOrder,
@@ -501,7 +509,7 @@ class VideoViewModel(
                         priceLabel = priceLabel.trim(),
                         purchaseContact = purchaseContact.trim(),
                     )).distinctBy { it.id }.sortedWith(compareBy({ it.order }, { it.title }))
-                    notify("اتعمل كورس «$clean».")
+                    notify("اتعمل كورس «$clean» بنجاح.")
                 }
                 .onFailure { notify(userMessage(it, "تعذر إنشاء الكورس.", "كورس")) }
         }

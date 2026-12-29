@@ -222,6 +222,7 @@ fun VideosScreen(
     var selectedSubject by remember { mutableStateOf("الكل") }
     var selectedGrade by remember { mutableStateOf("الكل") }
     var selectedTerm by remember { mutableStateOf("الكل") }
+    var courseFilter by remember { mutableStateOf("الكل") }
     var showFilters by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
@@ -749,43 +750,134 @@ fun VideosScreen(
                                     val unitId = v.unitId.orEmpty()
                                     unitId.isBlank() || unitId !in courseUnitIds
                                 }
-                                item(key = "courses_header") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 16.dp)
-                                            .padding(top = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(4.dp)
-                                                .height(20.dp)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(MaterialTheme.colorScheme.primary),
-                                        )
-                                        Text(
-                                            text = "الكورسات",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.weight(1f),
-                                        )
+                                if (!coursesLoadError.isNullOrBlank()) {
+                                    item(key = "courses_error_banner") {
                                         Surface(
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp),
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                                         ) {
-                                            Text(
-                                                text = if (courses.size == 1) "كورس واحد" else "${courses.size} كورس",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(
+                                                    text = coursesLoadError,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                TextButton(onClick = onReloadCourses) {
+                                                    Text("إعادة المحاولة", fontWeight = FontWeight.Bold)
+                                                }
+                                            }
                                         }
                                     }
                                 }
-                                items(courses, key = { it.id }) { item ->
+                                val filteredCourses = courses.filter { item ->
+                                    val q = searchQuery.trim()
+                                    val matchesQ = q.isEmpty() ||
+                                        item.title.contains(q, ignoreCase = true) ||
+                                        item.subject.contains(q, ignoreCase = true) ||
+                                        item.teacherName.contains(q, ignoreCase = true)
+                                    val matchesSubj = selectedSubject == "الكل" || item.subject == selectedSubject
+                                    val courseUnits = units.filter { it.courseId == item.id }
+                                    val courseVids = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
+                                    val doneCnt = courseVids.count { progressMap[it.id]?.completed == true }
+                                    val unlocked = isAdmin || !item.paid || item.id in enrolledCourseIds
+                                    val isDoneCourse = courseVids.isNotEmpty() && doneCnt >= courseVids.size
+                                    val matchesChip = when (courseFilter) {
+                                        "مجاني" -> !item.paid
+                                        "مدفوع" -> item.paid
+                                        "مشترك" -> item.paid && unlocked
+                                        "مكتمل" -> isDoneCourse
+                                        else -> true
+                                    }
+                                    matchesQ && matchesSubj && matchesChip
+                                }
+                                item(key = "courses_header") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp)
+                                                .padding(top = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(4.dp)
+                                                    .height(20.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                            )
+                                            Text(
+                                                text = "الكورسات",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                            ) {
+                                                Text(
+                                                    text = if (filteredCourses.size == 1) "كورس واحد" else "${filteredCourses.size} كورس",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            items(listOf("الكل", "مجاني", "مدفوع", "مشترك", "مكتمل")) { chip ->
+                                                FilterChip(
+                                                    selected = courseFilter == chip,
+                                                    onClick = { courseFilter = chip },
+                                                    label = { Text(chip, maxLines = 1) },
+                                                    modifier = Modifier.testTag("course_filter_chip_$chip"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (filteredCourses.isEmpty()) {
+                                    item(key = "courses_empty_filtered") {
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(18.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(16.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Text(
+                                                    text = "لا توجد كورسات مطابقة للتصفية «$courseFilter».",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                TextButton(onClick = { courseFilter = "الكل" }) {
+                                                    Text("عرض الكل")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                items(filteredCourses, key = { it.id }) { item ->
                                     val courseUnits = units.filter { it.courseId == item.id }
                                     val courseVideos = filtered.filter { v -> courseUnits.any { it.id == v.unitId } }
                                     val doneCount = courseVideos.count { progressMap[it.id]?.completed == true }

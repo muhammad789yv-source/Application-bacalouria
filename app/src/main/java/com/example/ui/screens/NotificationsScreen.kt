@@ -114,6 +114,7 @@ fun NotificationsScreen(
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Inbox, 1 = Settings
     var selectedCategory by remember { mutableStateOf<StudyNotifCategory?>(null) }
     var hasPermission by remember { mutableStateOf(StudyNotificationManager.hasNotificationPermission(context)) }
+    var ignoringBattery by remember { mutableStateOf(StudyNotificationManager.isIgnoringBatteryOptimizations(context)) }
     val filteredInbox = remember(inbox, selectedCategory) {
         if (selectedCategory == null) inbox else inbox.filter { it.category == selectedCategory }
     }
@@ -122,6 +123,7 @@ fun NotificationsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasPermission = StudyNotificationManager.hasNotificationPermission(context)
+                ignoringBattery = StudyNotificationManager.isIgnoringBatteryOptimizations(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -479,6 +481,62 @@ fun NotificationsScreen(
                     }
                 } else {
                     // Settings Tab
+                    if (!hasPermission || !ignoringBattery) {
+                        item(key = "bg_reliability_card") {
+                            Card(
+                                shape = RoundedCornerShape(22.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "ضمان وصول الإشعارات والمؤقت في الخلفية",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                    Text(
+                                        text = "لو كانت الإشعارات أو المؤقت بتتأخر وأنت قافل التطبيق، فعّل الإذن واستثنِ التطبيق من قيود البطارية في الهاتف.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (!hasPermission) {
+                                            Button(
+                                                onClick = {
+                                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                        permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                    } else {
+                                                        StudyNotificationManager.openAppNotificationSettings(context)
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f).height(48.dp).testTag("notifications_grant_perm_button"),
+                                                shape = RoundedCornerShape(14.dp),
+                                            ) {
+                                                Text("تفعيل الإشعارات", maxLines = 1, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                        if (!ignoringBattery) {
+                                            OutlinedButton(
+                                                onClick = { StudyNotificationManager.openBatteryOptimizationSettings(context) },
+                                                modifier = Modifier.weight(1f).height(48.dp).testTag("notifications_battery_opt_button"),
+                                                shape = RoundedCornerShape(14.dp),
+                                            ) {
+                                                Text("إلغاء قيود البطارية", maxLines = 1, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     item {
                         Card(
                             shape = RoundedCornerShape(22.dp),

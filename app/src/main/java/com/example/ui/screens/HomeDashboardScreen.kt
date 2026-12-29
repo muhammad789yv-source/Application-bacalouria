@@ -86,6 +86,7 @@ import com.example.ui.components.AquaGlassIconBox
 import com.example.ui.components.AquaHeroWaveOverlay
 import com.example.ui.components.AuthorAvatarCircle
 import com.example.ui.components.DeveloperSponsorCard
+import com.example.ui.components.HomeTasbeehQuickCard
 import com.example.ui.components.LiveCloudBadge
 import com.example.ui.components.rememberAquaGlassColors
 import com.example.utils.SavedItemsStore
@@ -1312,6 +1313,14 @@ fun HomeDashboardScreen(
                         }
                     }
                 }
+            }
+
+            // Interactive Digital Tasbeeh & Daily Adhkar
+            item(key = "home_tasbeeh_quick_card") {
+                HomeTasbeehQuickCard(
+                    colors = aqua,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
             }
 
             // Developer Sponsor Card

@@ -112,6 +112,15 @@ class FocusTimerService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val cur = FocusTimerStore.hydrate(this)
+        if (cur.running && cur.endAtMs > System.currentTimeMillis()) {
+            scheduleFinishAlarm(this, cur.endAtMs)
+            updateForegroundNotification(cur)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(completionRunnable)
         super.onDestroy()
@@ -164,6 +173,16 @@ class FocusTimerService : Service() {
         override fun onReceive(context: Context, intent: Intent?) {
             if (intent?.action == ACTION_TIMER_FINISHED) {
                 handleTimerFinished(context)
+            }
+        }
+    }
+
+    class ActionReceiver : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PAUSE -> pause(context)
+                ACTION_RESUME -> resume(context)
+                ACTION_STOP -> stopAndReset(context)
             }
         }
     }
@@ -244,13 +263,25 @@ class FocusTimerService : Service() {
             }
         }
 
+        fun rearmAlarmIfRunning(context: Context) {
+            val cur = FocusTimerStore.hydrate(context)
+            if (!cur.running || cur.endAtMs <= 0L) return
+            if (System.currentTimeMillis() >= cur.endAtMs) {
+                handleTimerFinished(context)
+            } else {
+                scheduleFinishAlarm(context, cur.endAtMs)
+            }
+        }
+
         private fun dispatchService(context: Context, action: String) {
             val app = context.applicationContext
             val intent = Intent(app, FocusTimerService::class.java).apply {
                 this.action = action
             }
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && action == ACTION_START) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    (action == ACTION_START || action == ACTION_RESUME)
+                ) {
                     ContextCompat.startForegroundService(app, intent)
                 } else {
                     app.startService(intent)
@@ -311,7 +342,7 @@ class FocusTimerService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val notification = NotificationCompat.Builder(context, StudyNotificationManager.CHANNEL_ALERTS)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_baccalaureate)
                 .setColor(0xFF0F766E.toInt())
                 .setContentTitle("انتهت ${mode.labelAr}")
                 .setContentText("حان وقت العودة لجلسة تركيز جديدة!")
@@ -388,20 +419,20 @@ class FocusTimerService : Service() {
             )
 
             val toggleAction = if (state.running) ACTION_PAUSE else ACTION_RESUME
-            val toggleIntent = Intent(context, FocusTimerService::class.java).apply {
+            val toggleIntent = Intent(context, ActionReceiver::class.java).apply {
                 action = toggleAction
             }
-            val togglePending = PendingIntent.getService(
+            val togglePending = PendingIntent.getBroadcast(
                 context,
                 if (state.running) 6104 else 6105,
                 toggleIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
 
-            val stopIntent = Intent(context, FocusTimerService::class.java).apply {
+            val stopIntent = Intent(context, ActionReceiver::class.java).apply {
                 action = ACTION_STOP
             }
-            val stopPending = PendingIntent.getService(
+            val stopPending = PendingIntent.getBroadcast(
                 context,
                 6106,
                 stopIntent,
@@ -424,7 +455,7 @@ class FocusTimerService : Service() {
             }
 
             val builder = NotificationCompat.Builder(context, CHANNEL_FOCUS_LIVE)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_baccalaureate)
                 .setColor(
                     if (state.mode == FocusTimerMode.FOCUS) 0xFF3730A3.toInt()
                     else 0xFF0F766E.toInt(),

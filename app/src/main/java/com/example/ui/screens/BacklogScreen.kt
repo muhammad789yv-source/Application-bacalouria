@@ -87,6 +87,7 @@ import com.example.data.BacklogLesson
 import com.example.data.LessonPriority
 import com.example.data.LessonStatus
 import com.example.data.UiState
+import com.example.ui.components.BacklogPayoffCalculatorCard
 import com.example.ui.components.PriorityBadge
 import com.example.ui.components.ProgressRing
 import com.example.ui.components.StatusPill
@@ -130,6 +131,8 @@ fun BacklogScreen(
     onDeleteLesson: (id: String) -> Unit,
     onAskAiAboutLesson: (BacklogLesson) -> Unit,
     onStartFocusForLesson: (BacklogLesson) -> Unit,
+    dailyGoalMinutes: Long = 180L,
+    examDateEpochDays: Long = 0L,
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
@@ -319,6 +322,18 @@ fun BacklogScreen(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Smart Payoff Calculator Card
+                if (remainingLessons.isNotEmpty()) {
+                    item(key = "backlog_payoff_calc") {
+                        BacklogPayoffCalculatorCard(
+                            pendingLessons = remainingLessons,
+                            dailyGoalMinutes = dailyGoalMinutes,
+                            examDateEpochDays = examDateEpochDays,
+                            onStartQuickestLesson = onStartFocusForLesson,
+                        )
                     }
                 }
 

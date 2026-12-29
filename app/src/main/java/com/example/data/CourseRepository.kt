@@ -134,6 +134,17 @@ class CourseRepository(private val db: FirebaseFirestore) {
         priceLabel: String = "",
         purchaseContact: String = "",
     ): Result<String> = runCatching {
+        val cleanCoverData = coverData?.trim().orEmpty()
+        require(cleanCoverData.length <= 750_000) {
+            "صورة غلاف الكورس كبيرة جداً. اختر صورة أصغر ثم حاول مرة أخرى."
+        }
+        val cleanCoverUrl = coverUrl?.trim().orEmpty().let { raw ->
+            when {
+                raw.isEmpty() -> ""
+                raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true) -> raw
+                else -> "https://$raw"
+            }
+        }
         val doc = coursesCollection.document()
         doc.set(
             buildMap<String, Any> {
@@ -141,8 +152,8 @@ class CourseRepository(private val db: FirebaseFirestore) {
                 put("subject", subject.trim())
                 if (!description.isNullOrBlank()) put("description", description.trim())
                 put("order", order)
-                if (!coverUrl.isNullOrBlank()) put("coverUrl", coverUrl)
-                if (!coverData.isNullOrBlank()) put("coverData", coverData)
+                if (cleanCoverUrl.isNotBlank()) put("coverUrl", cleanCoverUrl)
+                if (cleanCoverData.isNotBlank()) put("coverData", cleanCoverData)
                 if (!teacherName.isNullOrBlank()) put("teacherName", teacherName.trim())
                 if (!teacherBio.isNullOrBlank()) put("teacherBio", teacherBio.trim())
                 if (attachments.isNotEmpty()) put("files", attachments.map { it.toFirestoreMap() })
@@ -175,8 +186,22 @@ class CourseRepository(private val db: FirebaseFirestore) {
             if (subject != null) put("subject", subject.trim())
             if (description != null) put("description", description.trim())
             if (order != null) put("order", order)
-            if (coverUrl != null) put("coverUrl", coverUrl)
-            if (coverData != null) put("coverData", coverData)
+            if (coverUrl != null) {
+                val trimmed = coverUrl.trim()
+                val normalized = when {
+                    trimmed.isEmpty() -> ""
+                    trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true) -> trimmed
+                    else -> "https://$trimmed"
+                }
+                put("coverUrl", normalized)
+            }
+            if (coverData != null) {
+                val clean = coverData.trim()
+                require(clean.length <= 750_000) {
+                    "صورة غلاف الكورس كبيرة جداً. اختر صورة أصغر ثم حاول مرة أخرى."
+                }
+                put("coverData", clean)
+            }
             if (teacherName != null) put("teacherName", teacherName.trim())
             if (teacherBio != null) put("teacherBio", teacherBio.trim())
             if (paid != null) put("paid", paid)
@@ -207,11 +232,15 @@ class CourseRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun applyCourseOrder(ordered: List<VideoCourse>): Result<Unit> = runCatching {
+        if (ordered.isEmpty()) return@runCatching
+        val batch = db.batch()
         ordered.forEachIndexed { index, course ->
-            coursesCollection.document(course.id).update(
+            batch.update(
+                coursesCollection.document(course.id),
                 mapOf("order" to index, "updatedAt" to FieldValue.serverTimestamp()),
-            ).await()
+            )
         }
+        batch.commit().await()
         Unit
     }
 

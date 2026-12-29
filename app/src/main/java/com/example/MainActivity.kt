@@ -115,22 +115,28 @@ private fun MandatoryUpdateGate(
     var lockedUpdate by remember {
         mutableStateOf<UpdateInfo?>(AppUpdater.loadRequiredUpdate(context))
     }
+    var remoteMandatoryConfig by remember {
+        mutableStateOf(AppUpdater.loadRemoteMandatoryConfig(context))
+    }
 
     LaunchedEffect(Unit) {
         AppUpdater.schedulePeriodicCheck(context)
         val (reachable, found) = AppUpdater.checkForUpdateDetailed(context, force = true)
         if (found != null) {
             lockedUpdate = found
-        } else if (reachable) {
-            // Only unlock when GitHub explicitly confirms this build is up to date.
+        } else if (reachable && AppUpdater.loadRemoteMandatoryConfig(context) == null) {
+            // Only unlock when GitHub confirms up-to-date AND no remote Firestore mandatory gate is active.
             lockedUpdate = null
         }
+        remoteMandatoryConfig = AppUpdater.loadRemoteMandatoryConfig(context)
     }
 
     val required = lockedUpdate
-    if (required != null) {
+    val remoteConfig = remoteMandatoryConfig
+    if (required != null || remoteConfig != null) {
         ForceUpdateScreen(
             updateInfo = required,
+            liveConfig = remoteConfig,
             onUpdateResolved = { resolved ->
                 AppUpdater.saveRequiredUpdate(context, resolved)
                 lockedUpdate = resolved
@@ -138,6 +144,7 @@ private fun MandatoryUpdateGate(
             onUpdateCleared = {
                 AppUpdater.clearRequiredUpdate(context)
                 lockedUpdate = null
+                remoteMandatoryConfig = AppUpdater.loadRemoteMandatoryConfig(context)
             },
         )
     } else {

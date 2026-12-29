@@ -70,12 +70,19 @@ object LastWatchedStore {
     suspend fun save(context: Context, video: StudyVideo, courseId: String, coverUrl: String) {
         val uid = uidOrNull() ?: return
         if (video.id.isBlank()) return
+        val safeCoverUrl = coverUrl.trim().take(800).let { raw ->
+            if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true)) {
+                raw
+            } else {
+                ""
+            }
+        }
         val payload = mapOf(
-            "videoId" to video.id,
-            "title" to video.title,
-            "unitId" to video.unitId.orEmpty(),
-            "courseId" to courseId,
-            "coverUrl" to coverUrl,
+            "videoId" to video.id.take(128),
+            "title" to video.title.take(160),
+            "unitId" to video.unitId.orEmpty().take(128),
+            "courseId" to courseId.take(128),
+            "coverUrl" to safeCoverUrl,
             "updatedAtMs" to System.currentTimeMillis(),
         )
         try {
