@@ -45,6 +45,21 @@ class ChallengeRepository(
             .filterIsInstance<FirebaseFirestoreException>()
             .any { it.code == FirebaseFirestoreException.Code.PERMISSION_DENIED }
 
+    private suspend fun <T> withAuthRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            val shouldRefresh = e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                e.code == FirebaseFirestoreException.Code.UNAVAILABLE
+            if (!shouldRefresh) throw e
+            runCatching { auth.currentUser?.getIdToken(true)?.await() }
+            block()
+        }
+    }
+
     /**
      * استعلام واحد مقيّد: القواعد بتحكم على كل مستند لوحده.
      * مفيش أي كتابة هنا: قراءة القايمة عمرها ما تعتمد على نجاح ترحيل.
@@ -154,8 +169,10 @@ class ChallengeRepository(
             }
 
             val safeTotal = valid.size.toLong()
+            val safePtsPerQ = pointsPerQuestion.coerceIn(1L, 100L)
+            val maxAllowedPoints = safeTotal * safePtsPerQ
             val safeScore = score.coerceIn(0L, safeTotal)
-            val safePoints = points.coerceIn(0L, 50_000L)
+            val safePoints = points.coerceIn(0L, maxAllowedPoints)
             val cleanSubject = subject.trim().take(50).ifBlank { "عام" }
             val cleanChallenger = challengerName.trim().take(80).ifBlank { "طالب بكالوريا" }
             val cleanOpponent = opponentName.trim().take(80)
@@ -201,7 +218,9 @@ class ChallengeRepository(
             )
             // المسودة بتبقى خاصة دايماً، عشان متظهرش لحد قبل ما صاحبها يخلّصها.
             val wanted = if (status == "DRAFT") "FRIEND" else if (visibility == "FRIEND") "FRIEND" else "PUBLIC"
-            ref.set(payload + ("visibility" to wanted)).await()
+            withAuthRetry {
+                ref.set(payload + ("visibility" to wanted)).await()
+            }
             Result.success(ref.id)
         } catch (e: CancellationException) {
             throw e
@@ -228,29 +247,43 @@ class ChallengeRepository(
             if (challenge.opponentId.isNotBlank()) {
                 return Result.failure(IllegalStateException("التحدي ده اتقبل خلاص من طالب تاني."))
             }
-            val safeTotal = challenge.questionCount.coerceAtLeast(1L)
-            val safeScore = score.coerceIn(0L, safeTotal)
-            val safePoints = points.coerceIn(0L, 50_000L)
-            val winner = when {
-                safePoints > challenge.challengerPoints -> uid
-                safePoints < challenge.challengerPoints -> challenge.createdBy
-                else -> ""
+            val ref = challenges.document(challenge.id)
+            val won = withAuthRetry {
+                db.runTransaction { tx ->
+                    val fresh = tx.get(ref).toObject(Challenge::class.java)
+                        ?: throw IllegalStateException("التحدي غير موجود أو تم حذفه.")
+                    if (fresh.createdBy == uid) {
+                        throw IllegalStateException("ده تحديك انت، ابعت الكود لصاحبك.")
+                    }
+                    if (fresh.status != "OPEN" || fresh.opponentId.isNotBlank()) {
+                        throw IllegalStateException("التحدي ده اتقبل خلاص من طالب تاني.")
+                    }
+                    val safeTotal = fresh.questionCount.coerceAtLeast(1L)
+                    val safePtsPerQ = fresh.pointsPerQuestion.coerceIn(1L, 100L)
+                    val safeScore = score.coerceIn(0L, safeTotal)
+                    val safePoints = points.coerceIn(0L, safeTotal * safePtsPerQ)
+                    val winner = when {
+                        safePoints > fresh.challengerPoints -> uid
+                        safePoints < fresh.challengerPoints -> fresh.createdBy
+                        else -> ""
+                    }
+                    val updates = hashMapOf<String, Any>(
+                        "opponentId" to uid,
+                        "opponentScore" to safeScore,
+                        "opponentPoints" to safePoints,
+                        "opponentSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
+                        "status" to "FINISHED",
+                        "winnerId" to winner,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (fresh.opponentName.isBlank()) {
+                        updates["opponentName"] = displayName.trim().take(80).ifBlank { "طالب بكالوريا" }
+                    }
+                    tx.update(ref, updates)
+                    winner == uid
+                }.await()
             }
-            val updates = hashMapOf<String, Any>(
-                "opponentId" to uid,
-                "opponentScore" to safeScore,
-                "opponentPoints" to safePoints,
-                "opponentSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
-                "status" to "FINISHED",
-                "winnerId" to winner,
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            // لو صاحب التحدي كتب اسم صاحبه، بنسيب الاسم زي ما هو.
-            if (challenge.opponentName.isBlank()) {
-                updates["opponentName"] = displayName.trim().take(80).ifBlank { "طالب بكالوريا" }
-            }
-            challenges.document(challenge.id).update(updates).await()
-            Result.success(winner == uid)
+            Result.success(won)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -272,18 +305,28 @@ class ChallengeRepository(
     ): Result<Unit> {
         val path = "challenges/$challengeId"
         return try {
-            requireUserId()
-            val safeScore = score.coerceIn(0L, MAX_CHALLENGE_QUESTIONS.toLong())
-            val safePoints = points.coerceIn(0L, 50_000L)
-            val updates = hashMapOf<String, Any>(
-                "status" to "OPEN",
-                "visibility" to if (visibility == "FRIEND") "FRIEND" else "PUBLIC",
-                "challengerScore" to safeScore,
-                "challengerPoints" to safePoints,
-                "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            challenges.document(challengeId).update(updates).await()
+            val ref = challenges.document(challengeId)
+            withAuthRetry {
+                db.runTransaction { tx ->
+                    val fresh = tx.get(ref).toObject(Challenge::class.java)
+                        ?: throw IllegalStateException("المسودة غير موجودة.")
+                    val safeTotal = fresh.questionCount.coerceAtLeast(1L)
+                    val safePtsPerQ = fresh.pointsPerQuestion.coerceIn(1L, 100L)
+                    val safeScore = score.coerceIn(0L, safeTotal)
+                    val safePoints = points.coerceIn(0L, safeTotal * safePtsPerQ)
+                    tx.update(
+                        ref,
+                        mapOf(
+                            "status" to "OPEN",
+                            "visibility" to if (visibility == "FRIEND") "FRIEND" else "PUBLIC",
+                            "challengerScore" to safeScore,
+                            "challengerPoints" to safePoints,
+                            "challengerSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }.await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

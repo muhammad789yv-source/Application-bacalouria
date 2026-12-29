@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -58,12 +60,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.data.BaccalaureateDefaults
 import com.example.data.Competition
 import com.example.data.CompetitionEntry
@@ -97,6 +102,8 @@ fun CompetitionsScreen(
     ) -> Unit,
     onNotify: (String) -> Unit,
     onOpenChallenges: () -> Unit = {},
+    onOpenLiveArena: () -> Unit = {},
+    onRetry: () -> Unit = {},
 ) {
     var selectedSubject by remember { mutableStateOf("الكل") }
     val allCompetitions = (competitionsState as? UiState.Success)?.data.orEmpty()
@@ -160,11 +167,92 @@ fun CompetitionsScreen(
                 }
             }
 
+            // Featured Al-Abaqira Live Voice Arena Banner Card
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .height(104.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenLiveArena)
+                    .testTag("open_live_arena_card"),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.5.dp, Color(0xFFFBBF24).copy(alpha = 0.75f)),
+                shadowElevation = 6.dp,
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        painter = painterResource(id = R.drawable.bg_abaqira_arena_1798540499448),
+                        contentDescription = "حلبة العباقرة المباشرة",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xDD060C1D), Color(0xAA0C1A3B), Color(0x66060C1D)),
+                                ),
+                            ),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFFBBF24),
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.RecordVoiceOver,
+                                    contentDescription = null,
+                                    tint = Color(0xFF061021),
+                                    modifier = Modifier.size(26.dp),
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "حلبة العباقرة المباشرة",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Black,
+                                )
+                                Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFEF4444)) {
+                                    Text(
+                                        "LIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Black,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                "طرفان + مؤقت وبازر + حضور المالك + صوت مباشر وتحليل فوري",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFDE68A),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
             Button(
                 onClick = onOpenChallenges,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
                     .height(48.dp),
                 shape = RoundedCornerShape(14.dp),
             ) {
@@ -195,11 +283,16 @@ fun CompetitionsScreen(
                     CircularProgressIndicator(strokeWidth = 2.5.dp)
                 }
 
-                is UiState.Error -> Box(
+                is UiState.Error -> Column(
                     modifier = Modifier.fillMaxSize().padding(24.dp),
-                    contentAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     Text(competitionsState.message, color = MaterialTheme.colorScheme.error)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(onClick = onRetry, shape = RoundedCornerShape(12.dp)) {
+                        Text("إعادة المحاولة")
+                    }
                 }
 
                 is UiState.Success -> if (filtered.isEmpty()) {

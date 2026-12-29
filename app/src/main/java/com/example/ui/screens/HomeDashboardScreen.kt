@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
@@ -65,11 +67,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.AchievementBadge
 import com.example.data.BaccalaureateDefaults
 import com.example.data.BacklogLesson
@@ -109,6 +114,7 @@ fun HomeDashboardScreen(
     onGoToSchedule: () -> Unit,
     onGoToForum: () -> Unit = {},
     onGoToCompetitions: () -> Unit = {},
+    onOpenLiveArena: () -> Unit = {},
     onGoToLibrary: () -> Unit = {},
     onGoToVideos: () -> Unit = {},
     onGoToWhiteboard: () -> Unit = {},
@@ -1310,6 +1316,71 @@ fun HomeDashboardScreen(
                                     color = aqua.inkSecondary,
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            // Featured Al-Abaqira Live Voice Arena Banner
+            item(key = "home_live_arena_banner") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .height(92.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenLiveArena)
+                        .testTag("home_open_live_arena_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.2.dp, Color(0xFFFBBF24).copy(alpha = 0.7f)),
+                    shadowElevation = 4.dp,
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Image(
+                            painter = painterResource(id = R.drawable.bg_abaqira_arena_1798540499448),
+                            contentDescription = "حلبة العباقرة المباشرة",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xDD060C1D), Color(0xAA0C1A3B), Color(0x55060C1D)),
+                                    ),
+                                ),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFFFBBF24),
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = Color(0xFF061021), modifier = Modifier.size(23.dp))
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("حلبة العباقرة المباشرة", style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.Black)
+                                    Surface(shape = RoundedCornerShape(6.dp), color = Color(0xFFEF4444)) {
+                                        Text("LIVE", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Black, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                    }
+                                }
+                                Text(
+                                    "تحدي طرفين بالصوت المباشر والمؤقت والتحليل",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFFDE68A),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = Color(0xFFFDE68A))
                         }
                     }
                 }

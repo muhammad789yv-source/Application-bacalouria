@@ -45,6 +45,37 @@ class CompetitionRepository(
         }
     }
 
+    private suspend fun <T> withAuthRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            val shouldRefresh = e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                e.code == FirebaseFirestoreException.Code.UNAVAILABLE
+            if (!shouldRefresh) throw e
+            runCatching { auth.currentUser?.getIdToken(true)?.await() }
+            block()
+        }
+    }
+
+    suspend fun getQuestionsOnce(competitionId: String): Result<List<CompetitionQuestion>> = runCatching {
+        requireUserId()
+        withAuthRetry {
+            db.collection("competitions").document(competitionId)
+                .collection("questions")
+                .limit(MAX_COMPETITION_QUESTIONS)
+                .get()
+                .await()
+                .toObjects(CompetitionQuestion::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(compareBy<CompetitionQuestion> { it.orderIndex }.thenBy { it.createdAt ?: Timestamp(0, 0) })
+        }
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.LIST, "competitions/$competitionId/questions")
+    }
+
     fun observeCompetitions(userId: String, includeInactive: Boolean): Flow<List<Competition>> = flow {
         val path = "competitions"
         val query = if (includeInactive) {
@@ -146,7 +177,7 @@ class CompetitionRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            ref.set(payload).await()
+            withAuthRetry { ref.set(payload).await() }
             Result.success(ref.id)
         } catch (e: CancellationException) {
             throw e
@@ -240,7 +271,7 @@ class CompetitionRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             )
-            batch.commit().await()
+            withAuthRetry { batch.commit().await() }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -289,7 +320,7 @@ class CompetitionRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             )
-            batch.commit().await()
+            withAuthRetry { batch.commit().await() }
             Result.success(valid.size)
         } catch (e: CancellationException) {
             throw e
@@ -305,16 +336,20 @@ class CompetitionRepository(
             requireUserId()
             val compRef = db.collection("competitions").document(competitionId)
             val qRef = compRef.collection("questions").document(questionId)
-            val batch = db.batch()
-            batch.delete(qRef)
-            batch.update(
-                compRef,
-                mapOf(
-                    "questionCount" to FieldValue.increment(-1L),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            )
-            batch.commit().await()
+            withAuthRetry {
+                db.runTransaction { tx ->
+                    val comp = tx.get(compRef).toObject(Competition::class.java)
+                    val nextCount = ((comp?.questionCount ?: 1L) - 1L).coerceAtLeast(0L)
+                    tx.delete(qRef)
+                    tx.update(
+                        compRef,
+                        mapOf(
+                            "questionCount" to nextCount,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }.await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -341,19 +376,21 @@ class CompetitionRepository(
             val ref = db.collection("competitions").document(competitionId)
                 .collection("entries").document(uid)
             docPath = ref.path
-            ref.set(
-                mapOf(
-                    "competitionId" to competitionId,
-                    "userId" to uid,
-                    "displayName" to displayName.trim().ifBlank { "طالب بكالوريا" }.take(80),
-                    "studentTrack" to studentTrack.trim().ifBlank { "علمي علوم" }.take(40),
-                    "score" to safeScore,
-                    "totalQuestions" to safeTotal,
-                    "pointsEarned" to pointsEarned.coerceIn(0L, 50_000L),
-                    "elapsedSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+            withAuthRetry {
+                ref.set(
+                    mapOf(
+                        "competitionId" to competitionId,
+                        "userId" to uid,
+                        "displayName" to displayName.trim().ifBlank { "طالب بكالوريا" }.take(80),
+                        "studentTrack" to studentTrack.trim().ifBlank { "علمي علوم" }.take(40),
+                        "score" to safeScore,
+                        "totalQuestions" to safeTotal,
+                        "pointsEarned" to pointsEarned.coerceIn(0L, 50_000L),
+                        "elapsedSeconds" to elapsedSeconds.coerceIn(0L, 86_400L),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

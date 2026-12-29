@@ -1380,5 +1380,350 @@ service cloud.firestore {
           (existing().authorId == request.auth.uid || isAdmin());
       }
     }
+
+    // --- Live Al-Abaqira Competitions Arena (2 Teams + Owner/Host + Timer + Buzzer + Live Voice + Analytics) ---
+    function isValidLiveMatchMeta(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.joinCode is string && data.joinCode.matches('^[A-Z0-9]{6}$') &&
+        data.mode in ['DUEL', 'TEAM'] &&
+        data.visibility in ['PUBLIC', 'PRIVATE'] &&
+        data.status in ['LOBBY', 'LIVE', 'PAUSED', 'FINISHED'] &&
+        data.phase in ['WAITING', 'QUESTION_OPEN', 'BUZZED', 'REVEALED', 'SUMMARY'] &&
+        data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80 &&
+        data.hostPresent is bool &&
+        data.roundName is string && data.roundName.size() <= 80;
+    }
+
+    function isValidLiveMatchTeams(data) {
+      return data.teamAName is string && data.teamAName.size() >= 1 && data.teamAName.size() <= 60 &&
+        data.teamBName is string && data.teamBName.size() >= 1 && data.teamBName.size() <= 60 &&
+        data.teamACaptainId is string && data.teamACaptainId.size() <= 128 &&
+        data.teamACaptainName is string && data.teamACaptainName.size() <= 80 &&
+        data.teamBCaptainId is string && data.teamBCaptainId.size() <= 128 &&
+        data.teamBCaptainName is string && data.teamBCaptainName.size() <= 80 &&
+        data.teamAMemberUids is list && data.teamAMemberUids.size() <= 10 &&
+        data.teamBMemberUids is list && data.teamBMemberUids.size() <= 10 &&
+        data.teamAMemberNames is list && data.teamAMemberNames.size() <= 10 &&
+        data.teamBMemberNames is list && data.teamBMemberNames.size() <= 10;
+    }
+
+    function isValidLiveMatchStats(data) {
+      return data.teamAScore is int && data.teamAScore >= -5000 && data.teamAScore <= 100000 &&
+        data.teamBScore is int && data.teamBScore >= -5000 && data.teamBScore <= 100000 &&
+        data.teamACorrect is int && data.teamACorrect >= 0 && data.teamACorrect <= 500 &&
+        data.teamBCorrect is int && data.teamBCorrect >= 0 && data.teamBCorrect <= 500 &&
+        data.teamAAnswered is int && data.teamAAnswered >= 0 && data.teamAAnswered <= 500 &&
+        data.teamBAnswered is int && data.teamBAnswered >= 0 && data.teamBAnswered <= 500 &&
+        data.teamAStreak is int && data.teamAStreak >= 0 && data.teamAStreak <= 500 &&
+        data.teamBStreak is int && data.teamBStreak >= 0 && data.teamBStreak <= 500 &&
+        data.teamAAvgMs is int && data.teamAAvgMs >= 0 && data.teamAAvgMs <= 600000 &&
+        data.teamBAvgMs is int && data.teamBAvgMs >= 0 && data.teamBAvgMs <= 600000;
+    }
+
+    function isValidLiveMatchRuntime(data) {
+      return data.currentQuestionIndex is int && data.currentQuestionIndex >= -1 && data.currentQuestionIndex <= 500 &&
+        data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 500 &&
+        data.timerSecondsPerQuestion is int && data.timerSecondsPerQuestion >= 5 && data.timerSecondsPerQuestion <= 180 &&
+        data.timerEndsAtMs is int && data.timerEndsAtMs >= 0 &&
+        data.timerPausedRemainingSec is int && data.timerPausedRemainingSec >= 0 && data.timerPausedRemainingSec <= 300 &&
+        data.timerRunning is bool &&
+        data.buzzerOpen is bool &&
+        data.buzzedTeam in ['NONE', 'A', 'B'] &&
+        data.buzzedByUid is string && data.buzzedByUid.size() <= 128 &&
+        data.buzzedByName is string && data.buzzedByName.size() <= 80 &&
+        data.buzzedAtMs is int && data.buzzedAtMs >= 0 &&
+        data.teamASelectedOption is int && data.teamASelectedOption >= -1 && data.teamASelectedOption <= 3 &&
+        data.teamBSelectedOption is int && data.teamBSelectedOption >= -1 && data.teamBSelectedOption <= 3 &&
+        data.teamAAnswerTimeMs is int && data.teamAAnswerTimeMs >= 0 && data.teamAAnswerTimeMs <= 600000 &&
+        data.teamBAnswerTimeMs is int && data.teamBAnswerTimeMs >= 0 && data.teamBAnswerTimeMs <= 600000 &&
+        data.stealAllowed is bool &&
+        data.allowLateJoin is bool &&
+        data.winnerTeam in ['NONE', 'A', 'B', 'DRAW'];
+    }
+
+    function isValidLiveMatchVoice(data) {
+      return data.voiceEnabled is bool &&
+        data.voiceMode in ['HOST_ONLY', 'BUZZED_ONLY', 'TEAM_A', 'TEAM_B', 'OPEN_STAGE'] &&
+        data.mutedUids is list && data.mutedUids.size() <= 50 &&
+        data.activeSpeakerUid is string && data.activeSpeakerUid.size() <= 128 &&
+        data.activeSpeakerName is string && data.activeSpeakerName.size() <= 80 &&
+        data.activeSpeakerRole in ['NONE', 'HOST', 'TEAM_A', 'TEAM_B'] &&
+        data.activeSpeakerLevel is int && data.activeSpeakerLevel >= 0 && data.activeSpeakerLevel <= 100 &&
+        data.activeSpeakerUpdatedAtMs is int && data.activeSpeakerUpdatedAtMs >= 0 &&
+        data.questionOpenedAtMs is int && data.questionOpenedAtMs >= 0 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLiveMatch(data) {
+      return isValidLiveMatchMeta(data) &&
+        isValidLiveMatchTeams(data) &&
+        isValidLiveMatchStats(data) &&
+        isValidLiveMatchRuntime(data) &&
+        isValidLiveMatchVoice(data);
+    }
+
+    function isValidLiveMatchQuestion(data) {
+      return data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 128 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.questionType in ['MCQ', 'TRUE_FALSE', 'ORAL_BUZZER'] &&
+        data.difficulty in ['EASY', 'MEDIUM', 'HARD'] &&
+        data.questionText is string && data.questionText.size() >= 3 && data.questionText.size() <= 800 &&
+        data.options is list && data.options.size() <= 4 &&
+        data.correctIndex is int && data.correctIndex >= -1 && data.correctIndex <= 3 &&
+        data.oralAnswer is string && data.oralAnswer.size() <= 300 &&
+        data.explanation is string && data.explanation.size() <= 800 &&
+        data.hint is string && data.hint.size() <= 300 &&
+        data.points is int && data.points >= 1 && data.points <= 500 &&
+        data.timeSeconds is int && data.timeSeconds >= 5 && data.timeSeconds <= 180 &&
+        data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 500 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidLiveMatchEvent(data) {
+      return data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 128 &&
+        data.questionId is string && data.questionId.size() <= 128 &&
+        data.questionIndex is int && data.questionIndex >= -1 && data.questionIndex <= 500 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+        data.difficulty in ['EASY', 'MEDIUM', 'HARD'] &&
+        data.team in ['A', 'B'] &&
+        data.userId is string && data.userId.size() <= 128 &&
+        data.userName is string && data.userName.size() <= 80 &&
+        data.correct is bool &&
+        data.pointsDelta is int && data.pointsDelta >= -500 && data.pointsDelta <= 500 &&
+        data.responseMs is int && data.responseMs >= 0 && data.responseMs <= 600000 &&
+        data.selectedOption is int && data.selectedOption >= -1 && data.selectedOption <= 3 &&
+        data.isSteal is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isAllowedMatchVoiceSender(m) {
+      return m.voiceEnabled == true &&
+        !(request.auth.uid in m.mutedUids) && (
+          (m.voiceMode == 'OPEN_STAGE' && (request.auth.uid in m.teamAMemberUids || request.auth.uid in m.teamBMemberUids)) ||
+          (m.voiceMode == 'TEAM_A' && request.auth.uid in m.teamAMemberUids) ||
+          (m.voiceMode == 'TEAM_B' && request.auth.uid in m.teamBMemberUids) ||
+          (m.voiceMode == 'BUZZED_ONLY' && m.buzzedByUid == request.auth.uid)
+        );
+    }
+
+    function canStudentSpeakInMatch(matchId) {
+      return isAllowedMatchVoiceSender(
+        get(/databases/$(database)/documents/live_matches/$(matchId)).data
+      );
+    }
+
+    function isJoiningLiveTeamA() {
+      return isUserActiveForCommunity() &&
+        (existing().status == 'LOBBY' || existing().allowLateJoin == true) &&
+        !(request.auth.uid in existing().teamAMemberUids) &&
+        !(request.auth.uid in existing().teamBMemberUids) &&
+        incoming().teamAMemberUids.size() == existing().teamAMemberUids.size() + 1 &&
+        incoming().teamAMemberNames.size() == incoming().teamAMemberUids.size() &&
+        request.auth.uid in incoming().teamAMemberUids &&
+        incoming().teamAMemberUids.hasAll(existing().teamAMemberUids) &&
+        ((existing().teamACaptainId != '' && incoming().teamACaptainId == existing().teamACaptainId && incoming().teamACaptainName == existing().teamACaptainName) ||
+         (existing().teamACaptainId == '' && incoming().teamACaptainId == request.auth.uid)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['teamAMemberUids', 'teamAMemberNames', 'teamACaptainId', 'teamACaptainName', 'updatedAt']);
+    }
+
+    function isJoiningLiveTeamB() {
+      return isUserActiveForCommunity() &&
+        (existing().status == 'LOBBY' || existing().allowLateJoin == true) &&
+        !(request.auth.uid in existing().teamAMemberUids) &&
+        !(request.auth.uid in existing().teamBMemberUids) &&
+        incoming().teamBMemberUids.size() == existing().teamBMemberUids.size() + 1 &&
+        incoming().teamBMemberNames.size() == incoming().teamBMemberUids.size() &&
+        request.auth.uid in incoming().teamBMemberUids &&
+        incoming().teamBMemberUids.hasAll(existing().teamBMemberUids) &&
+        ((existing().teamBCaptainId != '' && incoming().teamBCaptainId == existing().teamBCaptainId && incoming().teamBCaptainName == existing().teamBCaptainName) ||
+         (existing().teamBCaptainId == '' && incoming().teamBCaptainId == request.auth.uid)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['teamBMemberUids', 'teamBMemberNames', 'teamBCaptainId', 'teamBCaptainName', 'updatedAt']);
+    }
+
+    function isLeavingLiveTeamA() {
+      return isUserActiveForCommunity() &&
+        existing().status == 'LOBBY' &&
+        (request.auth.uid in existing().teamAMemberUids) &&
+        !(request.auth.uid in incoming().teamAMemberUids) &&
+        incoming().teamAMemberUids.size() + 1 == existing().teamAMemberUids.size() &&
+        incoming().teamAMemberNames.size() == incoming().teamAMemberUids.size() &&
+        existing().teamAMemberUids.hasAll(incoming().teamAMemberUids) &&
+        ((existing().teamACaptainId != request.auth.uid && incoming().teamACaptainId == existing().teamACaptainId && incoming().teamACaptainName == existing().teamACaptainName) ||
+         (existing().teamACaptainId == request.auth.uid && (incoming().teamACaptainId == '' || incoming().teamACaptainId in incoming().teamAMemberUids))) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['teamAMemberUids', 'teamAMemberNames', 'teamACaptainId', 'teamACaptainName', 'updatedAt']);
+    }
+
+    function isLeavingLiveTeamB() {
+      return isUserActiveForCommunity() &&
+        existing().status == 'LOBBY' &&
+        (request.auth.uid in existing().teamBMemberUids) &&
+        !(request.auth.uid in incoming().teamBMemberUids) &&
+        incoming().teamBMemberUids.size() + 1 == existing().teamBMemberUids.size() &&
+        incoming().teamBMemberNames.size() == incoming().teamBMemberUids.size() &&
+        existing().teamBMemberUids.hasAll(incoming().teamBMemberUids) &&
+        ((existing().teamBCaptainId != request.auth.uid && incoming().teamBCaptainId == existing().teamBCaptainId && incoming().teamBCaptainName == existing().teamBCaptainName) ||
+         (existing().teamBCaptainId == request.auth.uid && (incoming().teamBCaptainId == '' || incoming().teamBCaptainId in incoming().teamBMemberUids))) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['teamBMemberUids', 'teamBMemberNames', 'teamBCaptainId', 'teamBCaptainName', 'updatedAt']);
+    }
+
+    function isPressingLiveBuzzer() {
+      return isUserActiveForCommunity() &&
+        existing().status == 'LIVE' &&
+        existing().phase == 'QUESTION_OPEN' &&
+        existing().buzzerOpen == true &&
+        existing().buzzedTeam == 'NONE' &&
+        incoming().phase == 'BUZZED' &&
+        incoming().buzzedByUid == request.auth.uid &&
+        ((request.auth.uid in existing().teamAMemberUids && incoming().buzzedTeam == 'A') ||
+         (request.auth.uid in existing().teamBMemberUids && incoming().buzzedTeam == 'B')) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'buzzedTeam', 'buzzedByUid', 'buzzedByName', 'buzzedAtMs', 'updatedAt']);
+    }
+
+    function isSubmittingLiveOption() {
+      return isUserActiveForCommunity() &&
+        existing().status == 'LIVE' &&
+        (existing().phase == 'QUESTION_OPEN' || existing().phase == 'BUZZED') && (
+          (request.auth.uid in existing().teamAMemberUids &&
+            existing().teamASelectedOption == -1 &&
+            incoming().teamASelectedOption >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamASelectedOption', 'teamAAnswerTimeMs', 'updatedAt'])) ||
+          (request.auth.uid in existing().teamBMemberUids &&
+            existing().teamBSelectedOption == -1 &&
+            incoming().teamBSelectedOption >= 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['teamBSelectedOption', 'teamBAnswerTimeMs', 'updatedAt']))
+        );
+    }
+
+    function isUpdatingLiveSpeaker() {
+      return isUserActiveForCommunity() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['activeSpeakerUid', 'activeSpeakerName', 'activeSpeakerRole', 'activeSpeakerLevel', 'activeSpeakerUpdatedAtMs', 'updatedAt']) && (
+          (incoming().activeSpeakerUid == '' && existing().activeSpeakerUid == request.auth.uid) ||
+          (incoming().activeSpeakerUid == request.auth.uid && isAllowedMatchVoiceSender(existing()))
+        );
+    }
+
+    // Index-free direct lookup map from 6-char room code to matchId (works for PUBLIC & PRIVATE rooms)
+    match /live_match_codes/{code} {
+      allow get: if isSignedIn() && code.matches('^[A-Z0-9]{6}$');
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+        code.matches('^[A-Z0-9]{6}$') &&
+        incoming().keys().hasAll(['matchId', 'visibility', 'createdAt']) &&
+        incoming().keys().hasOnly(['matchId', 'visibility', 'createdAt']) &&
+        incoming().matchId is string && isValidId(incoming().matchId) &&
+        incoming().visibility in ['PUBLIC', 'PRIVATE'] &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow delete: if isAdmin();
+    }
+
+    match /live_matches/{matchId} {
+      // Any signed-in student can look up a match directly (e.g. via live_match_codes)
+      allow get: if isSignedIn() && isValidId(matchId);
+      // List queries must be scoped to PUBLIC, host/admin, or a participant
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.visibility == 'PUBLIC' ||
+        resource.data.hostId == request.auth.uid ||
+        request.auth.uid in resource.data.teamAMemberUids ||
+        request.auth.uid in resource.data.teamBMemberUids
+      );
+
+      allow create: if isAdmin() &&
+        isValidId(matchId) &&
+        incoming().hostId == request.auth.uid &&
+        isValidLiveMatch(incoming());
+
+      allow update: if isSignedIn() &&
+        isValidId(matchId) &&
+        isValidLiveMatch(incoming()) &&
+        incoming().hostId == existing().hostId &&
+        incoming().joinCode == existing().joinCode &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          isJoiningLiveTeamA() ||
+          isJoiningLiveTeamB() ||
+          isLeavingLiveTeamA() ||
+          isLeavingLiveTeamB() ||
+          isPressingLiveBuzzer() ||
+          isSubmittingLiveOption() ||
+          isUpdatingLiveSpeaker()
+        );
+
+      allow delete: if isAdmin() && isValidId(matchId);
+
+      // Question Bank for the match
+      match /questions/{qId} {
+        allow get, list: if isSignedIn() && isValidId(matchId);
+        allow create: if isAdmin() &&
+          isValidId(matchId) &&
+          isValidId(qId) &&
+          incoming().matchId == matchId &&
+          isValidLiveMatchQuestion(incoming());
+        allow update: if isAdmin() &&
+          isValidId(matchId) &&
+          isValidId(qId) &&
+          incoming().matchId == existing().matchId &&
+          incoming().createdAt == existing().createdAt &&
+          isValidLiveMatchQuestion(incoming());
+        allow delete: if isAdmin() && isValidId(matchId) && isValidId(qId);
+      }
+
+      // Real-time compressed voice packets (IMA-ADPCM 8kHz mono Base64)
+      match /voice_packets/{packetId} {
+        allow get, list: if isSignedIn() && isValidId(matchId);
+        allow create: if isSignedIn() &&
+          isUserActiveForCommunity() &&
+          isValidId(matchId) &&
+          isValidId(packetId) &&
+          incoming().matchId == matchId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
+          incoming().senderRole in ['HOST', 'TEAM_A', 'TEAM_B'] &&
+          (incoming().senderRole != 'HOST' || isAdmin()) &&
+          incoming().seq is int && incoming().seq >= 0 &&
+          incoming().audioBase64 is string && incoming().audioBase64.size() >= 4 && incoming().audioBase64.size() <= 16000 &&
+          incoming().sampleRate == 8000 &&
+          incoming().level is int && incoming().level >= 0 && incoming().level <= 100 &&
+          incoming().createdAtMs is int && incoming().createdAtMs >= 0 &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+          (isAdmin() || canStudentSpeakInMatch(matchId));
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(matchId) && isValidId(packetId) &&
+          (isAdmin() || existing().senderId == request.auth.uid);
+      }
+
+      // Per-question scoring & timing events for deep analytics
+      match /events/{eventId} {
+        allow get, list: if isSignedIn() && isValidId(matchId);
+        allow create: if isAdmin() &&
+          isValidId(matchId) &&
+          isValidId(eventId) &&
+          incoming().matchId == matchId &&
+          isValidLiveMatchEvent(incoming());
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(matchId) && isValidId(eventId);
+      }
+
+      // Live stage chat / commentary
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && isValidId(matchId);
+        allow create: if isSignedIn() &&
+          isUserActiveForCommunity() &&
+          isValidId(matchId) &&
+          isValidId(msgId) &&
+          incoming().matchId == matchId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
+          incoming().senderRole in ['HOST', 'TEAM_A', 'TEAM_B', 'SPECTATOR'] &&
+          (incoming().senderRole != 'HOST' || isAdmin()) &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 300 &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(matchId) && isValidId(msgId) &&
+          (isAdmin() || existing().senderId == request.auth.uid);
+      }
+    }
   }
 }

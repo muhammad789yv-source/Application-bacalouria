@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -35,6 +36,7 @@ class CompetitionViewModel(
 ) : ViewModel() {
 
     private val _isAdminAccess = MutableStateFlow(false)
+    private val _retryTrigger = MutableStateFlow(0)
     private val _selectedCompetitionId = MutableStateFlow<String?>(null)
     val selectedCompetitionId: StateFlow<String?> = _selectedCompetitionId.asStateFlow()
 
@@ -43,6 +45,14 @@ class CompetitionViewModel(
 
     fun setAdminAccess(isAdmin: Boolean) {
         _isAdminAccess.value = isAdmin
+    }
+
+    fun retryCompetitions() {
+        _retryTrigger.value += 1
+    }
+
+    suspend fun loadCompetitionQuestionsOnce(competitionId: String): List<CompetitionQuestion> {
+        return repository.getQuestionsOnce(competitionId).getOrDefault(emptyList())
     }
 
     fun selectCompetition(competitionId: String?) {
@@ -58,15 +68,15 @@ class CompetitionViewModel(
     }
 
     val competitionsState: StateFlow<UiState<List<Competition>>> =
-        _isAdminAccess
+        combine(_isAdminAccess, _retryTrigger) { isAdmin, _ -> isAdmin }
             .flatMapLatest { isAdmin ->
                 repository.observeCompetitions(currentUserId, includeInactive = isAdmin)
-            }
-            .map<List<Competition>, UiState<List<Competition>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing competitions", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    .map<List<Competition>, UiState<List<Competition>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "Error observing competitions", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 

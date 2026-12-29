@@ -102,6 +102,7 @@ import com.example.data.StudyStats
 import com.example.data.SupportRepository
 import com.example.data.UiState
 import com.example.data.UserRole
+import com.example.data.LiveMatchRepository
 import com.example.data.VideoRepository
 import com.example.ui.auth.signOutFromGoogle
 import com.example.ui.screens.AiTutorScreen
@@ -115,6 +116,7 @@ import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.LiveArenaScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.SavedItemsScreen
 import com.example.ui.screens.ScheduleScreen
@@ -129,6 +131,7 @@ import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.ChallengeViewModel
 import com.example.ui.viewmodel.CompetitionViewModel
 import com.example.ui.viewmodel.LibraryViewModel
+import com.example.ui.viewmodel.LiveMatchViewModel
 import com.example.ui.viewmodel.MainViewModel
 import com.example.ui.viewmodel.SupportViewModel
 import com.example.ui.viewmodel.VideoViewModel
@@ -233,6 +236,22 @@ fun AppRoot(
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val repo = CompetitionRepository(FirebaseFirestore.getInstance(databaseId))
                 CompetitionViewModel(repo, aiRepository, currentUserId) { msg ->
+                    mainViewModel.showMessage(msg)
+                }
+            }
+        },
+    )
+
+    val liveMatchViewModel: LiveMatchViewModel = viewModel(
+        key = "live_arena_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = LiveMatchRepository(FirebaseFirestore.getInstance(databaseId))
+                LiveMatchViewModel(repo, currentUserId) { msg ->
                     mainViewModel.showMessage(msg)
                 }
             }
@@ -398,6 +417,7 @@ fun AppRoot(
     LaunchedEffect(isAdmin) {
         communityViewModel.setAdminAccess(isAdmin)
         competitionViewModel.setAdminAccess(isAdmin)
+        liveMatchViewModel.setAdminAccess(isAdmin)
         libraryViewModel.setAdminAccess(isAdmin)
         videoViewModel.updateAdminStatus(isAdmin)
         supportViewModel.updateAdminStatus(isAdmin)
@@ -411,6 +431,14 @@ fun AppRoot(
     val reportsState by communityViewModel.reportsState.collectAsStateWithLifecycle()
 
     val competitionsState by competitionViewModel.competitionsState.collectAsStateWithLifecycle()
+    val liveMatchesState by liveMatchViewModel.matchesState.collectAsStateWithLifecycle()
+    val activeLiveMatch by liveMatchViewModel.activeMatch.collectAsStateWithLifecycle()
+    val liveMatchQuestions by liveMatchViewModel.questions.collectAsStateWithLifecycle()
+    val liveMatchMessages by liveMatchViewModel.messages.collectAsStateWithLifecycle()
+    val liveVoicePackets by liveMatchViewModel.voicePackets.collectAsStateWithLifecycle()
+    val liveMatchAnalytics by liveMatchViewModel.analytics.collectAsStateWithLifecycle()
+    val isCreatingLiveMatch by liveMatchViewModel.isCreating.collectAsStateWithLifecycle()
+    val isJudgingLiveMatch by liveMatchViewModel.isJudging.collectAsStateWithLifecycle()
     val selectedCompetitionId by competitionViewModel.selectedCompetitionId.collectAsStateWithLifecycle()
     val competitionQuestionsState by competitionViewModel.selectedQuestionsState.collectAsStateWithLifecycle()
     val competitionLeaderboardState by competitionViewModel.selectedLeaderboardState.collectAsStateWithLifecycle()
@@ -557,6 +585,7 @@ fun AppRoot(
         mutableStateOf(initial)
     }
     var showChallenges by remember { mutableStateOf(false) }
+    var showLiveArena by remember { mutableStateOf(false) }
     var showWhiteboard by remember { mutableStateOf(false) }
     var showSavedItems by remember { mutableStateOf(false) }
     var showNotifications by remember { mutableStateOf(false) }
@@ -575,6 +604,29 @@ fun AppRoot(
     // لو التطبيق فتح قبل نص الليل وفضل مفتوح بعده، الخطة تتبع اليوم الجديد.
     LaunchedEffect(currentTab) {
         if (currentTab == AppTab.SCHEDULE) mainViewModel.refreshPlanDay()
+    }
+
+    // حلبة العباقرة المباشرة (منافسة طرفين + مؤقت + بازر + صوت مباشر + حضور المالك + تحليل فوري).
+    if (showLiveArena) {
+        LiveArenaScreen(
+            viewModel = liveMatchViewModel,
+            matchesState = liveMatchesState,
+            activeMatch = activeLiveMatch,
+            questions = liveMatchQuestions,
+            messages = liveMatchMessages,
+            voicePackets = liveVoicePackets,
+            analytics = liveMatchAnalytics,
+            isCreating = isCreatingLiveMatch,
+            isJudging = isJudgingLiveMatch,
+            classicCompetitions = (competitionsState as? UiState.Success)?.data.orEmpty().filter { it.questionCount > 0L },
+            onLoadClassicQuestions = { compId -> competitionViewModel.loadCompetitionQuestionsOnce(compId) },
+            currentUserId = currentUserId,
+            displayName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+            isAdmin = isAdmin,
+            onClose = { showLiveArena = false },
+            onNotify = { msg -> mainViewModel.showMessage(msg) },
+        )
+        return
     }
 
     // قناة الإعلامات الرسمية الموثقة (بث إعلانات الإدارة مع التفاعل والتعليقات).
@@ -793,6 +845,7 @@ fun AppRoot(
                 onGoToSchedule = { currentTab = AppTab.SCHEDULE },
                 onGoToForum = { currentTab = AppTab.FORUM },
                 onGoToCompetitions = { currentTab = AppTab.COMPETITIONS },
+                onOpenLiveArena = { showLiveArena = true },
                 onGoToLibrary = { currentTab = AppTab.LIBRARY },
                 onGoToVideos = { currentTab = AppTab.VIDEOS },
                 onGoToWhiteboard = { showWhiteboard = true },
@@ -1159,6 +1212,8 @@ fun AppRoot(
                 },
                 onNotify = { mainViewModel.showMessage(it) },
                 onOpenChallenges = { showChallenges = true },
+                onOpenLiveArena = { showLiveArena = true },
+                onRetry = { competitionViewModel.retryCompetitions() },
             )
 
             AppTab.AI -> AiTutorScreen(
