@@ -75,6 +75,7 @@ import com.example.data.CompetitionEntry
 import com.example.data.CompetitionQuestion
 import com.example.data.UiState
 import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.QuestionHeaderImage
 import com.example.ui.components.SubjectChipBadge
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientStart
@@ -669,6 +670,13 @@ private fun CompetitionDetailDialog(
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                                 Text("سؤال ${qIdx + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                                                 Text("${q.points} نقطة", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
+                                            }
+                                            if (q.hasHeaderImage) {
+                                                QuestionHeaderImage(
+                                                    imageBase64 = q.imageBase64,
+                                                    imageUrl = q.imageUrl,
+                                                    maxHeight = 220.dp,
+                                                )
                                             }
                                             Text(q.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                             q.options.forEachIndexed { oIdx, option ->

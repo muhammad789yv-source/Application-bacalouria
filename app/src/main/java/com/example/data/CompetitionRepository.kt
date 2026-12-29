@@ -237,6 +237,8 @@ class CompetitionRepository(
         explanation: String,
         points: Long = 10L,
         orderIndex: Long = 0L,
+        imageBase64: String = "",
+        imageUrl: String = "",
     ): Result<Unit> {
         var docPath = "competitions/$competitionId/questions"
         return try {
@@ -247,23 +249,32 @@ class CompetitionRepository(
             require(normalizedOptions.size == 4 && normalizedOptions.all { it.isNotEmpty() }) {
                 "يجب إدخال 4 خيارات كاملة لكل سؤال"
             }
+            val cleanImageB64 = imageBase64.trim()
+            if (cleanImageB64.isNotEmpty()) {
+                require(cleanImageB64.length <= 520_000) { "حجم صورة السؤال كبير جداً، اختر صورة أصغر." }
+            }
+            val payload = hashMapOf<String, Any>(
+                "competitionId" to competitionId,
+                "question" to cleanQuestion,
+                "options" to normalizedOptions,
+                "correctIndex" to correctIndex.coerceIn(0, 3).toLong(),
+                "explanation" to explanation.trim().take(800),
+                "points" to points.coerceIn(1L, 100L),
+                "orderIndex" to orderIndex.coerceIn(0L, 500L),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            if (cleanImageB64.isNotEmpty()) {
+                payload["imageBase64"] = cleanImageB64
+            }
+            val cleanImageUrl = imageUrl.trim()
+            if (cleanImageUrl.startsWith("https://") || cleanImageUrl.startsWith("http://")) {
+                payload["imageUrl"] = cleanImageUrl.take(800)
+            }
             val compRef = db.collection("competitions").document(competitionId)
             val qRef = compRef.collection("questions").document()
             docPath = qRef.path
             val batch = db.batch()
-            batch.set(
-                qRef,
-                mapOf(
-                    "competitionId" to competitionId,
-                    "question" to cleanQuestion,
-                    "options" to normalizedOptions,
-                    "correctIndex" to correctIndex.coerceIn(0, 3).toLong(),
-                    "explanation" to explanation.trim().take(800),
-                    "points" to points.coerceIn(1L, 100L),
-                    "orderIndex" to orderIndex.coerceIn(0L, 500L),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                ),
-            )
+            batch.set(qRef, payload)
             batch.update(
                 compRef,
                 mapOf(

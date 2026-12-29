@@ -11,6 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,13 +23,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -36,17 +36,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -54,23 +52,26 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Login
-import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -90,6 +91,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -101,13 +103,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.AudienceReaction
 import com.example.data.Competition
 import com.example.data.CompetitionQuestion
+import com.example.data.LiveAudienceMember
+import com.example.data.LiveExtraTeam
 import com.example.data.LiveMatch
 import com.example.data.LiveMatchAnalytics
 import com.example.data.LiveMatchMessage
@@ -118,10 +124,31 @@ import com.example.data.LiveMatchStatus
 import com.example.data.LiveQuestionType
 import com.example.data.LiveVoicePacket
 import com.example.data.UiState
+import com.example.ui.components.QuestionHeaderImage
 import com.example.ui.viewmodel.LiveMatchViewModel
 import com.example.utils.LiveVoiceEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private data class NewLiveMatchConfig(
+    val title: String,
+    val mode: LiveMatchMode,
+    val visibility: String,
+    val roundName: String,
+    val teamAName: String,
+    val teamBName: String,
+    val teamCName: String,
+    val teamDName: String,
+    val teamCount: Int,
+    val maxPlayersPerTeam: Int,
+    val maxSpectators: Int,
+    val audienceEnabled: Boolean,
+    val audienceChatEnabled: Boolean,
+    val timerSeconds: Long,
+    val stealAllowed: Boolean,
+    val preloadStarterPack: Boolean,
+)
 
 @Composable
 fun LiveArenaScreen(
@@ -133,17 +160,33 @@ fun LiveArenaScreen(
     voicePackets: List<LiveVoicePacket>,
     analytics: LiveMatchAnalytics?,
     isCreating: Boolean,
+    extraTeams: List<LiveExtraTeam> = emptyList(),
+    audience: List<LiveAudienceMember> = emptyList(),
     isJudging: Boolean = false,
     classicCompetitions: List<Competition> = emptyList(),
     onLoadClassicQuestions: suspend (String) -> List<CompetitionQuestion> = { emptyList() },
     currentUserId: String,
     displayName: String,
     isAdmin: Boolean,
+    activeMatchId: String? = null,
+    isLoadingActiveMatch: Boolean = false,
+    activeMatchError: String? = null,
+    snackbarMessage: String? = null,
+    onClearSnackbar: () -> Unit = {},
     onClose: () -> Unit,
     onNotify: (String) -> Unit,
 ) {
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(snackbarMessage) {
+        val msg = snackbarMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            onClearSnackbar()
+        }
+    }
+
     BackHandler {
-        if (activeMatch != null) {
+        if (activeMatch != null || !activeMatchId.isNullOrBlank()) {
             viewModel.selectMatch(null)
         } else {
             onClose()
@@ -161,49 +204,139 @@ fun LiveArenaScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        if (activeMatch == null) {
-            LiveArenaLobbyView(
-                modifier = Modifier.align(Alignment.TopCenter),
-                matchesState = matchesState,
-                isAdmin = isAdmin,
-                isCreating = isCreating,
-                onBack = onClose,
-                onRetry = { viewModel.retryMatches() },
-                onSelectMatch = { viewModel.selectMatch(it.id) },
-                onJoinByCode = { viewModel.joinByCode(it) },
-                onDeleteMatch = { viewModel.deleteMatch(it) },
-                onCreateMatch = { title, mode, visibility, round, teamA, teamB, timer, steal, starter ->
-                    viewModel.createMatch(
-                        title = title,
-                        hostName = displayName,
-                        mode = mode,
-                        visibility = visibility,
-                        roundName = round,
-                        teamAName = teamA,
-                        teamBName = teamB,
-                        timerSeconds = timer,
-                        stealAllowed = steal,
-                        preloadStarterPack = starter,
-                    )
-                },
-            )
-        } else {
-            LiveArenaMatchRoom(
-                modifier = Modifier.align(Alignment.TopCenter),
-                viewModel = viewModel,
-                match = activeMatch,
-                questions = questions,
-                messages = messages,
-                voicePackets = voicePackets,
-                analytics = analytics,
-                isJudging = isJudging,
-                classicCompetitions = classicCompetitions,
-                onLoadClassicQuestions = onLoadClassicQuestions,
-                currentUserId = currentUserId,
-                displayName = displayName,
-                isAdmin = isAdmin,
-                onLeave = { viewModel.selectMatch(null) },
-                onNotify = onNotify,
+        when {
+            activeMatch != null -> {
+                LiveArenaMatchRoom(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    viewModel = viewModel,
+                    match = activeMatch,
+                    questions = questions,
+                    messages = messages,
+                    voicePackets = voicePackets,
+                    extraTeams = extraTeams,
+                    audience = audience,
+                    analytics = analytics,
+                    isJudging = isJudging,
+                    classicCompetitions = classicCompetitions,
+                    onLoadClassicQuestions = onLoadClassicQuestions,
+                    currentUserId = currentUserId,
+                    displayName = displayName,
+                    isAdmin = isAdmin,
+                    onLeave = { viewModel.selectMatch(null) },
+                    onNotify = onNotify,
+                )
+            }
+
+            !activeMatchId.isNullOrBlank() && (isLoadingActiveMatch || activeMatchError != null) -> {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .widthIn(max = 460.dp)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (isLoadingActiveMatch && activeMatchError == null) {
+                        CircularProgressIndicator(color = ArenaColors.Gold)
+                        Text(
+                            "جاري فتح غرفة المسابقة...",
+                            color = ArenaColors.TextPrimary,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = ArenaColors.CardGlass,
+                            border = BorderStroke(1.dp, ArenaColors.Crimson.copy(alpha = 0.7f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    activeMatchError ?: "تعذر فتح غرفة المسابقة حالياً.",
+                                    color = ArenaColors.TextPrimary,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = { viewModel.retryActiveMatch() },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = ArenaColors.Gold,
+                                            contentColor = Color(0xFF061021),
+                                        ),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.height(48.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("إعادة المحاولة", fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(
+                                        onClick = { viewModel.selectMatch(null) },
+                                        modifier = Modifier.height(48.dp),
+                                    ) {
+                                        Text("رجوع للقائمة", color = ArenaColors.TextMuted, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                LiveArenaLobbyView(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    matchesState = matchesState,
+                    isAdmin = isAdmin,
+                    isCreating = isCreating,
+                    onBack = onClose,
+                    onRetry = { viewModel.retryMatches() },
+                    onSelectMatch = { viewModel.selectMatch(it.id) },
+                    onJoinByCode = { viewModel.joinByCode(it) },
+                    onDeleteMatch = { viewModel.deleteMatch(it) },
+                    onCreateMatch = { cfg ->
+                        viewModel.createMatch(
+                            title = cfg.title,
+                            hostName = displayName,
+                            mode = cfg.mode,
+                            visibility = cfg.visibility,
+                            roundName = cfg.roundName,
+                            teamAName = cfg.teamAName,
+                            teamBName = cfg.teamBName,
+                            teamCName = cfg.teamCName,
+                            teamDName = cfg.teamDName,
+                            teamCount = cfg.teamCount,
+                            maxPlayersPerTeam = cfg.maxPlayersPerTeam,
+                            maxSpectators = cfg.maxSpectators,
+                            audienceEnabled = cfg.audienceEnabled,
+                            audienceChatEnabled = cfg.audienceChatEnabled,
+                            timerSeconds = cfg.timerSeconds,
+                            stealAllowed = cfg.stealAllowed,
+                            preloadStarterPack = cfg.preloadStarterPack,
+                        )
+                    },
+                )
+            }
+        }
+
+        // Inline toast/snackbar so every error or confirmation inside the full-screen arena is visible!
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp, start = 14.dp, end = 14.dp),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = ArenaColors.StageMid,
+                contentColor = ArenaColors.GoldLight,
+                shape = RoundedCornerShape(14.dp),
             )
         }
     }
@@ -219,17 +352,7 @@ private fun LiveArenaLobbyView(
     onSelectMatch: (LiveMatch) -> Unit,
     onJoinByCode: (String) -> Unit,
     onDeleteMatch: (String) -> Unit,
-    onCreateMatch: (
-        title: String,
-        mode: LiveMatchMode,
-        visibility: String,
-        roundName: String,
-        teamAName: String,
-        teamBName: String,
-        timerSeconds: Long,
-        stealAllowed: Boolean,
-        preloadStarterPack: Boolean,
-    ) -> Unit,
+    onCreateMatch: (NewLiveMatchConfig) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var joinCode by remember { mutableStateOf("") }
@@ -240,7 +363,7 @@ private fun LiveArenaLobbyView(
             .fillMaxSize()
             .widthIn(max = 760.dp),
     ) {
-        // Stunning Studio Broadcast Hero Banner
+        // Studio Broadcast Hero Banner
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -258,11 +381,7 @@ private fun LiveArenaLobbyView(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(
-                                Color(0xAA060C1D),
-                                Color(0x55060C1D),
-                                Color(0xDD060C1D),
-                            ),
+                            listOf(Color(0xAA060C1D), Color(0x55060C1D), Color(0xE0060C1D)),
                         ),
                     ),
             )
@@ -276,15 +395,16 @@ private fun LiveArenaLobbyView(
                 }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = ArenaColors.Crimson.copy(alpha = 0.85f),
+                    color = ArenaColors.Crimson.copy(alpha = 0.88f),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        PulsingLiveDot(color = Color.White, size = 7.dp)
                         Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                        Text("صوت مباشر LIVE", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black)
+                        Text("بث مباشر LIVE", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black)
                     }
                 }
             }
@@ -298,7 +418,7 @@ private fun LiveArenaLobbyView(
                     fontWeight = FontWeight.Black,
                 )
                 Text(
-                    "منافسة حية بين طرفين بإشراف المالك، مؤقت وبازر، صوت مباشر وتحليل فوري",
+                    "حتى 4 فرق • جمهور وتصويت حي • تفاعلات وصوت مباشر • وسائل مساعدة",
                     color = ArenaColors.GoldLight,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -309,7 +429,6 @@ private fun LiveArenaLobbyView(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Join by Code row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -356,13 +475,12 @@ private fun LiveArenaLobbyView(
                     } else {
                         Icon(Icons.Filled.Add, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("إنشاء مسابقة عباقرة مباشرة جديدة", fontWeight = FontWeight.Black)
+                        Text("إنشاء حلبة عباقرة جديدة (فرق + جمهور)", fontWeight = FontWeight.Black)
                     }
                 }
             }
         }
 
-        // Matches List
         when (matchesState) {
             UiState.Loading -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = ArenaColors.Gold)
@@ -397,7 +515,7 @@ private fun LiveArenaLobbyView(
                         Spacer(Modifier.height(10.dp))
                         Text("لا توجد حلقات مباشرة حالياً", color = ArenaColors.TextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            if (isAdmin) "اضغط «إنشاء مسابقة عباقرة» لإطلاق أول مواجهة مباشرة بالصوت!" else "سيعلن المالك قريباً عن موعد المواجهة المباشرة.",
+                            if (isAdmin) "اضغط «إنشاء حلبة عباقرة» لإطلاق مواجهة حية مع جمهور ووسائل مساعدة!" else "سيعلن المالك قريباً عن موعد المواجهة المباشرة.",
                             color = ArenaColors.TextMuted,
                             style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center,
@@ -426,8 +544,8 @@ private fun LiveArenaLobbyView(
     if (showCreateDialog) {
         CreateLiveMatchDialog(
             onDismiss = { showCreateDialog = false },
-            onCreate = { title, mode, vis, round, a, b, timer, steal, starter ->
-                onCreateMatch(title, mode, vis, round, a, b, timer, steal, starter)
+            onCreate = { cfg ->
+                onCreateMatch(cfg)
                 showCreateDialog = false
             },
         )
@@ -459,19 +577,49 @@ private fun LobbyMatchCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Surface(shape = RoundedCornerShape(8.dp), color = badgeColor.copy(alpha = 0.2f)) {
-                    Text(
-                        match.statusEnum.labelAr,
-                        color = badgeColor,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Black,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = badgeColor.copy(alpha = 0.2f)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (match.statusEnum == LiveMatchStatus.LIVE) {
+                                PulsingLiveDot(color = ArenaColors.Crimson, size = 6.dp)
+                            }
+                            Text(
+                                match.statusEnum.labelAr,
+                                color = badgeColor,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Black,
+                            )
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(8.dp), color = ArenaColors.TeamA.copy(alpha = 0.14f)) {
+                        Text(
+                            "${match.safeTeamCount} فرق • ${match.safeMaxPlayersPerTeam}/فريق",
+                            color = ArenaColors.TeamA,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        )
+                    }
+                    if (match.audienceEnabled) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = ArenaColors.Gold.copy(alpha = 0.14f)) {
+                            Text(
+                                "👁 جمهور",
+                                color = ArenaColors.GoldLight,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Surface(shape = RoundedCornerShape(8.dp), color = ArenaColors.StageDeep) {
                         Text(
-                            "كود: ${match.joinCode}",
+                            match.joinCode,
                             color = ArenaColors.GoldLight,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
@@ -480,14 +628,14 @@ private fun LobbyMatchCard(
                     }
                     if (isAdmin) {
                         IconButton(onClick = onDelete) {
-                            Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف", tint = ArenaColors.Crimson, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف المسابقة", tint = ArenaColors.Crimson, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
             Text(match.title, color = ArenaColors.TextPrimary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
             Text(
-                "${match.modeEnum.labelAr} • ${match.roundName} • ${match.questionCount} سؤال • المالك: ${match.hostName}",
+                "${match.roundName} • ${match.questionCount} سؤال • المالك: ${match.hostName}",
                 color = ArenaColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall,
             )
@@ -508,6 +656,8 @@ private fun LiveArenaMatchRoom(
     questions: List<LiveMatchQuestion>,
     messages: List<LiveMatchMessage>,
     voicePackets: List<LiveVoicePacket>,
+    extraTeams: List<LiveExtraTeam>,
+    audience: List<LiveAudienceMember>,
     analytics: LiveMatchAnalytics?,
     isJudging: Boolean,
     classicCompetitions: List<Competition>,
@@ -531,15 +681,28 @@ private fun LiveArenaMatchRoom(
     var showHint by remember { mutableStateOf(false) }
     var remainingSec by remember { mutableIntStateOf(match.timerSecondsPerQuestion.toInt()) }
 
-    val myTeam = match.teamOfUser(currentUserId)
+    val myTeam = match.teamOfUser(currentUserId, extraTeams)
     val myRole = when {
         isAdmin -> "HOST"
-        myTeam == "A" -> "TEAM_A"
-        myTeam == "B" -> "TEAM_B"
+        myTeam in listOf("A", "B", "C", "D") -> "TEAM_$myTeam"
         else -> "SPECTATOR"
     }
-    // Strict voice role: only HOST, TEAM_A, or TEAM_B ever transmit packets; spectators remain listen-only.
     val voiceRole = if (myRole == "SPECTATOR") null else myRole
+
+    // Register audience presence when entering match room (and clean up the exact room on leave)
+    val audienceMatchId = match.id
+    LaunchedEffect(audienceMatchId, match.audienceEnabled, match.createdAt) {
+        if (audienceMatchId.isNotBlank() && match.audienceEnabled && match.createdAt != null) {
+            viewModel.joinAsAudiencePresence(audienceMatchId, displayName)
+        }
+    }
+    DisposableEffect(audienceMatchId) {
+        onDispose {
+            if (audienceMatchId.isNotBlank()) {
+                viewModel.leaveAudiencePresence(audienceMatchId)
+            }
+        }
+    }
 
     val toneGen = remember {
         runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75) }.getOrNull()
@@ -569,7 +732,6 @@ private fun LiveArenaMatchRoom(
         )
     }
 
-    // Lifecycle cleanup
     DisposableEffect(voiceEngine) {
         voiceEngine.startPlaybackLoop()
         onDispose {
@@ -578,9 +740,8 @@ private fun LiveArenaMatchRoom(
         }
     }
 
-    // Stop mic automatically if host revokes permission
-    LaunchedEffect(match.voiceEnabled, match.voiceMode, match.mutedUids, match.buzzedByUid, myTeam) {
-        if (isMicOn && !match.canUserSpeak(currentUserId, isAdmin)) {
+    LaunchedEffect(match.voiceEnabled, match.voiceMode, match.mutedUids, match.buzzedByUid, myTeam, extraTeams) {
+        if (isMicOn && !match.canUserSpeak(currentUserId, isAdmin, extraTeams)) {
             voiceEngine.stopRecording()
             isMicOn = false
             viewModel.releaseMicIndicator()
@@ -588,7 +749,6 @@ private fun LiveArenaMatchRoom(
         }
     }
 
-    // Clock-skew-safe real-time voice playback: seed existing packets once, then play every newly added packet immediately.
     LaunchedEffect(voicePackets) {
         if (!voiceInitialized.value) {
             voicePackets.forEach { pkt ->
@@ -610,7 +770,6 @@ private fun LiveArenaMatchRoom(
         }
     }
 
-    // Studio SFX + haptics for buzzer & answer reveal
     LaunchedEffect(match.buzzedTeam, match.buzzedAtMs) {
         if (match.buzzedTeam != "NONE" && match.buzzedAtMs > 0L) {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -623,7 +782,6 @@ private fun LiveArenaMatchRoom(
         }
     }
 
-    // Synchronized countdown ticker + final 5-second beep cue
     var lastBeepSec by remember(match.currentQuestionIndex) { mutableIntStateOf(-1) }
     LaunchedEffect(match.timerRunning, match.timerEndsAtMs, match.timerPausedRemainingSec, match.timerSecondsPerQuestion, sfxEnabled) {
         if (match.timerRunning && match.timerEndsAtMs > 0L) {
@@ -667,24 +825,26 @@ private fun LiveArenaMatchRoom(
         } else {
             val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (hasPerm) {
-                if (voiceEngine.startRecording()) {
-                    isMicOn = true
-                }
+                if (voiceEngine.startRecording()) isMicOn = true
             } else {
                 micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
     }
 
-    val tabs = if (isAdmin) listOf("الحلبة", "التحليل", "الدردشة", "المالك") else listOf("الحلبة", "التحليل", "الدردشة")
+    val tabs = if (isAdmin) {
+        listOf("المسرح", "الجمهور", "التحليل", "المالك")
+    } else {
+        listOf("المسرح", "الجمهور", "التحليل")
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 780.dp),
     ) {
-        // Header
-        Surface(color = ArenaColors.StageDeep.copy(alpha = 0.92f)) {
+        // Upgraded Studio Header with Pulsing LIVE dot + Viewer Counter
+        Surface(color = ArenaColors.StageDeep.copy(alpha = 0.94f)) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -694,21 +854,42 @@ private fun LiveArenaMatchRoom(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(match.title, color = ArenaColors.TextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (match.statusEnum == LiveMatchStatus.LIVE) {
+                            PulsingLiveDot(color = ArenaColors.Crimson, size = 7.dp)
+                        }
+                        Text(match.title, color = ArenaColors.TextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         if (match.hostPresent) {
-                            Icon(Icons.Filled.Verified, contentDescription = "المالك حاضر", tint = ArenaColors.Gold, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Verified, contentDescription = "المالك حاضر", tint = ArenaColors.Gold, modifier = Modifier.size(15.dp))
                         }
                     }
                     Text(
-                        "${match.roundName} • ${match.statusEnum.labelAr}",
+                        "${match.roundName} • ${match.safeTeamCount} فرق",
                         color = ArenaColors.GoldLight,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (match.audienceEnabled) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = ArenaColors.CardGlass,
+                        border = BorderStroke(1.dp, ArenaColors.CardBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(Icons.Filled.Visibility, contentDescription = "عدد المشاهدين", tint = ArenaColors.TeamA, modifier = Modifier.size(13.dp))
+                            Text("${audience.size}", color = ArenaColors.TextPrimary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
                 }
                 IconButton(onClick = { sfxEnabled = !sfxEnabled }) {
                     Icon(
-                        imageVector = if (sfxEnabled) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                        imageVector = if (sfxEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                         contentDescription = if (sfxEnabled) "كتم المؤثرات الصوتية" else "تشغيل المؤثرات الصوتية",
                         tint = if (sfxEnabled) ArenaColors.GoldLight else ArenaColors.TextMuted,
                         modifier = Modifier.size(20.dp),
@@ -758,18 +939,21 @@ private fun LiveArenaMatchRoom(
                             color = if (selectedTab == idx) ArenaColors.GoldLight else ArenaColors.TextMuted,
                             fontWeight = if (selectedTab == idx) FontWeight.Black else FontWeight.Medium,
                             style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
                         )
                     },
                 )
             }
         }
 
-        // Content + Sticky Voice Dock
+        // Content + Floating Reactions + Sticky Voice Dock
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when (selectedTab) {
                 0 -> LiveStageTab(
                     match = match,
                     questions = questions,
+                    extraTeams = extraTeams,
+                    audience = audience,
                     currentUserId = currentUserId,
                     myTeam = myTeam,
                     remainingSec = remainingSec,
@@ -779,14 +963,28 @@ private fun LiveArenaMatchRoom(
                     onLeaveTeam = { viewModel.leaveTeam() },
                     onPressBuzzer = { viewModel.pressBuzzer(displayName) },
                     onSubmitOption = { opt -> viewModel.submitTeamOption(opt) },
+                    onVoteAudiencePoll = { opt -> viewModel.submitAudiencePollVote(displayName, opt) },
+                    onSendReaction = { rx -> viewModel.sendReaction(displayName, rx) },
                 )
 
-                1 -> LiveArenaAnalyticsTab(match = match, analytics = analytics)
-
-                2 -> LiveStageChatTab(
+                1 -> LiveArenaAudienceTab(
+                    match = match,
+                    extraTeams = extraTeams,
+                    audience = audience,
                     messages = messages,
+                    currentUserId = currentUserId,
                     myRole = myRole,
-                    onSend = { text -> viewModel.sendMessage(displayName, myRole, text) },
+                    isAdmin = isAdmin,
+                    onSelectCheeringTeam = { key -> viewModel.setCheeringTeam(displayName, key) },
+                    onSendReaction = { rx -> viewModel.sendReaction(displayName, rx) },
+                    onSendMessage = { text -> viewModel.sendMessage(displayName, myRole, text) },
+                )
+
+                2 -> LiveArenaAnalyticsTab(
+                    match = match,
+                    analytics = analytics,
+                    extraTeams = extraTeams,
+                    audience = audience,
                 )
 
                 3 -> if (isAdmin) {
@@ -794,6 +992,8 @@ private fun LiveArenaMatchRoom(
                         match = match,
                         questions = questions,
                         remainingSec = remainingSec,
+                        extraTeams = extraTeams,
+                        audience = audience,
                         isJudging = isJudging,
                         classicCompetitions = classicCompetitions,
                         onOpenQuestion = { viewModel.hostOpenQuestion(it) },
@@ -809,7 +1009,13 @@ private fun LiveArenaMatchRoom(
                         onSetVoiceMode = { viewModel.hostSetVoiceMode(it) },
                         onToggleMuteUser = { viewModel.hostToggleMuteUser(it) },
                         onKickPlayer = { uid, team, name -> viewModel.hostKickPlayer(uid, team, name) },
-                        onRenameTeams = { a, b, r -> viewModel.hostRenameTeams(a, b, r) },
+                        onPromoteAudience = { uid, name, team -> viewModel.hostPromoteAudience(uid, name, team) },
+                        onKickAudience = { uid, name -> viewModel.hostKickAudience(uid, name) },
+                        onRenameTeams = { a, b, r, c, d -> viewModel.hostRenameTeams(a, b, r, c, d) },
+                        onUpdateRoomCapacity = { tc, mp, ms, ae, ace -> viewModel.hostUpdateRoomCapacity(tc, mp, ms, ae, ace) },
+                        onTriggerFiftyFifty = { viewModel.hostTriggerFiftyFifty() },
+                        onToggleAudiencePoll = { viewModel.hostToggleAudiencePoll(it) },
+                        onToggleDoublePoints = { viewModel.hostToggleDoublePoints(it) },
                         onToggleAllowLateJoin = { viewModel.hostToggleAllowLateJoin(it) },
                         onToggleStealAllowed = { viewModel.hostToggleStealAllowed(it) },
                         onImportClassicCompetition = { comp ->
@@ -826,12 +1032,21 @@ private fun LiveArenaMatchRoom(
                         onAddQuestion = { viewModel.addQuestion(it) },
                         onBulkImport = { raw, cat, diff -> viewModel.parseAndImportBulk(raw, cat, diff) },
                         onDeleteQuestion = { viewModel.deleteQuestion(it) },
+                        onNotify = onNotify,
                     )
                 }
             }
 
+            if (match.audienceEnabled && (selectedTab == 0 || selectedTab == 1)) {
+                FloatingReactionOverlay(
+                    audience = audience,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+
             LiveVoiceStudioDock(
                 match = match,
+                extraTeams = extraTeams,
                 currentUserId = currentUserId,
                 isAdmin = isAdmin,
                 isMicOn = isMicOn,
@@ -860,6 +1075,8 @@ private fun LiveArenaMatchRoom(
 private fun LiveStageTab(
     match: LiveMatch,
     questions: List<LiveMatchQuestion>,
+    extraTeams: List<LiveExtraTeam>,
+    audience: List<LiveAudienceMember>,
     currentUserId: String,
     myTeam: String,
     remainingSec: Int,
@@ -869,70 +1086,146 @@ private fun LiveStageTab(
     onLeaveTeam: () -> Unit,
     onPressBuzzer: () -> Unit,
     onSubmitOption: (Int) -> Unit,
+    onVoteAudiencePoll: (Int) -> Unit,
+    onSendReaction: (AudienceReaction) -> Unit,
 ) {
     val curIdx = match.currentQuestionIndex.toInt()
     val currentQ = questions.getOrNull(curIdx)
+    val slots = remember(match, extraTeams) { match.allTeamSlots(extraTeams) }
     val canJoin = myTeam == "NONE" && (match.statusEnum == LiveMatchStatus.LOBBY || match.allowLateJoin)
     val remoteSpeakerActive = (System.currentTimeMillis() - match.activeSpeakerUpdatedAtMs) < 3500L
+    val pollActiveNow = match.audiencePollActive && match.audiencePollQuestionIndex == match.currentQuestionIndex
+    val pollVotes = remember(audience, match.currentQuestionIndex) {
+        audience.filter { it.pollQuestionIndex == match.currentQuestionIndex && it.pollOption >= 0L }
+    }
+    val myPollVote = remember(audience, currentUserId, match.currentQuestionIndex) {
+        audience.firstOrNull { it.uid == currentUserId && it.pollQuestionIndex == match.currentQuestionIndex }?.pollOption?.toInt() ?: -1
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Two-Side Podiums + Center Timer Ring
+        // Golden Double Points Round Banner
+        if (match.doublePointsActive) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.5.dp, ArenaColors.Gold),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Brush.horizontalGradient(listOf(Color(0xFF5A3706), Color(0xFF8C5809), Color(0xFF5A3706))))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.Bolt, contentDescription = null, tint = ArenaColors.GoldLight, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "🔥 الجولة الذهبية — جميع النقاط مضاعفة ×2!",
+                            color = ArenaColors.GoldLight,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Dynamic Podiums: Classic A-Timer-B row for 2 teams, glowing 2×2 grid for 3–4 teams
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ArenaTeamPodiumCard(
-                        teamLabel = "A",
-                        teamName = match.teamAName,
-                        score = match.teamAScore,
-                        streak = match.teamAStreak,
-                        memberNames = match.teamAMemberNames,
-                        captainName = match.teamACaptainName,
-                        accentColor = ArenaColors.TeamA,
-                        deepColor = ArenaColors.TeamADeep,
-                        isMyTeam = myTeam == "A",
-                        isBuzzed = match.buzzedTeam == "A",
-                        isSpeaking = remoteSpeakerActive && match.activeSpeakerRole == "TEAM_A",
-                        canJoin = canJoin,
-                        onJoinClick = { onJoinTeam("A") },
-                        modifier = Modifier.weight(1f),
-                    )
-                    StudioTimerRing(
-                        remainingSeconds = remainingSec,
-                        totalSeconds = match.timerSecondsPerQuestion.toInt(),
-                        running = match.timerRunning,
-                        size = 82.dp,
-                    )
-                    ArenaTeamPodiumCard(
-                        teamLabel = "B",
-                        teamName = match.teamBName,
-                        score = match.teamBScore,
-                        streak = match.teamBStreak,
-                        memberNames = match.teamBMemberNames,
-                        captainName = match.teamBCaptainName,
-                        accentColor = ArenaColors.TeamB,
-                        deepColor = ArenaColors.TeamBDeep,
-                        isMyTeam = myTeam == "B",
-                        isBuzzed = match.buzzedTeam == "B",
-                        isSpeaking = remoteSpeakerActive && match.activeSpeakerRole == "TEAM_B",
-                        canJoin = canJoin,
-                        onJoinClick = { onJoinTeam("B") },
-                        modifier = Modifier.weight(1f),
-                    )
+                if (slots.size == 2) {
+                    val slotA = slots[0]
+                    val slotB = slots[1]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ArenaTeamPodiumCard(
+                            teamLabel = slotA.key,
+                            teamName = slotA.name,
+                            score = slotA.score,
+                            streak = slotA.streak,
+                            memberNames = slotA.memberNames,
+                            captainName = slotA.captainName,
+                            accentColor = ArenaColors.accentForTeam(slotA.key),
+                            deepColor = ArenaColors.deepForTeam(slotA.key),
+                            isMyTeam = myTeam == slotA.key,
+                            isBuzzed = match.buzzedTeam == slotA.key,
+                            isSpeaking = remoteSpeakerActive && match.activeSpeakerRole == "TEAM_${slotA.key}",
+                            canJoin = canJoin,
+                            maxMembers = match.safeMaxPlayersPerTeam,
+                            onJoinClick = { onJoinTeam(slotA.key) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioTimerRing(
+                            remainingSeconds = remainingSec,
+                            totalSeconds = match.timerSecondsPerQuestion.toInt(),
+                            running = match.timerRunning,
+                            size = 82.dp,
+                        )
+                        ArenaTeamPodiumCard(
+                            teamLabel = slotB.key,
+                            teamName = slotB.name,
+                            score = slotB.score,
+                            streak = slotB.streak,
+                            memberNames = slotB.memberNames,
+                            captainName = slotB.captainName,
+                            accentColor = ArenaColors.accentForTeam(slotB.key),
+                            deepColor = ArenaColors.deepForTeam(slotB.key),
+                            isMyTeam = myTeam == slotB.key,
+                            isBuzzed = match.buzzedTeam == slotB.key,
+                            isSpeaking = remoteSpeakerActive && match.activeSpeakerRole == "TEAM_${slotB.key}",
+                            canJoin = canJoin,
+                            maxMembers = match.safeMaxPlayersPerTeam,
+                            onJoinClick = { onJoinTeam(slotB.key) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        StudioTimerRing(
+                            remainingSeconds = remainingSec,
+                            totalSeconds = match.timerSecondsPerQuestion.toInt(),
+                            running = match.timerRunning,
+                            size = 84.dp,
+                        )
+                    }
+                    slots.chunked(2).forEach { pair ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { slot ->
+                                ArenaTeamPodiumCard(
+                                    teamLabel = slot.key,
+                                    teamName = slot.name,
+                                    score = slot.score,
+                                    streak = slot.streak,
+                                    memberNames = slot.memberNames,
+                                    captainName = slot.captainName,
+                                    accentColor = ArenaColors.accentForTeam(slot.key),
+                                    deepColor = ArenaColors.deepForTeam(slot.key),
+                                    isMyTeam = myTeam == slot.key,
+                                    isBuzzed = match.buzzedTeam == slot.key,
+                                    isSpeaking = remoteSpeakerActive && match.activeSpeakerRole == "TEAM_${slot.key}",
+                                    canJoin = canJoin,
+                                    maxMembers = match.safeMaxPlayersPerTeam,
+                                    compact = true,
+                                    onJoinClick = { onJoinTeam(slot.key) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
-                ScoreTugOfWarBar(
-                    teamAName = match.teamAName,
-                    teamAScore = match.teamAScore,
-                    teamBName = match.teamBName,
-                    teamBScore = match.teamBScore,
-                )
+
+                MultiTeamScoreStandingsBar(slots = slots)
+
                 if (myTeam != "NONE" && match.statusEnum == LiveMatchStatus.LOBBY) {
                     TextButton(
                         onClick = onLeaveTeam,
@@ -946,10 +1239,11 @@ private fun LiveStageTab(
             }
         }
 
-        // Buzzer Alert Banner
+        // Buzzer Alert Banner (supports teams A..D)
         if (match.buzzedTeam != "NONE") {
             item {
-                val accent = if (match.buzzedTeam == "A") ArenaColors.TeamA else ArenaColors.TeamB
+                val accent = ArenaColors.accentForTeam(match.buzzedTeam)
+                val buzzedTeamName = slots.firstOrNull { it.key == match.buzzedTeam }?.name ?: match.buzzedTeam
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = accent.copy(alpha = 0.2f),
@@ -963,7 +1257,7 @@ private fun LiveStageTab(
                         Icon(Icons.Filled.Bolt, contentDescription = null, tint = ArenaColors.Gold, modifier = Modifier.size(22.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "⚡ ${match.buzzedByName.ifBlank { if (match.buzzedTeam == "A") match.teamAName else match.teamBName }} ضغط البازر أولاً!",
+                            "⚡ ${match.buzzedByName.ifBlank { buzzedTeamName }} ضغط البازر أولاً!",
                             color = ArenaColors.GoldLight,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Black,
@@ -973,7 +1267,7 @@ private fun LiveStageTab(
             }
         }
 
-        // Live Question Stage Card
+        // Live Question Stage Card (with 50:50 lifeline + live Ask-the-Audience bars)
         item {
             if (currentQ == null || match.phaseEnum == LiveMatchPhase.WAITING) {
                 Surface(
@@ -982,7 +1276,7 @@ private fun LiveStageTab(
                     border = BorderStroke(1.dp, ArenaColors.CardBorder),
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(28.dp),
+                        modifier = Modifier.fillMaxWidth().padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -995,7 +1289,7 @@ private fun LiveStageTab(
                             textAlign = TextAlign.Center,
                         )
                         Text(
-                            "اختر فريقك بالأعلى وجرّب الميكروفون المباشر بالأسفل استعداداً للسؤال الأول!",
+                            "اختر فريقك بالأعلى (أو شجّع من مدرّج الجمهور) وجرّب المايك المباشر!",
                             color = ArenaColors.TextMuted,
                             style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center,
@@ -1004,17 +1298,15 @@ private fun LiveStageTab(
                 }
             } else {
                 val revealed = match.phaseEnum == LiveMatchPhase.REVEALED || match.statusEnum == LiveMatchStatus.FINISHED
-                val mySelected = when (myTeam) {
-                    "A" -> match.teamASelectedOption.toInt()
-                    "B" -> match.teamBSelectedOption.toInt()
-                    else -> -1
-                }
+                val mySelected = slots.firstOrNull { it.key == myTeam }?.selectedOption?.toInt() ?: -1
+                val eliminatedSet = match.eliminatedOptions.map { it.toInt() }.toSet()
+
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = ArenaColors.CardGlass,
                     border = BorderStroke(1.5.dp, ArenaColors.Gold.copy(alpha = 0.65f)),
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1030,10 +1322,41 @@ private fun LiveStageTab(
                                 )
                             }
                             Text(
-                                "${currentQ.difficultyEnum.labelAr} • ${currentQ.points} ن",
-                                color = ArenaColors.Emerald,
+                                "${currentQ.difficultyEnum.labelAr} • ${if (match.doublePointsActive) "${currentQ.points * 2} (×2)" else "${currentQ.points}"} ن",
+                                color = if (match.doublePointsActive) ArenaColors.GoldLight else ArenaColors.Emerald,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Black,
+                            )
+                        }
+
+                        if (pollActiveNow) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ArenaColors.Emerald.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, ArenaColors.Emerald.copy(alpha = 0.55f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Filled.Poll, contentDescription = null, tint = ArenaColors.Emerald, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        if (myTeam == "NONE") "اسأل الجمهور مفتوح — اضغط خياراً للتصويت! (${pollVotes.size} صوت)" else "📊 نتائج تصويت الجمهور المباشر (${pollVotes.size} صوت)",
+                                        color = ArenaColors.Emerald,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+
+                        if (currentQ.hasHeaderImage) {
+                            QuestionHeaderImage(
+                                imageBase64 = currentQ.imageBase64,
+                                imageUrl = currentQ.imageUrl,
+                                maxHeight = 230.dp,
+                                onDarkBackground = true,
                             )
                         }
 
@@ -1070,38 +1393,76 @@ private fun LiveStageTab(
                             }
                         } else {
                             currentQ.options.forEachIndexed { idx, optText ->
+                                val isEliminated = !revealed && idx in eliminatedSet
                                 val isCorrect = revealed && idx == currentQ.correctIndex.toInt()
-                                val isSelected = idx == mySelected
+                                val isSelected = idx == mySelected || (myTeam == "NONE" && idx == myPollVote)
+                                val votesForOpt = pollVotes.count { it.pollOption.toInt() == idx }
+                                val voteFraction = if (pollVotes.isEmpty()) 0f else votesForOpt.toFloat() / pollVotes.size.toFloat()
+                                val animVoteFraction by animateFloatAsState(
+                                    targetValue = voteFraction,
+                                    animationSpec = spring(stiffness = 220f),
+                                    label = "poll_opt_$idx",
+                                )
+
                                 val optBorder = when {
                                     isCorrect -> ArenaColors.Emerald
                                     isSelected -> ArenaColors.Gold
+                                    isEliminated -> ArenaColors.CardBorder.copy(alpha = 0.25f)
                                     else -> ArenaColors.CardBorder
                                 }
                                 val optBg = when {
                                     isCorrect -> ArenaColors.Emerald.copy(alpha = 0.2f)
                                     isSelected -> ArenaColors.Gold.copy(alpha = 0.16f)
-                                    else -> ArenaColors.StageDeep.copy(alpha = 0.75f)
+                                    else -> ArenaColors.StageDeep.copy(alpha = 0.78f)
                                 }
+                                val canPlayerTap = !isEliminated && !revealed && myTeam != "NONE" && mySelected == -1 && match.statusEnum == LiveMatchStatus.LIVE
+                                val canSpectatorVote = !isEliminated && !revealed && myTeam == "NONE" && pollActiveNow && match.audienceEnabled
+
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = optBg,
                                     border = BorderStroke(1.dp, optBorder),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable(
-                                            enabled = !revealed && myTeam != "NONE" && mySelected == -1 && match.statusEnum == LiveMatchStatus.LIVE,
-                                            onClick = { onSubmitOption(idx) },
-                                        ),
+                                        .alpha(if (isEliminated) 0.35f else 1f)
+                                        .clickable(enabled = canPlayerTap || canSpectatorVote) {
+                                            if (canPlayerTap) onSubmitOption(idx)
+                                            else if (canSpectatorVote) onVoteAudiencePoll(idx)
+                                        },
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Text("${idx + 1}", color = if (isCorrect) ArenaColors.Emerald else ArenaColors.GoldLight, fontWeight = FontWeight.Black)
-                                        Text(optText, color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                        if (isCorrect) {
-                                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = ArenaColors.Emerald, modifier = Modifier.size(18.dp))
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        if (pollActiveNow && pollVotes.isNotEmpty() && !isEliminated) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .matchParentSize()
+                                                    .fillMaxWidth(animVoteFraction.coerceIn(0f, 1f))
+                                                    .background(ArenaColors.TeamA.copy(alpha = 0.22f)),
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Text("${idx + 1}", color = if (isCorrect) ArenaColors.Emerald else ArenaColors.GoldLight, fontWeight = FontWeight.Black)
+                                            Text(
+                                                text = optText,
+                                                color = ArenaColors.TextPrimary,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                textDecoration = if (isEliminated) TextDecoration.LineThrough else TextDecoration.None,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (pollActiveNow && !isEliminated) {
+                                                Text(
+                                                    "${(voteFraction * 100f).roundToInt()}%",
+                                                    color = ArenaColors.TeamA,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Black,
+                                                )
+                                            }
+                                            if (isCorrect) {
+                                                Icon(Icons.Filled.CheckCircle, contentDescription = "الإجابة الصحيحة", tint = ArenaColors.Emerald, modifier = Modifier.size(18.dp))
+                                            }
                                         }
                                     }
                                 }
@@ -1127,7 +1488,7 @@ private fun LiveStageTab(
             }
         }
 
-        // Giant Studio BUZZER button for players
+        // Giant Studio BUZZER button for players in any team A..D
         if (myTeam != "NONE" && match.statusEnum == LiveMatchStatus.LIVE && match.phaseEnum == LiveMatchPhase.QUESTION_OPEN && match.buzzerOpen) {
             item {
                 Button(
@@ -1144,106 +1505,38 @@ private fun LiveStageTab(
             }
         }
 
-        item { Spacer(Modifier.height(110.dp)) }
-    }
-}
+        // Fan War & Quick Reaction Bar right on stage
+        if (match.audienceEnabled) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AudienceFanWarBar(slots = slots, audience = audience)
+                    LiveReactionQuickBar(onReact = onSendReaction)
+                }
+            }
+        }
 
-@Composable
-private fun LiveStageChatTab(
-    messages: List<LiveMatchMessage>,
-    myRole: String,
-    onSend: (String) -> Unit,
-) {
-    var draft by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(bottom = 112.dp)) {
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (messages.isEmpty()) {
-                item {
-                    Text(
-                        "شجّع فريقك أو اكتب تعليقك المباشر هنا!",
-                        color = ArenaColors.TextMuted,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            }
-            items(messages, key = { it.id }) { msg ->
-                val accent = when (msg.senderRole) {
-                    "HOST" -> ArenaColors.Gold
-                    "TEAM_A" -> ArenaColors.TeamA
-                    "TEAM_B" -> ArenaColors.TeamB
-                    else -> ArenaColors.TextMuted
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = ArenaColors.CardGlass,
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-                        Text(msg.senderName, color = accent, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black)
-                        Text(msg.text, color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                placeholder = { Text("اكتب رسالة مباشرة...") },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = ArenaColors.TextPrimary,
-                    unfocusedTextColor = ArenaColors.TextPrimary,
-                    focusedBorderColor = ArenaColors.Gold,
-                    unfocusedBorderColor = ArenaColors.CardBorder,
-                ),
-                modifier = Modifier.weight(1f),
-            )
-            IconButton(
-                onClick = {
-                    val clean = draft.trim()
-                    if (clean.isNotEmpty()) {
-                        onSend(clean)
-                        draft = ""
-                    }
-                },
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = ArenaColors.Gold)
-            }
-        }
+        item { Spacer(Modifier.height(114.dp)) }
     }
 }
 
 @Composable
 private fun CreateLiveMatchDialog(
     onDismiss: () -> Unit,
-    onCreate: (
-        title: String,
-        mode: LiveMatchMode,
-        visibility: String,
-        roundName: String,
-        teamAName: String,
-        teamBName: String,
-        timerSeconds: Long,
-        stealAllowed: Boolean,
-        preloadStarterPack: Boolean,
-    ) -> Unit,
+    onCreate: (NewLiveMatchConfig) -> Unit,
 ) {
     var title by remember { mutableStateOf("نهائي العباقرة المباشر") }
-    var mode by remember { mutableStateOf(LiveMatchMode.TEAM) }
+    var preset by remember { mutableStateOf("2V2") }
+    var teamCount by remember { mutableIntStateOf(2) }
+    var maxPlayersPerTeam by remember { mutableIntStateOf(2) }
+    var maxSpectators by remember { mutableIntStateOf(100) }
+    var audienceEnabled by remember { mutableStateOf(true) }
+    var audienceChatEnabled by remember { mutableStateOf(true) }
     var visibility by remember { mutableStateOf("PUBLIC") }
     var roundName by remember { mutableStateOf("الجولة الأولى: تحدي المعرفة") }
     var teamAName by remember { mutableStateOf("فريق النجوم") }
     var teamBName by remember { mutableStateOf("فريق الصقور") }
+    var teamCName by remember { mutableStateOf("فريق الأبطال") }
+    var teamDName by remember { mutableStateOf("فريق العباقرة") }
     var timerSec by remember { mutableStateOf("25") }
     var stealAllowed by remember { mutableStateOf(true) }
     var preloadPack by remember { mutableStateOf(true) }
@@ -1257,6 +1550,14 @@ private fun CreateLiveMatchDialog(
         unfocusedLabelColor = ArenaColors.TextMuted,
     )
 
+    val presets = listOf(
+        "1V1" to "1 ضد 1",
+        "2V2" to "2 ضد 2",
+        "3T" to "3 فرق",
+        "4T" to "4 فرق",
+        "CUSTOM" to "مخصص",
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ArenaColors.StageMid,
@@ -1264,17 +1565,102 @@ private fun CreateLiveMatchDialog(
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("اسم المسابقة") }, colors = colors, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                Text("نظام المسابقة (الفرق والسعة)", color = ArenaColors.GoldLight, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(LiveMatchMode.entries) { m ->
-                        FilterChip(selected = mode == m, onClick = { mode = m }, label = { Text(m.labelAr, style = MaterialTheme.typography.labelSmall) })
+                    items(presets, key = { it.first }) { (key, label) ->
+                        FilterChip(
+                            selected = preset == key,
+                            onClick = {
+                                preset = key
+                                when (key) {
+                                    "1V1" -> { teamCount = 2; maxPlayersPerTeam = 1 }
+                                    "2V2" -> { teamCount = 2; maxPlayersPerTeam = 2 }
+                                    "3T" -> { teamCount = 3; maxPlayersPerTeam = 3 }
+                                    "4T" -> { teamCount = 4; maxPlayersPerTeam = 3 }
+                                }
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = ArenaColors.Gold.copy(alpha = 0.25f),
+                                selectedLabelColor = ArenaColors.GoldLight,
+                            ),
+                        )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = teamAName, onValueChange = { teamAName = it }, label = { Text("الفريق الأول") }, colors = colors, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = teamBName, onValueChange = { teamBName = it }, label = { Text("الفريق الثاني") }, colors = colors, singleLine = true, modifier = Modifier.weight(1f))
+
+                // Custom team count & players per team stepper
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("الفرق:", color = ArenaColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                    listOf(2, 3, 4).forEach { c ->
+                        FilterChip(
+                            selected = teamCount == c,
+                            onClick = { teamCount = c; preset = "CUSTOM" },
+                            label = { Text("$c", fontWeight = FontWeight.Bold) },
+                        )
+                    }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("أقصى لاعبين بكل فريق:", color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { if (maxPlayersPerTeam > 1) { maxPlayersPerTeam--; preset = "CUSTOM" } }) {
+                            Icon(Icons.Filled.Remove, contentDescription = "إنقاص", tint = ArenaColors.GoldLight)
+                        }
+                        Text("$maxPlayersPerTeam", color = ArenaColors.GoldLight, fontWeight = FontWeight.Black, style = MaterialTheme.typography.titleSmall)
+                        IconButton(onClick = { if (maxPlayersPerTeam < 15) { maxPlayersPerTeam++; preset = "CUSTOM" } }) {
+                            Icon(Icons.Filled.Add, contentDescription = "زيادة", tint = ArenaColors.GoldLight)
+                        }
+                    }
+                }
+
+                // Team Names
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = teamAName, onValueChange = { teamAName = it }, label = { Text("🔵 فريق أ") }, colors = colors, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = teamBName, onValueChange = { teamBName = it }, label = { Text("🔴 فريق ب") }, colors = colors, singleLine = true, modifier = Modifier.weight(1f))
+                }
+                if (teamCount >= 3) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = teamCName, onValueChange = { teamCName = it }, label = { Text("🟢 فريق ج") }, colors = colors, singleLine = true, modifier = Modifier.weight(1f))
+                        if (teamCount >= 4) {
+                            OutlinedTextField(value = teamDName, onValueChange = { teamDName = it }, label = { Text("🟣 فريق د") }, colors = colors, singleLine = true, modifier = Modifier.weight(1f))
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+
                 OutlinedTextField(value = roundName, onValueChange = { roundName = it }, label = { Text("اسم الجولة") }, colors = colors, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = timerSec, onValueChange = { timerSec = it.filter(Char::isDigit) }, label = { Text("ثواني المؤقت لكل سؤال") }, colors = colors, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+                // Audience Capacity
+                Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text("تفعيل الجمهور المباشر والتصويت", color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Switch(checked = audienceEnabled, onCheckedChange = { audienceEnabled = it })
+                }
+                if (audienceEnabled) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(listOf(200, 100, 50, 20)) { cap ->
+                            FilterChip(
+                                selected = maxSpectators == cap,
+                                onClick = { maxSpectators = cap },
+                                label = { Text("حتى $cap مشاهد", style = MaterialTheme.typography.labelSmall) },
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text("السماح بدردشة الجمهور", color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(checked = audienceChatEnabled, onCheckedChange = { audienceChatEnabled = it })
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = visibility == "PUBLIC", onClick = { visibility = "PUBLIC" }, label = { Text("عامة للجميع") })
+                    FilterChip(selected = visibility == "PRIVATE", onClick = { visibility = "PRIVATE" }, label = { Text("خاصة بالكود") })
+                }
                 Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text("تحميل حزمة العباقرة الجاهزة (16 سؤال)", color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Switch(checked = preloadPack, onCheckedChange = { preloadPack = it })
@@ -1288,16 +1674,26 @@ private fun CreateLiveMatchDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val mode = if (teamCount == 2 && maxPlayersPerTeam == 1) LiveMatchMode.DUEL else LiveMatchMode.TEAM
                     onCreate(
-                        title,
-                        mode,
-                        visibility,
-                        roundName,
-                        teamAName,
-                        teamBName,
-                        (timerSec.toLongOrNull() ?: 25L).coerceIn(5L, 180L),
-                        stealAllowed,
-                        preloadPack,
+                        NewLiveMatchConfig(
+                            title = title,
+                            mode = mode,
+                            visibility = visibility,
+                            roundName = roundName,
+                            teamAName = teamAName,
+                            teamBName = teamBName,
+                            teamCName = teamCName,
+                            teamDName = teamDName,
+                            teamCount = teamCount,
+                            maxPlayersPerTeam = maxPlayersPerTeam,
+                            maxSpectators = if (audienceEnabled) maxSpectators else 0,
+                            audienceEnabled = audienceEnabled,
+                            audienceChatEnabled = audienceChatEnabled,
+                            timerSeconds = (timerSec.toLongOrNull() ?: 25L).coerceIn(5L, 180L),
+                            stealAllowed = stealAllowed,
+                            preloadStarterPack = preloadPack,
+                        ),
                     )
                 },
                 enabled = title.trim().length >= 2,

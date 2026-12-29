@@ -24,6 +24,11 @@ private const val MAX_LIVE_EVENTS = 400L
 private const val MAX_LIVE_MESSAGES = 120L
 private const val MAX_VOICE_PACKETS = 20L
 
+data class LiveMatchCreateResult(
+    val matchId: String,
+    val warning: String? = null,
+)
+
 class LiveMatchRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -182,6 +187,42 @@ class LiveMatchRepository(
         )
     }
 
+    fun observeExtraTeams(matchId: String): Flow<List<LiveExtraTeam>> = flow {
+        val path = "live_matches/$matchId/extra_teams"
+        emitAll(
+            db.collection("live_matches").document(matchId)
+                .collection("extra_teams")
+                .limit(4L)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(LiveExtraTeam::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.teamKey }
+                }
+                .catch { err ->
+                    logStreamError(err, OperationType.LIST, path)
+                    throw err
+                },
+        )
+    }
+
+    fun observeAudience(matchId: String): Flow<List<LiveAudienceMember>> = flow {
+        val path = "live_matches/$matchId/audience"
+        emitAll(
+            db.collection("live_matches").document(matchId)
+                .collection("audience")
+                .limit(200L)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(LiveAudienceMember::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.lastSeenAtMs }
+                }
+                .catch { err ->
+                    logStreamError(err, OperationType.LIST, path)
+                    throw err
+                },
+        )
+    }
+
     suspend fun findMatchByCode(rawCode: String): Result<LiveMatch?> = runCatching {
         requireUserId()
         val code = rawCode.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
@@ -225,15 +266,27 @@ class LiveMatchRepository(
         roundName: String,
         teamAName: String,
         teamBName: String,
+        teamCName: String = "فريق الأبطال",
+        teamDName: String = "فريق العباقرة",
+        teamCount: Int = 2,
+        maxPlayersPerTeam: Int = 5,
+        maxSpectators: Int = 100,
+        audienceEnabled: Boolean = true,
+        audienceChatEnabled: Boolean = true,
         timerSecondsPerQuestion: Long,
         stealAllowed: Boolean,
         preloadStarterPack: Boolean,
-    ): Result<String> = runCatching {
+    ): Result<LiveMatchCreateResult> = runCatching {
         val uid = requireUserId()
         val cleanTitle = title.trim()
         if (cleanTitle.length < 2) throw IllegalArgumentException("عنوان المسابقة يجب أن يكون حرفين على الأقل.")
         val cleanTeamA = teamAName.trim().ifBlank { "الفريق الأول" }.take(60)
         val cleanTeamB = teamBName.trim().ifBlank { "الفريق الثاني" }.take(60)
+        val cleanTeamC = teamCName.trim().ifBlank { "الفريق الثالث" }.take(60)
+        val cleanTeamD = teamDName.trim().ifBlank { "الفريق الرابع" }.take(60)
+        val safeTeamCount = teamCount.coerceIn(2, 4)
+        val safeMaxPlayers = maxPlayersPerTeam.coerceIn(1, 15)
+        val safeMaxSpectators = maxSpectators.coerceIn(0, 200)
         val cleanHost = hostName.trim().ifBlank { "المالك" }.take(80)
         val timer = timerSecondsPerQuestion.coerceIn(5L, 180L)
         val docRef = db.collection("live_matches").document()
@@ -298,6 +351,15 @@ class LiveMatchRepository(
             "activeSpeakerLevel" to 0L,
             "activeSpeakerUpdatedAtMs" to now,
             "questionOpenedAtMs" to 0L,
+            "teamCount" to safeTeamCount.toLong(),
+            "maxPlayersPerTeam" to safeMaxPlayers.toLong(),
+            "maxSpectators" to safeMaxSpectators.toLong(),
+            "audienceEnabled" to (audienceEnabled && safeMaxSpectators > 0),
+            "audienceChatEnabled" to audienceChatEnabled,
+            "audiencePollActive" to false,
+            "audiencePollQuestionIndex" to -1L,
+            "eliminatedOptions" to emptyList<Long>(),
+            "doublePointsActive" to false,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
         )
@@ -307,62 +369,146 @@ class LiveMatchRepository(
             "visibility" to safeVisibility,
             "createdAt" to FieldValue.serverTimestamp(),
         )
+        val warnings = mutableListOf<String>()
+
+        // 1) Commit the primary match document FIRST and await server acknowledgment
+        // so an auxiliary doc snag or code collision can NEVER roll back / wipe the room.
         withAuthRetry {
-            val batch = db.batch()
-            batch.set(docRef, data)
-            batch.set(codeRef, codeData)
-            batch.commit().await()
+            docRef.set(data).await()
         }
+
+        // 2) Best-effort room code lookup doc (never destroys the created match on collision).
+        runCatching {
+            withAuthRetry {
+                codeRef.set(codeData).await()
+            }
+        }.onFailure { err ->
+            logStreamError(err, OperationType.CREATE, "live_match_codes/$joinCode")
+            warnings.add("تعذر ربط كود الدخول السريع، لكن الغرفة محفوظة.")
+        }
+
+        // 3) Create extra teams (C/D) cleanly if requested.
+        if (safeTeamCount >= 3) {
+            runCatching {
+                withAuthRetry {
+                    val extraBatch = db.batch()
+                    extraBatch.set(docRef.collection("extra_teams").document("C"), extraTeamInitData("C", cleanTeamC))
+                    if (safeTeamCount >= 4) {
+                        extraBatch.set(docRef.collection("extra_teams").document("D"), extraTeamInitData("D", cleanTeamD))
+                    }
+                    extraBatch.commit().await()
+                }
+            }.onFailure { err ->
+                logStreamError(err, OperationType.CREATE, "live_matches/${docRef.id}/extra_teams")
+                warnings.add("تعذر تجهيز الفرق الإضافية حالياً — يمكنك تفعيلها من إعدادات السعة.")
+            }
+        }
+
+        // 4) Optional starter question pack — surface error instead of swallowing it.
         if (preloadStarterPack) {
             addQuestionsBatch(docRef.id, AbaqiraQuestionBank.starterPack, startOrder = 0L)
+                .onFailure { err ->
+                    logStreamError(err, OperationType.CREATE, "live_matches/${docRef.id}/questions")
+                    warnings.add("تم إنشاء الغرفة لكن تعذر تحميل حزمة الأسئلة الجاهزة — يمكنك إضافتها يدوياً.")
+                }
         }
-        docRef.id
+
+        LiveMatchCreateResult(
+            matchId = docRef.id,
+            warning = warnings.firstOrNull(),
+        )
     }.onFailure { err ->
         if (err is CancellationException) throw err
         if (err is Exception) handleFirestoreError(err, OperationType.CREATE, "live_matches")
     }
+
+    private fun extraTeamInitData(teamKey: String, teamName: String): HashMap<String, Any> = hashMapOf(
+        "teamKey" to teamKey,
+        "teamName" to teamName.take(60),
+        "captainId" to "",
+        "captainName" to "",
+        "memberUids" to emptyList<String>(),
+        "memberNames" to emptyList<String>(),
+        "score" to 0L,
+        "correct" to 0L,
+        "answered" to 0L,
+        "streak" to 0L,
+        "avgMs" to 0L,
+        "selectedOption" to -1L,
+        "answerTimeMs" to 0L,
+        "updatedAt" to FieldValue.serverTimestamp(),
+    )
 
     suspend fun joinTeam(matchId: String, team: String, displayName: String): Result<Unit> = runCatching {
         val uid = requireUserId()
         val cleanName = displayName.trim().ifBlank { "طالب" }.take(80)
         val docRef = db.collection("live_matches").document(matchId)
         withAuthRetry {
-            db.runTransaction { tx ->
-                val snap = tx.get(docRef)
-                val match = snap.toObject(LiveMatch::class.java)
-                    ?: throw IllegalStateException("المسابقة غير موجودة.")
-                if (uid in match.teamAMemberUids || uid in match.teamBMemberUids) {
-                    return@runTransaction
-                }
-                if (match.statusEnum != LiveMatchStatus.LOBBY && !match.allowLateJoin) {
-                    throw IllegalStateException("الانضمام مغلق الآن من المالك.")
-                }
-                if (team == "A") {
-                    if (match.teamAMemberUids.size >= 10) throw IllegalStateException("اكتمل عدد أعضاء الفريق الأول.")
+            if (team == "C" || team == "D") {
+                val extraRef = docRef.collection("extra_teams").document(team)
+                db.runTransaction { tx ->
+                    val match = tx.get(docRef).toObject(LiveMatch::class.java)
+                        ?: throw IllegalStateException("المسابقة غير موجودة.")
+                    if (uid in match.teamAMemberUids || uid in match.teamBMemberUids) return@runTransaction
+                    if (match.statusEnum != LiveMatchStatus.LOBBY && !match.allowLateJoin) {
+                        throw IllegalStateException("الانضمام مغلق الآن من المالك.")
+                    }
+                    val extra = tx.get(extraRef).toObject(LiveExtraTeam::class.java)
+                        ?: throw IllegalStateException("هذا الفريق غير مفعّل في هذه المسابقة.")
+                    if (uid in extra.memberUids) return@runTransaction
+                    if (extra.memberUids.size >= match.safeMaxPlayersPerTeam) {
+                        throw IllegalStateException("اكتمل عدد أعضاء ${extra.teamName} (${match.safeMaxPlayersPerTeam}).")
+                    }
                     val updates = mutableMapOf<String, Any>(
-                        "teamAMemberUids" to (match.teamAMemberUids + uid),
-                        "teamAMemberNames" to (match.teamAMemberNames + cleanName),
+                        "memberUids" to (extra.memberUids + uid),
+                        "memberNames" to (extra.memberNames + cleanName),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
-                    if (match.teamACaptainId.isBlank()) {
-                        updates["teamACaptainId"] = uid
-                        updates["teamACaptainName"] = cleanName
+                    if (extra.captainId.isBlank()) {
+                        updates["captainId"] = uid
+                        updates["captainName"] = cleanName
                     }
-                    tx.update(docRef, updates)
-                } else {
-                    if (match.teamBMemberUids.size >= 10) throw IllegalStateException("اكتمل عدد أعضاء الفريق الثاني.")
-                    val updates = mutableMapOf<String, Any>(
-                        "teamBMemberUids" to (match.teamBMemberUids + uid),
-                        "teamBMemberNames" to (match.teamBMemberNames + cleanName),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                    if (match.teamBCaptainId.isBlank()) {
-                        updates["teamBCaptainId"] = uid
-                        updates["teamBCaptainName"] = cleanName
+                    tx.update(extraRef, updates)
+                }.await()
+            } else {
+                db.runTransaction { tx ->
+                    val snap = tx.get(docRef)
+                    val match = snap.toObject(LiveMatch::class.java)
+                        ?: throw IllegalStateException("المسابقة غير موجودة.")
+                    if (uid in match.teamAMemberUids || uid in match.teamBMemberUids) {
+                        return@runTransaction
                     }
-                    tx.update(docRef, updates)
-                }
-            }.await()
+                    if (match.statusEnum != LiveMatchStatus.LOBBY && !match.allowLateJoin) {
+                        throw IllegalStateException("الانضمام مغلق الآن من المالك.")
+                    }
+                    val maxPlayers = match.safeMaxPlayersPerTeam
+                    if (team == "A") {
+                        if (match.teamAMemberUids.size >= maxPlayers) throw IllegalStateException("اكتمل عدد أعضاء الفريق الأول ($maxPlayers).")
+                        val updates = mutableMapOf<String, Any>(
+                            "teamAMemberUids" to (match.teamAMemberUids + uid),
+                            "teamAMemberNames" to (match.teamAMemberNames + cleanName),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                        if (match.teamACaptainId.isBlank()) {
+                            updates["teamACaptainId"] = uid
+                            updates["teamACaptainName"] = cleanName
+                        }
+                        tx.update(docRef, updates)
+                    } else {
+                        if (match.teamBMemberUids.size >= maxPlayers) throw IllegalStateException("اكتمل عدد أعضاء الفريق الثاني ($maxPlayers).")
+                        val updates = mutableMapOf<String, Any>(
+                            "teamBMemberUids" to (match.teamBMemberUids + uid),
+                            "teamBMemberNames" to (match.teamBMemberNames + cleanName),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                        if (match.teamBCaptainId.isBlank()) {
+                            updates["teamBCaptainId"] = uid
+                            updates["teamBCaptainName"] = cleanName
+                        }
+                        tx.update(docRef, updates)
+                    }
+                }.await()
+            }
         }
         Unit
     }.onFailure { err ->
@@ -384,9 +530,7 @@ class LiveMatchRepository(
                 val idxB = match.teamBMemberUids.indexOf(uid)
                 if (idxA >= 0) {
                     val newUids = match.teamAMemberUids.toMutableList().apply { removeAt(idxA) }
-                    val newNames = match.teamAMemberNames.toMutableList().apply {
-                        if (idxA < size) removeAt(idxA)
-                    }
+                    val newNames = match.teamAMemberNames.toMutableList().apply { if (idxA < size) removeAt(idxA) }
                     while (newNames.size < newUids.size) newNames.add("طالب")
                     while (newNames.size > newUids.size) newNames.removeAt(newNames.lastIndex)
                     val updates = mutableMapOf<String, Any>(
@@ -399,11 +543,11 @@ class LiveMatchRepository(
                         updates["teamACaptainName"] = newNames.firstOrNull().orEmpty()
                     }
                     tx.update(docRef, updates)
-                } else if (idxB >= 0) {
+                    return@runTransaction
+                }
+                if (idxB >= 0) {
                     val newUids = match.teamBMemberUids.toMutableList().apply { removeAt(idxB) }
-                    val newNames = match.teamBMemberNames.toMutableList().apply {
-                        if (idxB < size) removeAt(idxB)
-                    }
+                    val newNames = match.teamBMemberNames.toMutableList().apply { if (idxB < size) removeAt(idxB) }
                     while (newNames.size < newUids.size) newNames.add("طالب")
                     while (newNames.size > newUids.size) newNames.removeAt(newNames.lastIndex)
                     val updates = mutableMapOf<String, Any>(
@@ -416,6 +560,30 @@ class LiveMatchRepository(
                         updates["teamBCaptainName"] = newNames.firstOrNull().orEmpty()
                     }
                     tx.update(docRef, updates)
+                    return@runTransaction
+                }
+                for (teamKey in listOf("C", "D")) {
+                    val extraRef = docRef.collection("extra_teams").document(teamKey)
+                    val extraSnap = tx.get(extraRef)
+                    val extra = extraSnap.toObject(LiveExtraTeam::class.java) ?: continue
+                    val idx = extra.memberUids.indexOf(uid)
+                    if (idx >= 0) {
+                        val newUids = extra.memberUids.toMutableList().apply { removeAt(idx) }
+                        val newNames = extra.memberNames.toMutableList().apply { if (idx < size) removeAt(idx) }
+                        while (newNames.size < newUids.size) newNames.add("طالب")
+                        while (newNames.size > newUids.size) newNames.removeAt(newNames.lastIndex)
+                        val updates = mutableMapOf<String, Any>(
+                            "memberUids" to newUids,
+                            "memberNames" to newNames,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                        if (extra.captainId == uid) {
+                            updates["captainId"] = newUids.firstOrNull().orEmpty()
+                            updates["captainName"] = newNames.firstOrNull().orEmpty()
+                        }
+                        tx.update(extraRef, updates)
+                        break
+                    }
                 }
             }.await()
         }
@@ -432,7 +600,36 @@ class LiveMatchRepository(
             db.runTransaction { tx ->
                 val match = tx.get(docRef).toObject(LiveMatch::class.java)
                     ?: throw IllegalStateException("المسابقة غير موجودة.")
-                if (team == "A") {
+                if (team == "C" || team == "D") {
+                    val extraRef = docRef.collection("extra_teams").document(team)
+                    val extra = tx.get(extraRef).toObject(LiveExtraTeam::class.java) ?: return@runTransaction
+                    val idx = extra.memberUids.indexOf(targetUid)
+                    if (idx < 0) return@runTransaction
+                    val newUids = extra.memberUids.toMutableList().apply { removeAt(idx) }
+                    val newNames = extra.memberNames.toMutableList().apply { if (idx < size) removeAt(idx) }
+                    while (newNames.size < newUids.size) newNames.add("طالب")
+                    while (newNames.size > newUids.size) newNames.removeAt(newNames.lastIndex)
+                    val updates = mutableMapOf<String, Any>(
+                        "memberUids" to newUids,
+                        "memberNames" to newNames,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (extra.captainId == targetUid) {
+                        updates["captainId"] = newUids.firstOrNull().orEmpty()
+                        updates["captainName"] = newNames.firstOrNull().orEmpty()
+                    }
+                    tx.update(extraRef, updates)
+                    val matchUpdates = mutableMapOf<String, Any>(
+                        "mutedUids" to (match.mutedUids - targetUid),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (match.buzzedByUid == targetUid) {
+                        matchUpdates["buzzedTeam"] = "NONE"
+                        matchUpdates["buzzedByUid"] = ""
+                        matchUpdates["buzzedByName"] = ""
+                    }
+                    tx.update(docRef, matchUpdates)
+                } else if (team == "A") {
                     val idx = match.teamAMemberUids.indexOf(targetUid)
                     if (idx < 0) return@runTransaction
                     val newUids = match.teamAMemberUids.toMutableList().apply { removeAt(idx) }
@@ -487,13 +684,86 @@ class LiveMatchRepository(
         if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId")
     }
 
+    suspend fun hostPromoteAudienceToTeam(
+        matchId: String,
+        targetUid: String,
+        targetName: String,
+        team: String,
+    ): Result<Unit> = runCatching {
+        requireUserId()
+        val cleanName = targetName.trim().ifBlank { "طالب" }.take(80)
+        val docRef = db.collection("live_matches").document(matchId)
+        withAuthRetry {
+            db.runTransaction { tx ->
+                val match = tx.get(docRef).toObject(LiveMatch::class.java)
+                    ?: throw IllegalStateException("المسابقة غير موجودة.")
+                if (team == "C" || team == "D") {
+                    val extraRef = docRef.collection("extra_teams").document(team)
+                    val extra = tx.get(extraRef).toObject(LiveExtraTeam::class.java)
+                        ?: throw IllegalStateException("هذا الفريق غير مفعّل.")
+                    if (targetUid in extra.memberUids) return@runTransaction
+                    if (extra.memberUids.size >= match.safeMaxPlayersPerTeam) {
+                        throw IllegalStateException("اكتمل عدد أعضاء ${extra.teamName}.")
+                    }
+                    val updates = mutableMapOf<String, Any>(
+                        "memberUids" to (extra.memberUids + targetUid),
+                        "memberNames" to (extra.memberNames + cleanName),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (extra.captainId.isBlank()) {
+                        updates["captainId"] = targetUid
+                        updates["captainName"] = cleanName
+                    }
+                    tx.update(extraRef, updates)
+                } else if (team == "A") {
+                    if (targetUid in match.teamAMemberUids) return@runTransaction
+                    if (match.teamAMemberUids.size >= match.safeMaxPlayersPerTeam) {
+                        throw IllegalStateException("اكتمل عدد أعضاء ${match.teamAName}.")
+                    }
+                    val updates = mutableMapOf<String, Any>(
+                        "teamAMemberUids" to (match.teamAMemberUids + targetUid),
+                        "teamAMemberNames" to (match.teamAMemberNames + cleanName),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (match.teamACaptainId.isBlank()) {
+                        updates["teamACaptainId"] = targetUid
+                        updates["teamACaptainName"] = cleanName
+                    }
+                    tx.update(docRef, updates)
+                } else {
+                    if (targetUid in match.teamBMemberUids) return@runTransaction
+                    if (match.teamBMemberUids.size >= match.safeMaxPlayersPerTeam) {
+                        throw IllegalStateException("اكتمل عدد أعضاء ${match.teamBName}.")
+                    }
+                    val updates = mutableMapOf<String, Any>(
+                        "teamBMemberUids" to (match.teamBMemberUids + targetUid),
+                        "teamBMemberNames" to (match.teamBMemberNames + cleanName),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (match.teamBCaptainId.isBlank()) {
+                        updates["teamBCaptainId"] = targetUid
+                        updates["teamBCaptainName"] = cleanName
+                    }
+                    tx.update(docRef, updates)
+                }
+            }.await()
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId")
+    }
+
     suspend fun hostRenameTeamsAndRound(
         matchId: String,
         teamAName: String,
         teamBName: String,
         roundName: String,
+        teamCName: String? = null,
+        teamDName: String? = null,
     ): Result<Unit> = runCatching {
         requireUserId()
+        val mRef = db.collection("live_matches").document(matchId)
         val updates = mapOf<String, Any>(
             "teamAName" to teamAName.trim().ifBlank { "الفريق الأول" }.take(60),
             "teamBName" to teamBName.trim().ifBlank { "الفريق الثاني" }.take(60),
@@ -501,7 +771,59 @@ class LiveMatchRepository(
             "updatedAt" to FieldValue.serverTimestamp(),
         )
         withAuthRetry {
-            db.collection("live_matches").document(matchId).update(updates).await()
+            val batch = db.batch()
+            batch.update(mRef, updates)
+            if (!teamCName.isNullOrBlank()) {
+                batch.update(mRef.collection("extra_teams").document("C"), mapOf("teamName" to teamCName.trim().take(60), "updatedAt" to FieldValue.serverTimestamp()))
+            }
+            if (!teamDName.isNullOrBlank()) {
+                batch.update(mRef.collection("extra_teams").document("D"), mapOf("teamName" to teamDName.trim().take(60), "updatedAt" to FieldValue.serverTimestamp()))
+            }
+            batch.commit().await()
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId")
+    }
+
+    suspend fun hostUpdateRoomCapacity(
+        matchId: String,
+        teamCount: Int,
+        maxPlayersPerTeam: Int,
+        maxSpectators: Int,
+        audienceEnabled: Boolean,
+        audienceChatEnabled: Boolean,
+    ): Result<Unit> = runCatching {
+        requireUserId()
+        val safeTeamCount = teamCount.coerceIn(2, 4)
+        val safeMaxPlayers = maxPlayersPerTeam.coerceIn(1, 15)
+        val safeMaxSpec = maxSpectators.coerceIn(0, 200)
+        val mRef = db.collection("live_matches").document(matchId)
+        withAuthRetry {
+            val cRef = mRef.collection("extra_teams").document("C")
+            val dRef = mRef.collection("extra_teams").document("D")
+            val cExists = if (safeTeamCount >= 3) runCatching { cRef.get().await().exists() }.getOrDefault(false) else true
+            val dExists = if (safeTeamCount >= 4) runCatching { dRef.get().await().exists() }.getOrDefault(false) else true
+            val batch = db.batch()
+            batch.update(
+                mRef,
+                mapOf(
+                    "teamCount" to safeTeamCount.toLong(),
+                    "maxPlayersPerTeam" to safeMaxPlayers.toLong(),
+                    "maxSpectators" to safeMaxSpec.toLong(),
+                    "audienceEnabled" to (audienceEnabled && safeMaxSpec > 0),
+                    "audienceChatEnabled" to audienceChatEnabled,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            if (safeTeamCount >= 3 && !cExists) {
+                batch.set(cRef, extraTeamInitData("C", "فريق الأبطال"))
+            }
+            if (safeTeamCount >= 4 && !dExists) {
+                batch.set(dRef, extraTeamInitData("D", "فريق العباقرة"))
+            }
+            batch.commit().await()
         }
         Unit
     }.onFailure { err ->
@@ -523,9 +845,17 @@ class LiveMatchRepository(
                 if (!match.buzzerOpen || match.buzzedTeam != "NONE") {
                     throw IllegalStateException("فريق آخر ضغط البازر قبلك!")
                 }
-                val validTeam = match.teamOfUser(uid)
-                if (validTeam != "A" && validTeam != "B") {
-                    throw IllegalStateException("انضم إلى أحد الفريقين أولاً للضغط على البازر.")
+                val validTeam = when {
+                    uid in match.teamAMemberUids -> "A"
+                    uid in match.teamBMemberUids -> "B"
+                    team == "C" || team == "D" -> {
+                        val extra = tx.get(docRef.collection("extra_teams").document(team)).toObject(LiveExtraTeam::class.java)
+                        if (extra != null && uid in extra.memberUids) team else "NONE"
+                    }
+                    else -> "NONE"
+                }
+                if (validTeam == "NONE") {
+                    throw IllegalStateException("انضم إلى أحد الفرق أولاً للضغط على البازر.")
                 }
                 tx.update(
                     docRef,
@@ -549,16 +879,29 @@ class LiveMatchRepository(
     suspend fun submitTeamOption(matchId: String, team: String, optionIndex: Int, questionOpenedAtMs: Long): Result<Unit> = runCatching {
         requireUserId()
         val elapsed = if (questionOpenedAtMs > 0L) (System.currentTimeMillis() - questionOpenedAtMs).coerceIn(0L, 600_000L) else 0L
-        val fieldOpt = if (team == "A") "teamASelectedOption" else "teamBSelectedOption"
-        val fieldTime = if (team == "A") "teamAAnswerTimeMs" else "teamBAnswerTimeMs"
+        val opt = optionIndex.toLong().coerceIn(0L, 3L)
         withAuthRetry {
-            db.collection("live_matches").document(matchId).update(
-                mapOf(
-                    fieldOpt to optionIndex.toLong().coerceIn(0L, 3L),
-                    fieldTime to elapsed,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+            if (team == "C" || team == "D") {
+                db.collection("live_matches").document(matchId)
+                    .collection("extra_teams").document(team)
+                    .update(
+                        mapOf(
+                            "selectedOption" to opt,
+                            "answerTimeMs" to elapsed,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+            } else {
+                val fieldOpt = if (team == "A") "teamASelectedOption" else "teamBSelectedOption"
+                val fieldTime = if (team == "A") "teamAAnswerTimeMs" else "teamBAnswerTimeMs"
+                db.collection("live_matches").document(matchId).update(
+                    mapOf(
+                        fieldOpt to opt,
+                        fieldTime to elapsed,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
         }
         Unit
     }.onFailure { err ->
@@ -593,6 +936,9 @@ class LiveMatchRepository(
             "teamBSelectedOption" to -1L,
             "teamAAnswerTimeMs" to 0L,
             "teamBAnswerTimeMs" to 0L,
+            "eliminatedOptions" to emptyList<Long>(),
+            "audiencePollActive" to false,
+            "audiencePollQuestionIndex" to -1L,
             "questionOpenedAtMs" to now,
             "updatedAt" to FieldValue.serverTimestamp(),
         )
@@ -600,7 +946,17 @@ class LiveMatchRepository(
             updates["roundName"] = roundName.trim().take(80)
         }
         withAuthRetry {
-            db.collection("live_matches").document(matchId).update(updates).await()
+            val mRef = db.collection("live_matches").document(matchId)
+            val extras = runCatching { mRef.collection("extra_teams").get().await().documents }.getOrDefault(emptyList())
+            val batch = db.batch()
+            batch.update(mRef, updates)
+            extras.forEach { doc ->
+                batch.update(
+                    doc.reference,
+                    mapOf("selectedOption" to -1L, "answerTimeMs" to 0L, "updatedAt" to FieldValue.serverTimestamp()),
+                )
+            }
+            batch.commit().await()
         }
         Unit
     }.onFailure { err ->
@@ -730,7 +1086,7 @@ class LiveMatchRepository(
         requireUserId()
         val matchRef = db.collection("live_matches").document(matchId)
         val eventRef = matchRef.collection("events").document()
-        val clampedDelta = pointsDelta.coerceIn(-500L, 500L)
+        val clampedDelta = pointsDelta.coerceIn(-1000L, 1000L)
         withAuthRetry {
             db.runTransaction { tx ->
                 val match = tx.get(matchRef).toObject(LiveMatch::class.java)
@@ -738,7 +1094,30 @@ class LiveMatchRepository(
                 val updates = mutableMapOf<String, Any>(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                if (team == "A") {
+                var eventTeamName = match.teamAName
+                if (team == "C" || team == "D") {
+                    val extraRef = matchRef.collection("extra_teams").document(team)
+                    val extra = tx.get(extraRef).toObject(LiveExtraTeam::class.java)
+                        ?: throw IllegalStateException("الفريق غير موجود.")
+                    eventTeamName = extra.teamName
+                    val newAns = extra.answered + 1L
+                    val newCor = extra.correct + if (correct) 1L else 0L
+                    val newStreak = if (correct) extra.streak + 1L else 0L
+                    val prevTotalMs = extra.avgMs * extra.answered
+                    val nextAvg = if (responseMs > 0L) ((prevTotalMs + responseMs) / newAns).coerceIn(0L, 600_000L) else extra.avgMs
+                    tx.update(
+                        extraRef,
+                        mapOf(
+                            "score" to (extra.score + clampedDelta).coerceIn(-5000L, 100_000L),
+                            "answered" to newAns.coerceIn(0L, 500L),
+                            "correct" to newCor.coerceIn(0L, 500L),
+                            "streak" to newStreak.coerceIn(0L, 500L),
+                            "avgMs" to nextAvg,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                } else if (team == "A") {
+                    eventTeamName = match.teamAName
                     val newAns = match.teamAAnswered + 1L
                     val newCor = match.teamACorrect + if (correct) 1L else 0L
                     val newStreak = if (correct) match.teamAStreak + 1L else 0L
@@ -750,6 +1129,7 @@ class LiveMatchRepository(
                     updates["teamAStreak"] = newStreak.coerceIn(0L, 500L)
                     updates["teamAAvgMs"] = nextAvg
                 } else {
+                    eventTeamName = match.teamBName
                     val newAns = match.teamBAnswered + 1L
                     val newCor = match.teamBCorrect + if (correct) 1L else 0L
                     val newStreak = if (correct) match.teamBStreak + 1L else 0L
@@ -766,6 +1146,7 @@ class LiveMatchRepository(
                     updates["timerRunning"] = false
                     updates["buzzerOpen"] = false
                     updates["timerEndsAtMs"] = 0L
+                    updates["audiencePollActive"] = false
                 }
                 tx.update(matchRef, updates)
                 val eventData = hashMapOf<String, Any>(
@@ -774,9 +1155,9 @@ class LiveMatchRepository(
                     "questionIndex" to match.currentQuestionIndex.coerceAtLeast(0L),
                     "category" to (question?.category ?: "معلومات عامة").take(60),
                     "difficulty" to (question?.difficulty ?: LiveDifficulty.MEDIUM.name),
-                    "team" to if (team == "B") "B" else "A",
+                    "team" to if (team in listOf("A", "B", "C", "D")) team else "A",
                     "userId" to userId.take(128),
-                    "userName" to userName.ifBlank { if (team == "B") match.teamBName else match.teamAName }.take(80),
+                    "userName" to userName.ifBlank { eventTeamName }.take(80),
                     "correct" to correct,
                     "pointsDelta" to clampedDelta,
                     "responseMs" to responseMs.coerceIn(0L, 600_000L),
@@ -797,18 +1178,32 @@ class LiveMatchRepository(
         requireUserId()
         val matchRef = db.collection("live_matches").document(matchId)
         withAuthRetry {
-            db.runTransaction { tx ->
-                val match = tx.get(matchRef).toObject(LiveMatch::class.java) ?: return@runTransaction
-                val field = if (team == "A") "teamAScore" else "teamBScore"
-                val cur = if (team == "A") match.teamAScore else match.teamBScore
-                tx.update(
-                    matchRef,
-                    mapOf(
-                        field to (cur + delta).coerceIn(-5000L, 100_000L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-            }.await()
+            if (team == "C" || team == "D") {
+                val extraRef = matchRef.collection("extra_teams").document(team)
+                db.runTransaction { tx ->
+                    val extra = tx.get(extraRef).toObject(LiveExtraTeam::class.java) ?: return@runTransaction
+                    tx.update(
+                        extraRef,
+                        mapOf(
+                            "score" to (extra.score + delta).coerceIn(-5000L, 100_000L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }.await()
+            } else {
+                db.runTransaction { tx ->
+                    val match = tx.get(matchRef).toObject(LiveMatch::class.java) ?: return@runTransaction
+                    val field = if (team == "A") "teamAScore" else "teamBScore"
+                    val cur = if (team == "A") match.teamAScore else match.teamBScore
+                    tx.update(
+                        matchRef,
+                        mapOf(
+                            field to (cur + delta).coerceIn(-5000L, 100_000L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }.await()
+            }
         }
         Unit
     }.onFailure { err ->
@@ -830,13 +1225,12 @@ class LiveMatchRepository(
         if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId")
     }
 
-    suspend fun hostFinishMatch(matchId: String, match: LiveMatch): Result<Unit> = runCatching {
+    suspend fun hostFinishMatch(matchId: String, match: LiveMatch, extraTeams: List<LiveExtraTeam> = emptyList()): Result<Unit> = runCatching {
         requireUserId()
-        val winner = when {
-            match.teamAScore > match.teamBScore -> "A"
-            match.teamBScore > match.teamAScore -> "B"
-            else -> "DRAW"
-        }
+        val slots = match.allTeamSlots(extraTeams)
+        val topScore = slots.maxOfOrNull { it.score } ?: 0L
+        val leaders = slots.filter { it.score == topScore }
+        val winner = if (leaders.size == 1) leaders.first().key else "DRAW"
         withAuthRetry {
             db.collection("live_matches").document(matchId).update(
                 mapOf(
@@ -845,6 +1239,8 @@ class LiveMatchRepository(
                     "timerRunning" to false,
                     "buzzerOpen" to false,
                     "timerEndsAtMs" to 0L,
+                    "audiencePollActive" to false,
+                    "doublePointsActive" to false,
                     "winnerTeam" to winner,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
@@ -854,6 +1250,149 @@ class LiveMatchRepository(
     }.onFailure { err ->
         if (err is CancellationException) throw err
         if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId")
+    }
+
+    // --- Live Audience Presence, Cheering, Reactions & Ask-the-Audience Poll ---
+
+    suspend fun upsertAudiencePresence(matchId: String, displayName: String, cheeringTeam: String = "NONE"): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        val now = System.currentTimeMillis()
+        val ref = db.collection("live_matches").document(matchId).collection("audience").document(uid)
+        withAuthRetry {
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(mapOf("displayName" to displayName.trim().ifBlank { "مشاهد" }.take(80), "lastSeenAtMs" to now)).await()
+            } else {
+                ref.set(
+                    hashMapOf<String, Any>(
+                        "uid" to uid,
+                        "displayName" to displayName.trim().ifBlank { "مشاهد" }.take(80),
+                        "cheeringTeam" to cheeringTeam.takeIf { it in listOf("NONE", "A", "B", "C", "D") }.orEmpty().ifBlank { "NONE" },
+                        "reaction" to "",
+                        "reactionAtMs" to 0L,
+                        "pollQuestionIndex" to -1L,
+                        "pollOption" to -1L,
+                        "joinedAtMs" to now,
+                        "lastSeenAtMs" to now,
+                    ),
+                ).await()
+            }
+        }
+        Unit
+    }
+
+    suspend fun setAudienceCheeringTeam(matchId: String, displayName: String, teamKey: String): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        val safeTeam = if (teamKey in listOf("NONE", "A", "B", "C", "D")) teamKey else "NONE"
+        val now = System.currentTimeMillis()
+        val ref = db.collection("live_matches").document(matchId).collection("audience").document(uid)
+        withAuthRetry {
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(mapOf("cheeringTeam" to safeTeam, "lastSeenAtMs" to now)).await()
+            } else {
+                ref.set(
+                    hashMapOf<String, Any>(
+                        "uid" to uid,
+                        "displayName" to displayName.trim().ifBlank { "مشاهد" }.take(80),
+                        "cheeringTeam" to safeTeam,
+                        "reaction" to "",
+                        "reactionAtMs" to 0L,
+                        "pollQuestionIndex" to -1L,
+                        "pollOption" to -1L,
+                        "joinedAtMs" to now,
+                        "lastSeenAtMs" to now,
+                    ),
+                ).await()
+            }
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId/audience")
+    }
+
+    suspend fun sendAudienceReaction(matchId: String, displayName: String, reaction: AudienceReaction): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        val now = System.currentTimeMillis()
+        val ref = db.collection("live_matches").document(matchId).collection("audience").document(uid)
+        val snap = ref.get().await()
+        if (snap.exists()) {
+            ref.update(
+                mapOf(
+                    "reaction" to reaction.name,
+                    "reactionAtMs" to now,
+                    "lastSeenAtMs" to now,
+                ),
+            ).await()
+        } else {
+            ref.set(
+                hashMapOf<String, Any>(
+                    "uid" to uid,
+                    "displayName" to displayName.trim().ifBlank { "مشاهد" }.take(80),
+                    "cheeringTeam" to "NONE",
+                    "reaction" to reaction.name,
+                    "reactionAtMs" to now,
+                    "pollQuestionIndex" to -1L,
+                    "pollOption" to -1L,
+                    "joinedAtMs" to now,
+                    "lastSeenAtMs" to now,
+                ),
+            ).await()
+        }
+        Unit
+    }
+
+    suspend fun submitAudiencePollVote(matchId: String, displayName: String, questionIndex: Long, optionIndex: Int): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        val now = System.currentTimeMillis()
+        val safeOpt = optionIndex.toLong().coerceIn(0L, 3L)
+        val ref = db.collection("live_matches").document(matchId).collection("audience").document(uid)
+        withAuthRetry {
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "pollQuestionIndex" to questionIndex.coerceIn(0L, 500L),
+                        "pollOption" to safeOpt,
+                        "lastSeenAtMs" to now,
+                    ),
+                ).await()
+            } else {
+                ref.set(
+                    hashMapOf<String, Any>(
+                        "uid" to uid,
+                        "displayName" to displayName.trim().ifBlank { "مشاهد" }.take(80),
+                        "cheeringTeam" to "NONE",
+                        "reaction" to "",
+                        "reactionAtMs" to 0L,
+                        "pollQuestionIndex" to questionIndex.coerceIn(0L, 500L),
+                        "pollOption" to safeOpt,
+                        "joinedAtMs" to now,
+                        "lastSeenAtMs" to now,
+                    ),
+                ).await()
+            }
+        }
+        Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId/audience")
+    }
+
+    suspend fun hostKickAudience(matchId: String, viewerUid: String): Result<Unit> = runCatching {
+        requireUserId()
+        withAuthRetry {
+            db.collection("live_matches").document(matchId).collection("audience").document(viewerUid).delete().await()
+        }
+        Unit
+    }
+
+    suspend fun leaveAudience(matchId: String) {
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            db.collection("live_matches").document(matchId).collection("audience").document(uid).delete().await()
+        }
     }
 
     suspend fun updateActiveSpeaker(
@@ -953,6 +1492,15 @@ class LiveMatchRepository(
             "orderIndex" to orderIndex.coerceIn(0L, 500L),
             "createdAt" to FieldValue.serverTimestamp(),
         )
+        val cleanImageB64 = draft.imageBase64.trim()
+        if (cleanImageB64.isNotEmpty()) {
+            require(cleanImageB64.length <= 520_000) { "حجم صورة السؤال كبير جداً، اختر صورة أصغر." }
+            data["imageBase64"] = cleanImageB64
+        }
+        val cleanImageUrl = draft.imageUrl.trim()
+        if (cleanImageUrl.startsWith("https://") || cleanImageUrl.startsWith("http://")) {
+            data["imageUrl"] = cleanImageUrl.take(800)
+        }
         withAuthRetry {
             val batch = db.batch()
             batch.set(qRef, data)
@@ -992,6 +1540,14 @@ class LiveMatchRepository(
                     "orderIndex" to (startOrder + idx).coerceIn(0L, 500L),
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
+                val cleanImageB64 = draft.imageBase64.trim()
+                if (cleanImageB64.isNotEmpty() && cleanImageB64.length <= 520_000) {
+                    data["imageBase64"] = cleanImageB64
+                }
+                val cleanImageUrl = draft.imageUrl.trim()
+                if (cleanImageUrl.startsWith("https://") || cleanImageUrl.startsWith("http://")) {
+                    data["imageUrl"] = cleanImageUrl.take(800)
+                }
                 batch.set(qCol.document(), data)
             }
             batch.update(mRef, mapOf("questionCount" to FieldValue.increment(limited.size.toLong()), "updatedAt" to FieldValue.serverTimestamp()))
@@ -1047,7 +1603,7 @@ class LiveMatchRepository(
         val mRef = db.collection("live_matches").document(matchId)
         withAuthRetry {
             val joinCode = runCatching { mRef.get().await().getString("joinCode").orEmpty() }.getOrDefault("")
-            val subCollections = listOf("questions", "voice_packets", "events", "messages")
+            val subCollections = listOf("questions", "voice_packets", "events", "messages", "extra_teams", "audience")
             for (sub in subCollections) {
                 while (true) {
                     val snap = mRef.collection(sub).limit(200).get().await()

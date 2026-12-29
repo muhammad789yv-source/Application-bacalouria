@@ -475,8 +475,12 @@ data class CompetitionQuestion(
     val explanation: String = "",
     val points: Long = 10L,
     val orderIndex: Long = 0L,
+    val imageBase64: String = "",
+    val imageUrl: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
-)
+) {
+    val hasHeaderImage: Boolean get() = imageBase64.isNotBlank() || imageUrl.isNotBlank()
+}
 
 @Keep
 @IgnoreExtraProperties

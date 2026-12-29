@@ -75,6 +75,20 @@ enum class LiveDifficulty(val labelAr: String, val defaultPoints: Long) {
     }
 }
 
+enum class AudienceReaction(val emoji: String, val labelAr: String) {
+    CLAP("👏", "تصفيق"),
+    FIRE("🔥", "حماس"),
+    HEART("❤️", "إعجاب"),
+    BRAIN("🧠", "عبقري"),
+    TROPHY("🏆", "بطل"),
+    WOW("😮", "واو");
+
+    companion object {
+        fun fromRaw(raw: String): AudienceReaction? =
+            entries.firstOrNull { it.name == raw }
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class LiveMatch(
@@ -136,6 +150,16 @@ data class LiveMatch(
     val activeSpeakerLevel: Long = 0L,
     val activeSpeakerUpdatedAtMs: Long = 0L,
     val questionOpenedAtMs: Long = 0L,
+    // Audience & flexible team/capacity configuration (all safely defaulted for legacy docs)
+    val teamCount: Long = 2L,
+    val maxPlayersPerTeam: Long = 5L,
+    val maxSpectators: Long = 100L,
+    val audienceEnabled: Boolean = true,
+    val audienceChatEnabled: Boolean = true,
+    val audiencePollActive: Boolean = false,
+    val audiencePollQuestionIndex: Long = -1L,
+    val eliminatedOptions: List<Long> = emptyList(),
+    val doublePointsActive: Boolean = false,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null,
 ) {
@@ -143,25 +167,144 @@ data class LiveMatch(
     val statusEnum: LiveMatchStatus get() = LiveMatchStatus.fromRaw(status)
     val phaseEnum: LiveMatchPhase get() = LiveMatchPhase.fromRaw(phase)
     val voiceModeEnum: LiveVoiceMode get() = LiveVoiceMode.fromRaw(voiceMode)
+    val safeTeamCount: Int get() = teamCount.toInt().coerceIn(2, 4)
+    val safeMaxPlayersPerTeam: Int get() = maxPlayersPerTeam.toInt().coerceIn(1, 15)
+    val safeMaxSpectators: Int get() = maxSpectators.toInt().coerceIn(0, 200)
 
-    fun teamOfUser(uid: String): String = when {
+    fun teamOfUser(uid: String, extraTeams: List<LiveExtraTeam> = emptyList()): String = when {
         uid in teamAMemberUids -> "A"
         uid in teamBMemberUids -> "B"
-        else -> "NONE"
+        else -> extraTeams.firstOrNull { uid in it.memberUids }?.teamKey ?: "NONE"
     }
 
-    fun canUserSpeak(uid: String, isAdmin: Boolean): Boolean {
+    fun allTeamSlots(extraTeams: List<LiveExtraTeam>): List<LiveTeamSlot> {
+        val out = mutableListOf(
+            LiveTeamSlot(
+                key = "A",
+                name = teamAName,
+                captainId = teamACaptainId,
+                captainName = teamACaptainName,
+                memberUids = teamAMemberUids,
+                memberNames = teamAMemberNames,
+                score = teamAScore,
+                correct = teamACorrect,
+                answered = teamAAnswered,
+                streak = teamAStreak,
+                avgMs = teamAAvgMs,
+                selectedOption = teamASelectedOption,
+                answerTimeMs = teamAAnswerTimeMs,
+            ),
+            LiveTeamSlot(
+                key = "B",
+                name = teamBName,
+                captainId = teamBCaptainId,
+                captainName = teamBCaptainName,
+                memberUids = teamBMemberUids,
+                memberNames = teamBMemberNames,
+                score = teamBScore,
+                correct = teamBCorrect,
+                answered = teamBAnswered,
+                streak = teamBStreak,
+                avgMs = teamBAvgMs,
+                selectedOption = teamBSelectedOption,
+                answerTimeMs = teamBAnswerTimeMs,
+            ),
+        )
+        if (safeTeamCount >= 3) {
+            extraTeams.firstOrNull { it.teamKey == "C" }?.let { c ->
+                out.add(c.toSlot())
+            }
+        }
+        if (safeTeamCount >= 4) {
+            extraTeams.firstOrNull { it.teamKey == "D" }?.let { d ->
+                out.add(d.toSlot())
+            }
+        }
+        return out
+    }
+
+    fun canUserSpeak(uid: String, isAdmin: Boolean, extraTeams: List<LiveExtraTeam> = emptyList()): Boolean {
         if (!voiceEnabled) return false
         if (isAdmin) return true
         if (uid in mutedUids) return false
+        val inExtra = extraTeams.any { uid in it.memberUids }
         return when (voiceModeEnum) {
             LiveVoiceMode.HOST_ONLY -> false
-            LiveVoiceMode.OPEN_STAGE -> uid in teamAMemberUids || uid in teamBMemberUids
+            LiveVoiceMode.OPEN_STAGE -> uid in teamAMemberUids || uid in teamBMemberUids || inExtra
             LiveVoiceMode.TEAM_A -> uid in teamAMemberUids
             LiveVoiceMode.TEAM_B -> uid in teamBMemberUids
             LiveVoiceMode.BUZZED_ONLY -> buzzedByUid == uid
         }
     }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class LiveExtraTeam(
+    @DocumentId val id: String = "",
+    val teamKey: String = "C",
+    val teamName: String = "الفريق الثالث",
+    val captainId: String = "",
+    val captainName: String = "",
+    val memberUids: List<String> = emptyList(),
+    val memberNames: List<String> = emptyList(),
+    val score: Long = 0L,
+    val correct: Long = 0L,
+    val answered: Long = 0L,
+    val streak: Long = 0L,
+    val avgMs: Long = 0L,
+    val selectedOption: Long = -1L,
+    val answerTimeMs: Long = 0L,
+    val updatedAt: Timestamp? = null,
+) {
+    fun toSlot(): LiveTeamSlot = LiveTeamSlot(
+        key = teamKey,
+        name = teamName,
+        captainId = captainId,
+        captainName = captainName,
+        memberUids = memberUids,
+        memberNames = memberNames,
+        score = score,
+        correct = correct,
+        answered = answered,
+        streak = streak,
+        avgMs = avgMs,
+        selectedOption = selectedOption,
+        answerTimeMs = answerTimeMs,
+    )
+}
+
+data class LiveTeamSlot(
+    val key: String,
+    val name: String,
+    val captainId: String,
+    val captainName: String,
+    val memberUids: List<String>,
+    val memberNames: List<String>,
+    val score: Long,
+    val correct: Long,
+    val answered: Long,
+    val streak: Long,
+    val avgMs: Long,
+    val selectedOption: Long,
+    val answerTimeMs: Long,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LiveAudienceMember(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val displayName: String = "مشاهد",
+    val cheeringTeam: String = "NONE",
+    val reaction: String = "",
+    val reactionAtMs: Long = 0L,
+    val pollQuestionIndex: Long = -1L,
+    val pollOption: Long = -1L,
+    val joinedAtMs: Long = 0L,
+    val lastSeenAtMs: Long = 0L,
+) {
+    val reactionEnum: AudienceReaction? get() = AudienceReaction.fromRaw(reaction)
 }
 
 @Keep
@@ -181,10 +324,13 @@ data class LiveMatchQuestion(
     val points: Long = 20L,
     val timeSeconds: Long = 30L,
     val orderIndex: Long = 0L,
+    val imageBase64: String = "",
+    val imageUrl: String = "",
     val createdAt: Timestamp? = null,
 ) {
     val typeEnum: LiveQuestionType get() = LiveQuestionType.fromRaw(questionType)
     val difficultyEnum: LiveDifficulty get() = LiveDifficulty.fromRaw(difficulty)
+    val hasHeaderImage: Boolean get() = imageBase64.isNotBlank() || imageUrl.isNotBlank()
 }
 
 @Keep
@@ -290,6 +436,8 @@ data class DraftLiveQuestion(
     val hint: String = "",
     val points: Long = difficulty.defaultPoints,
     val timeSeconds: Long = 30L,
+    val imageBase64: String = "",
+    val imageUrl: String = "",
 )
 
 object AbaqiraQuestionBank {

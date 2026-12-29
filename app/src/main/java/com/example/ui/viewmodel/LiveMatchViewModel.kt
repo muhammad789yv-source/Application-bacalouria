@@ -4,9 +4,12 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AbaqiraQuestionBank
+import com.example.data.AudienceReaction
 import com.example.data.CompetitionQuestion
 import com.example.data.DraftLiveQuestion
+import com.example.data.LiveAudienceMember
 import com.example.data.LiveDifficulty
+import com.example.data.LiveExtraTeam
 import com.example.data.LiveMatch
 import com.example.data.LiveMatchAnalytics
 import com.example.data.LiveMatchEvent
@@ -48,6 +51,13 @@ class LiveMatchViewModel(
     private val _activeMatchId = MutableStateFlow<String?>(null)
     val activeMatchId: StateFlow<String?> = _activeMatchId.asStateFlow()
 
+    private val _activeMatchRetryTrigger = MutableStateFlow(0)
+    private val _activeMatchError = MutableStateFlow<String?>(null)
+    val activeMatchError: StateFlow<String?> = _activeMatchError.asStateFlow()
+
+    private val _isLoadingActiveMatch = MutableStateFlow(false)
+    val isLoadingActiveMatch: StateFlow<Boolean> = _isLoadingActiveMatch.asStateFlow()
+
     private val _isCreating = MutableStateFlow(false)
     val isCreating: StateFlow<Boolean> = _isCreating.asStateFlow()
 
@@ -65,7 +75,15 @@ class LiveMatchViewModel(
         _matchesRetryTrigger.value += 1
     }
 
+    fun retryActiveMatch() {
+        _activeMatchError.value = null
+        _isLoadingActiveMatch.value = !_activeMatchId.value.isNullOrBlank()
+        _activeMatchRetryTrigger.value += 1
+    }
+
     fun selectMatch(matchId: String?) {
+        _activeMatchError.value = null
+        _isLoadingActiveMatch.value = !matchId.isNullOrBlank()
         _activeMatchId.value = matchId
     }
 
@@ -91,49 +109,101 @@ class LiveMatchViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val activeMatch: StateFlow<LiveMatch?> =
-        _activeMatchId
-            .flatMapLatest { id -> if (id.isNullOrBlank()) flowOf(null) else repository.observeMatch(id) }
-            .catch { err ->
-                val root = err.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "observeMatch error", root)
-                onNotify(friendlyArabicFirestoreError(root))
-                emit(null)
+        combine(_activeMatchId, _activeMatchRetryTrigger) { id, _ -> id }
+            .flatMapLatest { id ->
+                if (id.isNullOrBlank()) {
+                    _isLoadingActiveMatch.value = false
+                    _activeMatchError.value = null
+                    flowOf(null)
+                } else {
+                    _isLoadingActiveMatch.value = true
+                    _activeMatchError.value = null
+                    repository.observeMatch(id)
+                        .map { m ->
+                            _isLoadingActiveMatch.value = false
+                            if (m == null) {
+                                _activeMatchError.value = "تعذر العثور على غرفة المسابقة أو تم حذفها."
+                            } else {
+                                _activeMatchError.value = null
+                            }
+                            m
+                        }
+                        .catch { err ->
+                            val root = err.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "observeMatch error", root)
+                            val friendly = friendlyArabicFirestoreError(root)
+                            _isLoadingActiveMatch.value = false
+                            _activeMatchError.value = friendly
+                            onNotify(friendly)
+                            emit(null)
+                        }
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     val questions: StateFlow<List<LiveMatchQuestion>> =
-        _activeMatchId
-            .flatMapLatest { id -> if (id.isNullOrBlank()) flowOf(emptyList()) else repository.observeQuestions(id) }
-            .catch { err ->
-                Log.w(TAG, "observeQuestions error", err.unwrapFirestoreOrRethrow())
-                emit(emptyList())
+        combine(_activeMatchId, _activeMatchRetryTrigger) { id, _ -> id }
+            .flatMapLatest { id ->
+                if (id.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeQuestions(id).catch { err ->
+                    Log.w(TAG, "observeQuestions error", err.unwrapFirestoreOrRethrow())
+                    emit(emptyList())
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val events: StateFlow<List<LiveMatchEvent>> =
-        _activeMatchId
-            .flatMapLatest { id -> if (id.isNullOrBlank()) flowOf(emptyList()) else repository.observeEvents(id) }
-            .catch { err ->
-                Log.w(TAG, "observeEvents error", err.unwrapFirestoreOrRethrow())
-                emit(emptyList())
+        combine(_activeMatchId, _activeMatchRetryTrigger) { id, _ -> id }
+            .flatMapLatest { id ->
+                if (id.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeEvents(id).catch { err ->
+                    Log.w(TAG, "observeEvents error", err.unwrapFirestoreOrRethrow())
+                    emit(emptyList())
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val messages: StateFlow<List<LiveMatchMessage>> =
-        _activeMatchId
-            .flatMapLatest { id -> if (id.isNullOrBlank()) flowOf(emptyList()) else repository.observeMessages(id) }
-            .catch { err ->
-                Log.w(TAG, "observeMessages error", err.unwrapFirestoreOrRethrow())
-                emit(emptyList())
+        combine(_activeMatchId, _activeMatchRetryTrigger) { id, _ -> id }
+            .flatMapLatest { id ->
+                if (id.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeMessages(id).catch { err ->
+                    Log.w(TAG, "observeMessages error", err.unwrapFirestoreOrRethrow())
+                    emit(emptyList())
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val voicePackets: StateFlow<List<LiveVoicePacket>> =
-        _activeMatchId
-            .flatMapLatest { id -> if (id.isNullOrBlank()) flowOf(emptyList()) else repository.observeVoicePackets(id) }
-            .catch { err ->
-                Log.w(TAG, "observeVoicePackets error", err.unwrapFirestoreOrRethrow())
-                emit(emptyList())
+        combine(_activeMatchId, _activeMatchRetryTrigger) { id, _ -> id }
+            .flatMapLatest { id ->
+                if (id.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeVoicePackets(id).catch { err ->
+                    Log.w(TAG, "observeVoicePackets error", err.unwrapFirestoreOrRethrow())
+                    emit(emptyList())
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val extraTeams: StateFlow<List<LiveExtraTeam>> =
+        combine(_activeMatchId, _activeMatchRetryTrigger) { id, _ -> id }
+            .flatMapLatest { id ->
+                if (id.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeExtraTeams(id).catch { err ->
+                    Log.w(TAG, "observeExtraTeams error", err.unwrapFirestoreOrRethrow())
+                    emit(emptyList())
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val audience: StateFlow<List<LiveAudienceMember>> =
+        combine(_activeMatchId, _activeMatchRetryTrigger) { id, _ -> id }
+            .flatMapLatest { id ->
+                if (id.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeAudience(id).catch { err ->
+                    Log.w(TAG, "observeAudience error", err.unwrapFirestoreOrRethrow())
+                    emit(emptyList())
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
@@ -150,6 +220,13 @@ class LiveMatchViewModel(
         roundName: String,
         teamAName: String,
         teamBName: String,
+        teamCName: String = "فريق الأبطال",
+        teamDName: String = "فريق العباقرة",
+        teamCount: Int = 2,
+        maxPlayersPerTeam: Int = 5,
+        maxSpectators: Int = 100,
+        audienceEnabled: Boolean = true,
+        audienceChatEnabled: Boolean = true,
         timerSeconds: Long,
         stealAllowed: Boolean,
         preloadStarterPack: Boolean,
@@ -165,14 +242,29 @@ class LiveMatchViewModel(
                 roundName = roundName,
                 teamAName = teamAName,
                 teamBName = teamBName,
+                teamCName = teamCName,
+                teamDName = teamDName,
+                teamCount = teamCount,
+                maxPlayersPerTeam = maxPlayersPerTeam,
+                maxSpectators = maxSpectators,
+                audienceEnabled = audienceEnabled,
+                audienceChatEnabled = audienceChatEnabled,
                 timerSecondsPerQuestion = timerSeconds,
                 stealAllowed = stealAllowed,
                 preloadStarterPack = preloadStarterPack,
-            ).onSuccess { newId ->
-                _activeMatchId.value = newId
-                onNotify("تم إنشاء حلبة العباقرة بنجاح! شارك الكود مع الفريقين.")
+            ).onSuccess { result ->
+                selectMatch(result.matchId)
+                retryMatches()
+                if (result.warning != null) {
+                    onNotify(result.warning)
+                } else {
+                    onNotify("تم إنشاء حلبة العباقرة ($teamCount فرق • حتى $maxPlayersPerTeam/فريق)! شارك الكود.")
+                }
             }.onFailure { err ->
-                onNotify(friendlyArabicFirestoreError(err))
+                val msg = err.localizedMessage?.takeIf { it.isNotBlank() && !it.contains("PERMISSION") }
+                    ?: friendlyArabicFirestoreError(err)
+                Log.w(TAG, "createMatch failed", err)
+                onNotify(msg)
             }
             _isCreating.value = false
         }
@@ -185,7 +277,7 @@ class LiveMatchViewModel(
                     if (found == null) {
                         onNotify("لم يتم العثور على مسابقة عامة بهذا الكود.")
                     } else {
-                        _activeMatchId.value = found.id
+                        selectMatch(found.id)
                         onNotify("أهلاً بك في ${found.title}!")
                     }
                 }
@@ -197,7 +289,10 @@ class LiveMatchViewModel(
         val id = _activeMatchId.value ?: return
         viewModelScope.launch {
             repository.joinTeam(id, team, displayName)
-                .onSuccess { onNotify("انضممت إلى ${if (team == "A") "الفريق الأول" else "الفريق الثاني"} بنجاح!") }
+                .onSuccess {
+                    val slotName = activeMatch.value?.allTeamSlots(extraTeams.value)?.firstOrNull { it.key == team }?.name ?: "الفريق"
+                    onNotify("انضممت إلى $slotName بنجاح!")
+                }
                 .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
         }
     }
@@ -206,7 +301,7 @@ class LiveMatchViewModel(
         val id = _activeMatchId.value ?: return
         viewModelScope.launch {
             repository.leaveTeam(id)
-                .onSuccess { onNotify("تمت مغادرة الفريق. يمكنك اختيار الفريق الآخر الآن.") }
+                .onSuccess { onNotify("تمت مغادرة الفريق. يمكنك اختيار فريق آخر الآن.") }
                 .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
         }
     }
@@ -220,11 +315,147 @@ class LiveMatchViewModel(
         }
     }
 
-    fun hostRenameTeams(teamAName: String, teamBName: String, roundName: String) {
+    fun hostPromoteAudience(targetUid: String, name: String, team: String) {
         val id = _activeMatchId.value ?: return
         viewModelScope.launch {
-            repository.hostRenameTeamsAndRound(id, teamAName, teamBName, roundName)
-                .onSuccess { onNotify("تم تحديث أسماء الفريقين والجولة.") }
+            repository.hostPromoteAudienceToTeam(id, targetUid, name, team)
+                .onSuccess { onNotify("تمت إضافة $name إلى الفريق $team!") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun hostKickAudience(viewerUid: String, name: String) {
+        val id = _activeMatchId.value ?: return
+        viewModelScope.launch {
+            repository.hostKickAudience(id, viewerUid)
+                .onSuccess { onNotify("تم إزالة $name من الجمهور.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun hostRenameTeams(
+        teamAName: String,
+        teamBName: String,
+        roundName: String,
+        teamCName: String? = null,
+        teamDName: String? = null,
+    ) {
+        val id = _activeMatchId.value ?: return
+        viewModelScope.launch {
+            repository.hostRenameTeamsAndRound(id, teamAName, teamBName, roundName, teamCName, teamDName)
+                .onSuccess { onNotify("تم تحديث أسماء الفرق والجولة.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun hostUpdateRoomCapacity(
+        teamCount: Int,
+        maxPlayersPerTeam: Int,
+        maxSpectators: Int,
+        audienceEnabled: Boolean,
+        audienceChatEnabled: Boolean,
+    ) {
+        val id = _activeMatchId.value ?: return
+        viewModelScope.launch {
+            repository.hostUpdateRoomCapacity(
+                matchId = id,
+                teamCount = teamCount,
+                maxPlayersPerTeam = maxPlayersPerTeam,
+                maxSpectators = maxSpectators,
+                audienceEnabled = audienceEnabled,
+                audienceChatEnabled = audienceChatEnabled,
+            )
+                .onSuccess { onNotify("تم تحديث سعة الفرق والجمهور فوراً!") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun hostTriggerFiftyFifty() {
+        val m = activeMatch.value ?: return
+        val q = questions.value.getOrNull(m.currentQuestionIndex.toInt()) ?: return
+        if (q.typeEnum != LiveQuestionType.MCQ || q.options.size < 4) {
+            onNotify("حذف إجابتين متاح لأسئلة الاختيار من متعدد (4 خيارات).")
+            return
+        }
+        val wrongIndices = (0 until q.options.size).filter { it != q.correctIndex.toInt() }.shuffled().take(2).map { it.toLong() }
+        viewModelScope.launch {
+            repository.hostUpdateSettings(m.id, mapOf("eliminatedOptions" to wrongIndices))
+                .onSuccess { onNotify("تم حذف إجابتين خاطئتين (50:50)!") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun hostToggleAudiencePoll(active: Boolean) {
+        val m = activeMatch.value ?: return
+        if (m.currentQuestionIndex < 0L) {
+            onNotify("افتح سؤالاً أولاً لتشغيل تصويت الجمهور.")
+            return
+        }
+        viewModelScope.launch {
+            repository.hostUpdateSettings(
+                m.id,
+                mapOf(
+                    "audiencePollActive" to active,
+                    "audiencePollQuestionIndex" to if (active) m.currentQuestionIndex else -1L,
+                ),
+            )
+                .onSuccess { onNotify(if (active) "تم فتح مساعدة اسأل الجمهور!" else "تم إغلاق تصويت الجمهور.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun hostToggleDoublePoints(active: Boolean) {
+        val id = _activeMatchId.value ?: return
+        viewModelScope.launch {
+            repository.hostUpdateSettings(id, mapOf("doublePointsActive" to active))
+                .onSuccess { onNotify(if (active) "🔥 تم تفعيل الجولة الذهبية (نقاط ×2)!" else "تم إلغاء المضاعفة.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun joinAsAudiencePresence(matchId: String, displayName: String) {
+        val m = activeMatch.value ?: return
+        if (m.id != matchId || !m.audienceEnabled || m.createdAt == null) return
+        viewModelScope.launch {
+            repository.upsertAudiencePresence(matchId, displayName)
+        }
+    }
+
+    fun leaveAudiencePresence(matchId: String) {
+        if (matchId.isBlank()) return
+        viewModelScope.launch {
+            repository.leaveAudience(matchId)
+        }
+    }
+
+    fun setCheeringTeam(displayName: String, teamKey: String) {
+        val m = activeMatch.value ?: return
+        viewModelScope.launch {
+            repository.setAudienceCheeringTeam(m.id, displayName, teamKey)
+                .onSuccess {
+                    if (teamKey != "NONE") {
+                        val tName = m.allTeamSlots(extraTeams.value).firstOrNull { it.key == teamKey }?.name ?: teamKey
+                        onNotify("أنت الآن تشجّع $tName!")
+                    }
+                }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun sendReaction(displayName: String, reaction: AudienceReaction) {
+        val m = activeMatch.value ?: return
+        if (!m.audienceEnabled) return
+        viewModelScope.launch {
+            repository.sendAudienceReaction(m.id, displayName, reaction)
+        }
+    }
+
+    fun submitAudiencePollVote(displayName: String, optionIndex: Int) {
+        val m = activeMatch.value ?: return
+        if (!m.audiencePollActive) return
+        viewModelScope.launch {
+            repository.submitAudiencePollVote(m.id, displayName, m.currentQuestionIndex, optionIndex)
+                .onSuccess { onNotify("تم تسجيل صوتك في استطلاع الجمهور!") }
                 .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
         }
     }
@@ -249,9 +480,9 @@ class LiveMatchViewModel(
 
     fun pressBuzzer(displayName: String) {
         val m = activeMatch.value ?: return
-        val team = m.teamOfUser(currentUserId)
+        val team = m.teamOfUser(currentUserId, extraTeams.value)
         if (team == "NONE") {
-            onNotify("انضم إلى أحد الفريقين أولاً للضغط على البازر.")
+            onNotify("انضم إلى أحد الفرق أولاً للضغط على البازر.")
             return
         }
         viewModelScope.launch {
@@ -263,9 +494,9 @@ class LiveMatchViewModel(
 
     fun submitTeamOption(optionIndex: Int) {
         val m = activeMatch.value ?: return
-        val team = m.teamOfUser(currentUserId)
+        val team = m.teamOfUser(currentUserId, extraTeams.value)
         if (team == "NONE") {
-            onNotify("انضم إلى أحد الفريقين لتثبيت إجابتك.")
+            onNotify("انضم إلى أحد الفرق لتثبيت إجابتك.")
             return
         }
         viewModelScope.launch {
@@ -338,23 +569,24 @@ class LiveMatchViewModel(
         revealAfter: Boolean = true,
     ) {
         val m = activeMatch.value ?: return
+        val slot = m.allTeamSlots(extraTeams.value).firstOrNull { it.key == team }
         val q = questions.value.getOrNull(m.currentQuestionIndex.toInt())
         val basePts = customPoints ?: (q?.points ?: 20L)
-        val delta = if (correct) basePts else 0L
+        val multiplier = if (m.doublePointsActive) 2L else 1L
+        val delta = if (correct) basePts * multiplier else 0L
         val responderId = when {
             m.buzzedTeam == team -> m.buzzedByUid
-            team == "A" -> m.teamACaptainId
-            else -> m.teamBCaptainId
+            slot != null -> slot.captainId
+            else -> ""
         }
         val responderName = when {
             m.buzzedTeam == team -> m.buzzedByName
-            team == "A" -> m.teamACaptainName.ifBlank { m.teamAName }
-            else -> m.teamBCaptainName.ifBlank { m.teamBName }
+            slot != null -> slot.captainName.ifBlank { slot.name }
+            else -> team
         }
-        val selectedOpt = if (team == "A") m.teamASelectedOption else m.teamBSelectedOption
+        val selectedOpt = slot?.selectedOption ?: -1L
         val rawRespMs = when {
-            team == "A" && m.teamAAnswerTimeMs > 0L -> m.teamAAnswerTimeMs
-            team == "B" && m.teamBAnswerTimeMs > 0L -> m.teamBAnswerTimeMs
+            (slot?.answerTimeMs ?: 0L) > 0L -> slot?.answerTimeMs ?: 0L
             m.buzzedTeam == team && m.buzzedAtMs > 0L && m.questionOpenedAtMs > 0L ->
                 (m.buzzedAtMs - m.questionOpenedAtMs).coerceIn(0L, 600_000L)
             else -> 0L
@@ -376,8 +608,9 @@ class LiveMatchViewModel(
                     isSteal = isSteal,
                     revealAfter = revealAfter,
                 ).onSuccess {
-                    val tName = if (team == "A") m.teamAName else m.teamBName
-                    onNotify(if (correct) "+$delta نقطة لـ $tName!" else "تم تسجيل إجابة غير صحيحة لـ $tName.")
+                    val tName = slot?.name ?: team
+                    val multTag = if (multiplier > 1L && correct) " (×2 ذهبية!)" else ""
+                    onNotify(if (correct) "+$delta نقطة لـ $tName!$multTag" else "تم تسجيل إجابة غير صحيحة لـ $tName.")
                 }.onFailure { onNotify(friendlyArabicFirestoreError(it)) }
             } finally {
                 _isJudging.value = false
@@ -439,7 +672,7 @@ class LiveMatchViewModel(
     fun hostFinishMatch() {
         val m = activeMatch.value ?: return
         viewModelScope.launch {
-            repository.hostFinishMatch(m.id, m)
+            repository.hostFinishMatch(m.id, m, extraTeams.value)
                 .onSuccess { onNotify("انتهت المباراة! شاهد التحليل والنتائج النهائية.") }
                 .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
         }
@@ -524,6 +757,8 @@ class LiveMatchViewModel(
                 explanation = cq.explanation.trim(),
                 points = cq.points.coerceIn(1L, 500L),
                 timeSeconds = defaultTimeSeconds.coerceIn(5L, 180L),
+                imageBase64 = cq.imageBase64,
+                imageUrl = cq.imageUrl,
             )
         }
         if (mapped.isEmpty()) {

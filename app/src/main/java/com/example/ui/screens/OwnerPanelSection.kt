@@ -162,7 +162,7 @@ fun OwnerPanelSection(
     onCreateCompetition: (title: String, subject: String, description: String, track: String, timeLimitMinutes: Long) -> Unit = { _, _, _, _, _ -> },
     onToggleCompetitionActive: (String, Boolean) -> Unit = { _, _ -> },
     onDeleteCompetition: (String) -> Unit = {},
-    onAddCompetitionQuestion: (String, String, List<String>, Int, String, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
+    onAddCompetitionQuestion: (String, String, List<String>, Int, String, Long, Long, String, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onUploadCompetitionQuestionsBatch: (String, List<QuizQuestion>, Long, Long) -> Unit = { _, _, _, _ -> },
     onGenerateCompetitionAiQuestions: (String, String, String, Int, QuizDifficulty, Long, Long) -> Unit = { _, _, _, _, _, _, _ -> },
     onDeleteCompetitionQuestion: (String, String) -> Unit = { _, _ -> },
@@ -744,6 +744,7 @@ fun OwnerPanelSection(
                         onGenerateAiQuestions = onGenerateCompetitionAiQuestions,
                         onDeleteQuestion = onDeleteCompetitionQuestion,
                         onResetStudentEntry = onResetCompetitionEntry,
+                        onNotify = onNotify,
                     )
 
                     5 -> OwnerLibraryTab(

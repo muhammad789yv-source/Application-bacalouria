@@ -433,9 +433,14 @@ fun AppRoot(
     val competitionsState by competitionViewModel.competitionsState.collectAsStateWithLifecycle()
     val liveMatchesState by liveMatchViewModel.matchesState.collectAsStateWithLifecycle()
     val activeLiveMatch by liveMatchViewModel.activeMatch.collectAsStateWithLifecycle()
+    val activeLiveMatchId by liveMatchViewModel.activeMatchId.collectAsStateWithLifecycle()
+    val isLoadingActiveLiveMatch by liveMatchViewModel.isLoadingActiveMatch.collectAsStateWithLifecycle()
+    val activeLiveMatchError by liveMatchViewModel.activeMatchError.collectAsStateWithLifecycle()
     val liveMatchQuestions by liveMatchViewModel.questions.collectAsStateWithLifecycle()
     val liveMatchMessages by liveMatchViewModel.messages.collectAsStateWithLifecycle()
     val liveVoicePackets by liveMatchViewModel.voicePackets.collectAsStateWithLifecycle()
+    val liveMatchExtraTeams by liveMatchViewModel.extraTeams.collectAsStateWithLifecycle()
+    val liveMatchAudience by liveMatchViewModel.audience.collectAsStateWithLifecycle()
     val liveMatchAnalytics by liveMatchViewModel.analytics.collectAsStateWithLifecycle()
     val isCreatingLiveMatch by liveMatchViewModel.isCreating.collectAsStateWithLifecycle()
     val isJudgingLiveMatch by liveMatchViewModel.isJudging.collectAsStateWithLifecycle()
@@ -615,6 +620,8 @@ fun AppRoot(
             questions = liveMatchQuestions,
             messages = liveMatchMessages,
             voicePackets = liveVoicePackets,
+            extraTeams = liveMatchExtraTeams,
+            audience = liveMatchAudience,
             analytics = liveMatchAnalytics,
             isCreating = isCreatingLiveMatch,
             isJudging = isJudgingLiveMatch,
@@ -623,6 +630,11 @@ fun AppRoot(
             currentUserId = currentUserId,
             displayName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
             isAdmin = isAdmin,
+            activeMatchId = activeLiveMatchId,
+            isLoadingActiveMatch = isLoadingActiveLiveMatch,
+            activeMatchError = activeLiveMatchError,
+            snackbarMessage = snackbarMessage,
+            onClearSnackbar = { mainViewModel.clearSnackbar() },
             onClose = { showLiveArena = false },
             onNotify = { msg -> mainViewModel.showMessage(msg) },
         )
@@ -1431,8 +1443,8 @@ fun AppRoot(
                     competitionViewModel.toggleCompetitionActive(id, active)
                 },
                 onDeleteCompetition = { id -> competitionViewModel.deleteCompetition(id) },
-                onAddCompetitionQuestion = { compId, q, opts, correctIdx, exp, pts, orderIdx ->
-                    competitionViewModel.addQuestion(compId, q, opts, correctIdx, exp, pts, orderIdx)
+                onAddCompetitionQuestion = { compId, q, opts, correctIdx, exp, pts, orderIdx, imgB64, imgUrl ->
+                    competitionViewModel.addQuestion(compId, q, opts, correctIdx, exp, pts, orderIdx, imgB64, imgUrl)
                 },
                 onUploadCompetitionQuestionsBatch = { compId, qs, pts, orderIdx ->
                     competitionViewModel.uploadQuestionsBatch(compId, qs, pts, orderIdx)

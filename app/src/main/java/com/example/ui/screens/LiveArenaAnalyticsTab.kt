@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -34,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -47,6 +49,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.LiveAudienceMember
+import com.example.data.LiveExtraTeam
 import com.example.data.LiveMatch
 import com.example.data.LiveMatchAnalytics
 import com.example.data.ScoreProgressionPoint
@@ -56,20 +60,27 @@ import java.util.Locale
 fun LiveArenaAnalyticsTab(
     match: LiveMatch,
     analytics: LiveMatchAnalytics?,
+    extraTeams: List<LiveExtraTeam> = emptyList(),
+    audience: List<LiveAudienceMember> = emptyList(),
 ) {
     val context = LocalContext.current
+    val slots = remember(match, extraTeams) { match.allTeamSlots(extraTeams) }
+    val ranked = remember(slots) { slots.sortedByDescending { it.score } }
+    val teamNameByKey = remember(slots) { slots.associate { it.key to it.name } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Winner / Live Standing Card
+        // Winner / Live Standing Card (2–4 teams)
         item {
-            val winnerLabel = when {
-                match.teamAScore > match.teamBScore -> "المتقدم: ${match.teamAName}"
-                match.teamBScore > match.teamAScore -> "المتقدم: ${match.teamBName}"
-                else -> "تعادل متكافئ بين الفريقين!"
+            val topScore = ranked.firstOrNull()?.score ?: 0L
+            val leaders = ranked.filter { it.score == topScore }
+            val winnerLabel = if (leaders.size == 1) {
+                "المتقدم: ${leaders.first().name}"
+            } else {
+                "تعادل متكافئ بين ${leaders.size} فرق!"
             }
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -98,9 +109,11 @@ fun LiveArenaAnalyticsTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(winnerLabel, color = ArenaColors.GoldLight, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black)
                             Text(
-                                "${match.teamAName}: ${match.teamAScore}  •  ${match.teamBName}: ${match.teamBScore}",
+                                ranked.joinToString("  •  ") { "${it.name}: ${it.score}" },
                                 color = ArenaColors.TextPrimary.copy(alpha = 0.9f),
                                 style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -109,8 +122,12 @@ fun LiveArenaAnalyticsTab(
                         onClick = {
                             val summary = buildString {
                                 appendLine("🏆 تقرير حلبة العباقرة: ${match.title}")
-                                appendLine("🔵 ${match.teamAName}: ${match.teamAScore} نقطة (${match.teamACorrect}/${match.teamAAnswered} صح)")
-                                appendLine("🔴 ${match.teamBName}: ${match.teamBScore} نقطة (${match.teamBCorrect}/${match.teamBAnswered} صح)")
+                                ranked.forEachIndexed { idx, slot ->
+                                    appendLine("${idx + 1}. ${ArenaColors.badgeEmojiForTeam(slot.key)} ${slot.name}: ${slot.score} نقطة (${slot.correct}/${slot.answered} صح)")
+                                }
+                                if (match.audienceEnabled) {
+                                    appendLine("👥 الجمهور المتصل: ${audience.size} مشاهد")
+                                }
                                 appendLine("🎙️ المقدم/المالك: ${match.hostName}")
                                 analytics?.mvpList?.firstOrNull()?.let {
                                     appendLine("⭐ نجم المباراة: ${it.userName} (${it.netPoints} نقطة)")
@@ -134,39 +151,100 @@ fun LiveArenaAnalyticsTab(
             }
         }
 
-        // Head-to-Head KPIs
-        item {
-            val accA = ((analytics?.teamAAccuracy ?: 0f) * 100).toInt()
-            val accB = ((analytics?.teamBAccuracy ?: 0f) * 100).toInt()
-            val avgA = String.format(Locale.US, "%.1fث", analytics?.teamAAvgSec ?: 0f)
-            val avgB = String.format(Locale.US, "%.1fث", analytics?.teamBAvgSec ?: 0f)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricDuelCard(
-                    title = "نسبة الدقة",
-                    teamAValue = "$accA%",
-                    teamBValue = "$accB%",
-                    icon = Icons.Filled.Analytics,
-                    modifier = Modifier.weight(1f),
-                )
-                MetricDuelCard(
-                    title = "متوسط السرعة",
-                    teamAValue = avgA,
-                    teamBValue = avgB,
-                    icon = Icons.Filled.Speed,
-                    modifier = Modifier.weight(1f),
-                )
-                MetricDuelCard(
-                    title = "خطف الأسئلة",
-                    teamAValue = "${analytics?.teamASteals ?: 0}",
-                    teamBValue = "${analytics?.teamBSteals ?: 0}",
-                    icon = Icons.Filled.Bolt,
-                    modifier = Modifier.weight(1f),
-                )
+        // Ranked Multi-Team Standings (especially rich for 3–4 teams)
+        if (slots.size >= 3) {
+            item {
+                Text("الترتيب المباشر للفرق", color = ArenaColors.GoldLight, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            }
+            itemsIndexed(ranked, key = { _, s -> s.key }) { idx, slot ->
+                val accent = ArenaColors.accentForTeam(slot.key)
+                val acc = if (slot.answered == 0L) 0 else ((slot.correct * 100f) / slot.answered).toInt()
+                val avgSec = if (slot.avgMs <= 0L) "—" else String.format(Locale.US, "%.1fث", slot.avgMs / 1000f)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ArenaColors.CardGlass,
+                    border = BorderStroke(1.dp, if (idx == 0) ArenaColors.Gold else accent.copy(alpha = 0.5f)),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (idx == 0) ArenaColors.Gold else accent.copy(alpha = 0.2f),
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("${idx + 1}", color = if (idx == 0) Color(0xFF061021) else accent, fontWeight = FontWeight.Black)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(slot.name, color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("الدقة: $acc% • السرعة: $avgSec • اللاعبون: ${slot.memberNames.size}", color = ArenaColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text("${slot.score} ن", color = accent, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Black)
+                    }
+                }
             }
         }
 
-        // Score Progression Line Chart
-        if (analytics != null && analytics.scoreTimeline.size >= 2) {
+        // Audience Pulse Summary Card
+        if (match.audienceEnabled) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = ArenaColors.CardGlass,
+                    border = BorderStroke(1.dp, ArenaColors.CardBorder),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.Groups, contentDescription = null, tint = ArenaColors.TeamA, modifier = Modifier.size(18.dp))
+                            Text("ملخص الجمهور والتفاعل", color = ArenaColors.TextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.weight(1f))
+                            Text("👁 ${audience.size}/${match.safeMaxSpectators}", color = ArenaColors.GoldLight, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        }
+                        AudienceFanWarBar(slots = slots, audience = audience)
+                    }
+                }
+            }
+        }
+
+        // Head-to-Head KPIs (Teams A & B)
+        if (slots.size == 2) {
+            item {
+                val accA = ((analytics?.teamAAccuracy ?: 0f) * 100).toInt()
+                val accB = ((analytics?.teamBAccuracy ?: 0f) * 100).toInt()
+                val avgA = String.format(Locale.US, "%.1fث", analytics?.teamAAvgSec ?: 0f)
+                val avgB = String.format(Locale.US, "%.1fث", analytics?.teamBAvgSec ?: 0f)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricDuelCard(
+                        title = "نسبة الدقة",
+                        teamAValue = "$accA%",
+                        teamBValue = "$accB%",
+                        icon = Icons.Filled.Analytics,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricDuelCard(
+                        title = "متوسط السرعة",
+                        teamAValue = avgA,
+                        teamBValue = avgB,
+                        icon = Icons.Filled.Speed,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MetricDuelCard(
+                        title = "خطف الأسئلة",
+                        teamAValue = "${analytics?.teamASteals ?: 0}",
+                        teamBValue = "${analytics?.teamBSteals ?: 0}",
+                        icon = Icons.Filled.Bolt,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        // Score Progression Line Chart (A vs B)
+        if (analytics != null && analytics.scoreTimeline.size >= 2 && slots.size == 2) {
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -196,7 +274,7 @@ fun LiveArenaAnalyticsTab(
         }
 
         // Category Breakdown
-        if (analytics != null && analytics.categoryStats.isNotEmpty()) {
+        if (analytics != null && analytics.categoryStats.isNotEmpty() && slots.size == 2) {
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -258,7 +336,7 @@ fun LiveArenaAnalyticsTab(
             }
         }
 
-        // MVP Leaderboard
+        // MVP Leaderboard (supports A..D)
         if (analytics != null && analytics.mvpList.isNotEmpty()) {
             item {
                 Text(
@@ -270,7 +348,7 @@ fun LiveArenaAnalyticsTab(
                 )
             }
             itemsIndexed(analytics.mvpList) { idx, player ->
-                val accent = if (player.team == "A") ArenaColors.TeamA else ArenaColors.TeamB
+                val accent = ArenaColors.accentForTeam(player.team)
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = ArenaColors.CardGlass,
@@ -297,7 +375,7 @@ fun LiveArenaAnalyticsTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(player.userName, color = ArenaColors.TextPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                "${if (player.team == "A") match.teamAName else match.teamBName} • ${player.correctCount}/${player.totalCount} صح",
+                                "${teamNameByKey[player.team] ?: player.team} • ${player.correctCount}/${player.totalCount} صح",
                                 color = ArenaColors.TextMuted,
                                 style = MaterialTheme.typography.labelSmall,
                             )
@@ -319,7 +397,7 @@ fun LiveArenaAnalyticsTab(
                     border = BorderStroke(1.dp, ArenaColors.CardBorder),
                 ) {
                     Text(
-                        "التحليل التفصيلي ومخطط التقدم سيظهران تلقائياً بمجرد بدء احتساب أول إجابة من المالك.",
+                        "التحليل التفصيلي سيظهر تلقائياً بمجرد بدء احتساب أول إجابة من المالك.",
                         color = ArenaColors.TextMuted,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(16.dp),
@@ -328,7 +406,7 @@ fun LiveArenaAnalyticsTab(
             }
         }
 
-        item { Spacer(Modifier.height(84.dp)) }
+        item { Spacer(Modifier.height(104.dp)) }
     }
 }
 
@@ -380,7 +458,6 @@ private fun ScoreProgressionChart(
         val h = size.height - pad * 2
         val stepX = if (points.size <= 1) w else w / (points.size - 1)
 
-        // Subtle gridlines
         for (i in 0..3) {
             val y = pad + (h * i / 3f)
             drawLine(

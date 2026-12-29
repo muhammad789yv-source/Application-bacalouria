@@ -301,6 +301,8 @@ service cloud.firestore {
         data.explanation is string && data.explanation.size() <= 800 &&
         data.points is int && data.points >= 1 && data.points <= 100 &&
         data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 500 &&
+        (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 520000)) &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 800 && (data.imageUrl.size() == 0 || data.imageUrl.matches('^https?://.+')))) &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -770,7 +772,7 @@ service cloud.firestore {
           isValidId(qId) &&
           incoming().competitionId == compId &&
           incoming().keys().hasAll(['competitionId', 'question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex', 'createdAt']) &&
-          incoming().keys().hasOnly(['competitionId', 'question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex', 'createdAt']) &&
+          incoming().keys().hasOnly(['competitionId', 'question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex', 'imageBase64', 'imageUrl', 'createdAt']) &&
           isValidCompetitionQuestion(incoming());
 
         allow update: if isAdmin() &&
@@ -779,7 +781,7 @@ service cloud.firestore {
           isValidCompetitionQuestion(incoming()) &&
           incoming().competitionId == existing().competitionId &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['question', 'options', 'correctIndex', 'explanation', 'points', 'orderIndex', 'imageBase64', 'imageUrl']);
 
         allow delete: if isAdmin() && isValidId(compId) && isValidId(qId);
       }
@@ -1402,10 +1404,10 @@ service cloud.firestore {
         data.teamACaptainName is string && data.teamACaptainName.size() <= 80 &&
         data.teamBCaptainId is string && data.teamBCaptainId.size() <= 128 &&
         data.teamBCaptainName is string && data.teamBCaptainName.size() <= 80 &&
-        data.teamAMemberUids is list && data.teamAMemberUids.size() <= 10 &&
-        data.teamBMemberUids is list && data.teamBMemberUids.size() <= 10 &&
-        data.teamAMemberNames is list && data.teamAMemberNames.size() <= 10 &&
-        data.teamBMemberNames is list && data.teamBMemberNames.size() <= 10;
+        data.teamAMemberUids is list && data.teamAMemberUids.size() <= 15 &&
+        data.teamBMemberUids is list && data.teamBMemberUids.size() <= 15 &&
+        data.teamAMemberNames is list && data.teamAMemberNames.size() <= 15 &&
+        data.teamBMemberNames is list && data.teamBMemberNames.size() <= 15;
     }
 
     function isValidLiveMatchStats(data) {
@@ -1429,7 +1431,7 @@ service cloud.firestore {
         data.timerPausedRemainingSec is int && data.timerPausedRemainingSec >= 0 && data.timerPausedRemainingSec <= 300 &&
         data.timerRunning is bool &&
         data.buzzerOpen is bool &&
-        data.buzzedTeam in ['NONE', 'A', 'B'] &&
+        data.buzzedTeam in ['NONE', 'A', 'B', 'C', 'D'] &&
         data.buzzedByUid is string && data.buzzedByUid.size() <= 128 &&
         data.buzzedByName is string && data.buzzedByName.size() <= 80 &&
         data.buzzedAtMs is int && data.buzzedAtMs >= 0 &&
@@ -1439,7 +1441,7 @@ service cloud.firestore {
         data.teamBAnswerTimeMs is int && data.teamBAnswerTimeMs >= 0 && data.teamBAnswerTimeMs <= 600000 &&
         data.stealAllowed is bool &&
         data.allowLateJoin is bool &&
-        data.winnerTeam in ['NONE', 'A', 'B', 'DRAW'];
+        data.winnerTeam in ['NONE', 'A', 'B', 'C', 'D', 'DRAW'];
     }
 
     function isValidLiveMatchVoice(data) {
@@ -1448,7 +1450,7 @@ service cloud.firestore {
         data.mutedUids is list && data.mutedUids.size() <= 50 &&
         data.activeSpeakerUid is string && data.activeSpeakerUid.size() <= 128 &&
         data.activeSpeakerName is string && data.activeSpeakerName.size() <= 80 &&
-        data.activeSpeakerRole in ['NONE', 'HOST', 'TEAM_A', 'TEAM_B'] &&
+        data.activeSpeakerRole in ['NONE', 'HOST', 'TEAM_A', 'TEAM_B', 'TEAM_C', 'TEAM_D'] &&
         data.activeSpeakerLevel is int && data.activeSpeakerLevel >= 0 && data.activeSpeakerLevel <= 100 &&
         data.activeSpeakerUpdatedAtMs is int && data.activeSpeakerUpdatedAtMs >= 0 &&
         data.questionOpenedAtMs is int && data.questionOpenedAtMs >= 0 &&
@@ -1456,12 +1458,30 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidLiveMatchAudienceConfig(data) {
+      let tc = data.get('teamCount', 2);
+      let mp = data.get('maxPlayersPerTeam', 10);
+      let ms = data.get('maxSpectators', 100);
+      let pqi = data.get('audiencePollQuestionIndex', -1);
+      let elim = data.get('eliminatedOptions', []);
+      return tc is int && tc >= 2 && tc <= 4 &&
+        mp is int && mp >= 1 && mp <= 15 &&
+        ms is int && ms >= 0 && ms <= 200 &&
+        data.get('audienceEnabled', true) is bool &&
+        data.get('audienceChatEnabled', true) is bool &&
+        data.get('audiencePollActive', false) is bool &&
+        pqi is int && pqi >= -1 && pqi <= 500 &&
+        elim is list && elim.size() <= 2 &&
+        data.get('doublePointsActive', false) is bool;
+    }
+
     function isValidLiveMatch(data) {
       return isValidLiveMatchMeta(data) &&
         isValidLiveMatchTeams(data) &&
         isValidLiveMatchStats(data) &&
         isValidLiveMatchRuntime(data) &&
-        isValidLiveMatchVoice(data);
+        isValidLiveMatchVoice(data) &&
+        isValidLiveMatchAudienceConfig(data);
     }
 
     function isValidLiveMatchQuestion(data) {
@@ -1478,6 +1498,8 @@ service cloud.firestore {
         data.points is int && data.points >= 1 && data.points <= 500 &&
         data.timeSeconds is int && data.timeSeconds >= 5 && data.timeSeconds <= 180 &&
         data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 500 &&
+        (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 520000)) &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 800 && (data.imageUrl.size() == 0 || data.imageUrl.matches('^https?://.+')))) &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -1487,11 +1509,11 @@ service cloud.firestore {
         data.questionIndex is int && data.questionIndex >= -1 && data.questionIndex <= 500 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
         data.difficulty in ['EASY', 'MEDIUM', 'HARD'] &&
-        data.team in ['A', 'B'] &&
+        data.team in ['A', 'B', 'C', 'D'] &&
         data.userId is string && data.userId.size() <= 128 &&
         data.userName is string && data.userName.size() <= 80 &&
         data.correct is bool &&
-        data.pointsDelta is int && data.pointsDelta >= -500 && data.pointsDelta <= 500 &&
+        data.pointsDelta is int && data.pointsDelta >= -1000 && data.pointsDelta <= 1000 &&
         data.responseMs is int && data.responseMs >= 0 && data.responseMs <= 600000 &&
         data.selectedOption is int && data.selectedOption >= -1 && data.selectedOption <= 3 &&
         data.isSteal is bool &&
@@ -1509,14 +1531,21 @@ service cloud.firestore {
     }
 
     function canStudentSpeakInMatch(matchId) {
-      return isAllowedMatchVoiceSender(
-        get(/databases/$(database)/documents/live_matches/$(matchId)).data
+      let m = get(/databases/$(database)/documents/live_matches/$(matchId)).data;
+      return isAllowedMatchVoiceSender(m) || (
+        m.voiceEnabled == true &&
+        !(request.auth.uid in m.mutedUids) &&
+        m.voiceMode == 'OPEN_STAGE' && (
+          isMemberOfExtraTeam(matchId, 'C') ||
+          isMemberOfExtraTeam(matchId, 'D')
+        )
       );
     }
 
     function isJoiningLiveTeamA() {
       return isUserActiveForCommunity() &&
         (existing().status == 'LOBBY' || existing().allowLateJoin == true) &&
+        existing().teamAMemberUids.size() < existing().get('maxPlayersPerTeam', 10) &&
         !(request.auth.uid in existing().teamAMemberUids) &&
         !(request.auth.uid in existing().teamBMemberUids) &&
         incoming().teamAMemberUids.size() == existing().teamAMemberUids.size() + 1 &&
@@ -1531,6 +1560,7 @@ service cloud.firestore {
     function isJoiningLiveTeamB() {
       return isUserActiveForCommunity() &&
         (existing().status == 'LOBBY' || existing().allowLateJoin == true) &&
+        existing().teamBMemberUids.size() < existing().get('maxPlayersPerTeam', 10) &&
         !(request.auth.uid in existing().teamAMemberUids) &&
         !(request.auth.uid in existing().teamBMemberUids) &&
         incoming().teamBMemberUids.size() == existing().teamBMemberUids.size() + 1 &&
@@ -1568,7 +1598,13 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['teamBMemberUids', 'teamBMemberNames', 'teamBCaptainId', 'teamBCaptainName', 'updatedAt']);
     }
 
-    function isPressingLiveBuzzer() {
+    function isMemberOfExtraTeam(matchId, teamKey) {
+      return teamKey in ['C', 'D'] &&
+        exists(/databases/$(database)/documents/live_matches/$(matchId)/extra_teams/$(teamKey)) &&
+        request.auth.uid in get(/databases/$(database)/documents/live_matches/$(matchId)/extra_teams/$(teamKey)).data.memberUids;
+    }
+
+    function isPressingLiveBuzzer(matchId) {
       return isUserActiveForCommunity() &&
         existing().status == 'LIVE' &&
         existing().phase == 'QUESTION_OPEN' &&
@@ -1577,8 +1613,38 @@ service cloud.firestore {
         incoming().phase == 'BUZZED' &&
         incoming().buzzedByUid == request.auth.uid &&
         ((request.auth.uid in existing().teamAMemberUids && incoming().buzzedTeam == 'A') ||
-         (request.auth.uid in existing().teamBMemberUids && incoming().buzzedTeam == 'B')) &&
+         (request.auth.uid in existing().teamBMemberUids && incoming().buzzedTeam == 'B') ||
+         (incoming().buzzedTeam in ['C', 'D'] && isMemberOfExtraTeam(matchId, incoming().buzzedTeam))) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'buzzedTeam', 'buzzedByUid', 'buzzedByName', 'buzzedAtMs', 'updatedAt']);
+    }
+
+    function isValidExtraTeam(data) {
+      return data.teamKey in ['C', 'D'] &&
+        data.teamName is string && data.teamName.size() >= 1 && data.teamName.size() <= 60 &&
+        data.captainId is string && data.captainId.size() <= 128 &&
+        data.captainName is string && data.captainName.size() <= 80 &&
+        data.memberUids is list && data.memberUids.size() <= 15 &&
+        data.memberNames is list && data.memberNames.size() == data.memberUids.size() &&
+        data.score is int && data.score >= -5000 && data.score <= 100000 &&
+        data.correct is int && data.correct >= 0 && data.correct <= 500 &&
+        data.answered is int && data.answered >= 0 && data.answered <= 500 &&
+        data.streak is int && data.streak >= 0 && data.streak <= 500 &&
+        data.avgMs is int && data.avgMs >= 0 && data.avgMs <= 600000 &&
+        data.selectedOption is int && data.selectedOption >= -1 && data.selectedOption <= 3 &&
+        data.answerTimeMs is int && data.answerTimeMs >= 0 && data.answerTimeMs <= 600000 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAudienceMember(data) {
+      return data.uid == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.cheeringTeam in ['NONE', 'A', 'B', 'C', 'D'] &&
+        data.reaction in ['', 'CLAP', 'FIRE', 'HEART', 'BRAIN', 'TROPHY', 'WOW'] &&
+        data.reactionAtMs is int && data.reactionAtMs >= 0 &&
+        data.pollQuestionIndex is int && data.pollQuestionIndex >= -1 && data.pollQuestionIndex <= 500 &&
+        data.pollOption is int && data.pollOption >= -1 && data.pollOption <= 3 &&
+        data.joinedAtMs is int && data.joinedAtMs >= 0 &&
+        data.lastSeenAtMs is int && data.lastSeenAtMs >= 0;
     }
 
     function isSubmittingLiveOption() {
@@ -1646,7 +1712,7 @@ service cloud.firestore {
           isJoiningLiveTeamB() ||
           isLeavingLiveTeamA() ||
           isLeavingLiveTeamB() ||
-          isPressingLiveBuzzer() ||
+          isPressingLiveBuzzer(matchId) ||
           isSubmittingLiveOption() ||
           isUpdatingLiveSpeaker()
         );
@@ -1680,7 +1746,7 @@ service cloud.firestore {
           incoming().matchId == matchId &&
           incoming().senderId == request.auth.uid &&
           incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
-          incoming().senderRole in ['HOST', 'TEAM_A', 'TEAM_B'] &&
+          incoming().senderRole in ['HOST', 'TEAM_A', 'TEAM_B', 'TEAM_C', 'TEAM_D'] &&
           (incoming().senderRole != 'HOST' || isAdmin()) &&
           incoming().seq is int && incoming().seq >= 0 &&
           incoming().audioBase64 is string && incoming().audioBase64.size() >= 4 && incoming().audioBase64.size() <= 16000 &&
@@ -1692,6 +1758,63 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(matchId) && isValidId(packetId) &&
           (isAdmin() || existing().senderId == request.auth.uid);
+      }
+
+      // Dynamic extra teams (Team C & Team D) for 3-team and 4-team matches
+      match /extra_teams/{teamKey} {
+        allow get, list: if isSignedIn() && isValidId(matchId);
+        allow create: if isAdmin() &&
+          isValidId(matchId) &&
+          teamKey in ['C', 'D'] &&
+          incoming().teamKey == teamKey &&
+          isValidExtraTeam(incoming());
+        allow update: if isSignedIn() &&
+          isValidId(matchId) &&
+          teamKey in ['C', 'D'] &&
+          incoming().teamKey == teamKey &&
+          isValidExtraTeam(incoming()) && (
+            isAdmin() ||
+            (isUserActiveForCommunity() &&
+              !(request.auth.uid in existing().memberUids) &&
+              incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+              request.auth.uid in incoming().memberUids &&
+              incoming().memberUids.hasAll(existing().memberUids) &&
+              incoming().memberUids.size() <= get(/databases/$(database)/documents/live_matches/$(matchId)).data.get('maxPlayersPerTeam', 10) &&
+              (get(/databases/$(database)/documents/live_matches/$(matchId)).data.status == 'LOBBY' ||
+               get(/databases/$(database)/documents/live_matches/$(matchId)).data.allowLateJoin == true) &&
+              ((existing().captainId != '' && incoming().captainId == existing().captainId && incoming().captainName == existing().captainName) ||
+               (existing().captainId == '' && incoming().captainId == request.auth.uid)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'captainId', 'captainName', 'updatedAt'])) ||
+            (isUserActiveForCommunity() &&
+              get(/databases/$(database)/documents/live_matches/$(matchId)).data.status == 'LOBBY' &&
+              (request.auth.uid in existing().memberUids) &&
+              !(request.auth.uid in incoming().memberUids) &&
+              incoming().memberUids.size() + 1 == existing().memberUids.size() &&
+              existing().memberUids.hasAll(incoming().memberUids) &&
+              ((existing().captainId != request.auth.uid && incoming().captainId == existing().captainId && incoming().captainName == existing().captainName) ||
+               (existing().captainId == request.auth.uid && (incoming().captainId == '' || incoming().captainId in incoming().memberUids))) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'captainId', 'captainName', 'updatedAt'])) ||
+            (isUserActiveForCommunity() &&
+              (request.auth.uid in existing().memberUids) &&
+              existing().selectedOption == -1 &&
+              incoming().selectedOption >= 0 &&
+              get(/databases/$(database)/documents/live_matches/$(matchId)).data.status == 'LIVE' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['selectedOption', 'answerTimeMs', 'updatedAt']))
+          );
+        allow delete: if isAdmin() && isValidId(matchId) && teamKey in ['C', 'D'];
+      }
+
+      // Live audience members: fan battle cheering, reactions, and Ask-the-Audience votes (zero contention per viewer)
+      match /audience/{viewerId} {
+        allow get, list: if isSignedIn() && isValidId(matchId);
+        allow create, update: if isSignedIn() &&
+          isUserActiveForCommunity() &&
+          isValidId(matchId) &&
+          viewerId == request.auth.uid &&
+          isValidAudienceMember(incoming()) &&
+          get(/databases/$(database)/documents/live_matches/$(matchId)).data.get('audienceEnabled', true) == true;
+        allow delete: if isSignedIn() && isValidId(matchId) &&
+          (isAdmin() || viewerId == request.auth.uid);
       }
 
       // Per-question scoring & timing events for deep analytics
@@ -1716,8 +1839,9 @@ service cloud.firestore {
           incoming().matchId == matchId &&
           incoming().senderId == request.auth.uid &&
           incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
-          incoming().senderRole in ['HOST', 'TEAM_A', 'TEAM_B', 'SPECTATOR'] &&
+          incoming().senderRole in ['HOST', 'TEAM_A', 'TEAM_B', 'TEAM_C', 'TEAM_D', 'SPECTATOR'] &&
           (incoming().senderRole != 'HOST' || isAdmin()) &&
+          (incoming().senderRole != 'SPECTATOR' || isAdmin() || get(/databases/$(database)/documents/live_matches/$(matchId)).data.get('audienceChatEnabled', true) == true) &&
           incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 300 &&
           incoming().createdAt is timestamp && incoming().createdAt <= request.time;
         allow update: if false;

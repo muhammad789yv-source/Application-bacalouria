@@ -55,6 +55,8 @@ import com.example.data.CompetitionQuestion
 import com.example.data.QuizDifficulty
 import com.example.data.QuizQuestion
 import com.example.data.UiState
+import com.example.ui.components.QuestionHeaderImage
+import com.example.ui.components.QuestionImagePickerField
 import com.example.ui.theme.PriorityLow
 import com.example.ui.theme.PriorityLowBg
 
@@ -77,6 +79,8 @@ fun OwnerCompetitionsTab(
         explanation: String,
         points: Long,
         orderIndex: Long,
+        imageBase64: String,
+        imageUrl: String,
     ) -> Unit,
     onUploadQuestionsBatch: (
         competitionId: String,
@@ -95,6 +99,7 @@ fun OwnerCompetitionsTab(
     ) -> Unit,
     onDeleteQuestion: (competitionId: String, questionId: String) -> Unit,
     onResetStudentEntry: (competitionId: String, userId: String) -> Unit,
+    onNotify: (String) -> Unit = {},
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var uploadMode by remember { mutableIntStateOf(0) } // 0=Manual, 1=Bulk paste, 2=AI
@@ -213,9 +218,10 @@ fun OwnerCompetitionsTab(
 
             when (uploadMode) {
                 0 -> ManualQuestionForm(
-                    onUpload = { q, opts, correctIdx, exp, pts ->
-                        onAddQuestion(activeCompetition.id, q, opts, correctIdx, exp, pts, questions.size.toLong())
+                    onUpload = { q, opts, correctIdx, exp, pts, imgB64 ->
+                        onAddQuestion(activeCompetition.id, q, opts, correctIdx, exp, pts, questions.size.toLong(), imgB64, "")
                     },
+                    onError = onNotify,
                 )
                 1 -> BulkQuestionPasteForm(
                     onUploadBatch = { parsed, pts ->
@@ -250,7 +256,14 @@ fun OwnerCompetitionsTab(
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (q.hasHeaderImage) {
+                                    QuestionHeaderImage(
+                                        imageBase64 = q.imageBase64,
+                                        imageUrl = q.imageUrl,
+                                        maxHeight = 110.dp,
+                                    )
+                                }
                                 Text("س${idx + 1}: ${q.question}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
                                 val correctText = q.options.getOrNull(q.correctIndex.toInt()).orEmpty()
                                 Text("الإجابة الصحيحة: $correctText (${q.points} نقطة)", style = MaterialTheme.typography.labelSmall, color = PriorityLow)
@@ -305,9 +318,11 @@ fun OwnerCompetitionsTab(
 
 @Composable
 private fun ManualQuestionForm(
-    onUpload: (question: String, options: List<String>, correctIndex: Int, explanation: String, points: Long) -> Unit,
+    onUpload: (question: String, options: List<String>, correctIndex: Int, explanation: String, points: Long, imageBase64: String) -> Unit,
+    onError: (String) -> Unit = {},
 ) {
     var question by remember { mutableStateOf("") }
+    var imageBase64 by remember { mutableStateOf("") }
     var opt1 by remember { mutableStateOf("") }
     var opt2 by remember { mutableStateOf("") }
     var opt3 by remember { mutableStateOf("") }
@@ -320,6 +335,13 @@ private fun ManualQuestionForm(
         listOf(opt1, opt2, opt3, opt4).all { it.isNotBlank() }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        QuestionImagePickerField(
+            imageBase64 = imageBase64,
+            onDarkBackground = false,
+            onImagePicked = { b64 -> imageBase64 = b64 },
+            onRemoveImage = { imageBase64 = "" },
+            onError = onError,
+        )
         OutlinedTextField(
             value = question,
             onValueChange = { if (it.length <= 800) question = it },
@@ -378,8 +400,10 @@ private fun ManualQuestionForm(
                     correctIdx,
                     explanation,
                     pointsText.toLongOrNull()?.coerceIn(1L, 100L) ?: 10L,
+                    imageBase64,
                 )
                 question = ""
+                imageBase64 = ""
                 opt1 = ""
                 opt2 = ""
                 opt3 = ""

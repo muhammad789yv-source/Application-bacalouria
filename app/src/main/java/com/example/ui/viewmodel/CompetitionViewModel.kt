@@ -84,16 +84,16 @@ class CompetitionViewModel(
         _selectedCompetitionId
             .flatMapLatest { compId ->
                 if (compId.isNullOrBlank()) {
-                    flowOf(emptyList())
+                    flowOf<UiState<List<CompetitionQuestion>>>(UiState.Success(emptyList()))
                 } else {
                     repository.observeQuestions(currentUserId, compId)
+                        .map<List<CompetitionQuestion>, UiState<List<CompetitionQuestion>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val root = error.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "Error observing competition questions", root)
+                            emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                        }
                 }
-            }
-            .map<List<CompetitionQuestion>, UiState<List<CompetitionQuestion>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing competition questions", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
@@ -101,16 +101,16 @@ class CompetitionViewModel(
         _selectedCompetitionId
             .flatMapLatest { compId ->
                 if (compId.isNullOrBlank()) {
-                    flowOf(emptyList())
+                    flowOf<UiState<List<CompetitionEntry>>>(UiState.Success(emptyList()))
                 } else {
                     repository.observeLeaderboard(currentUserId, compId)
+                        .map<List<CompetitionEntry>, UiState<List<CompetitionEntry>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val root = error.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "Error observing leaderboard", root)
+                            emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                        }
                 }
-            }
-            .map<List<CompetitionEntry>, UiState<List<CompetitionEntry>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing leaderboard", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
@@ -170,9 +170,21 @@ class CompetitionViewModel(
         explanation: String,
         points: Long,
         orderIndex: Long,
+        imageBase64: String = "",
+        imageUrl: String = "",
     ) {
         runMutation("تم رفع السؤال إلى المسابقة بنجاح!") {
-            repository.addQuestion(competitionId, question, options, correctIndex, explanation, points, orderIndex)
+            repository.addQuestion(
+                competitionId = competitionId,
+                question = question,
+                options = options,
+                correctIndex = correctIndex,
+                explanation = explanation,
+                points = points,
+                orderIndex = orderIndex,
+                imageBase64 = imageBase64,
+                imageUrl = imageUrl,
+            )
         }
     }
 
