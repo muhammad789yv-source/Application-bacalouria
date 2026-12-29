@@ -215,11 +215,13 @@ class CompetitionRepository(
             val compRef = db.collection("competitions").document(competitionId)
             val questionsSnap = compRef.collection("questions").get().await()
             val entriesSnap = compRef.collection("entries").get().await()
-            val batch = db.batch()
-            questionsSnap.documents.forEach { batch.delete(it.reference) }
-            entriesSnap.documents.forEach { batch.delete(it.reference) }
-            batch.delete(compRef)
-            batch.commit().await()
+            val allRefs = questionsSnap.documents.map { it.reference } + entriesSnap.documents.map { it.reference }
+            allRefs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it) }
+                batch.commit().await()
+            }
+            compRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -388,6 +390,10 @@ class CompetitionRepository(
                 .collection("entries").document(uid)
             docPath = ref.path
             withAuthRetry {
+                val existing = ref.get().await()
+                if (existing.exists()) {
+                    throw IllegalStateException("لقد أرسلت إجابتك في هذه المسابقة من قبل بالفعل.")
+                }
                 ref.set(
                     mapOf(
                         "competitionId" to competitionId,

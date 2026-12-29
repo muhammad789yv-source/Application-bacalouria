@@ -241,45 +241,66 @@ class CourseCouponRepository(private val db: FirebaseFirestore) {
         rawCode: String,
     ): Result<CourseEnrollment> = try {
         require(userId.isNotBlank()) { "لازم تسجّل دخولك بحساب جوجل الأول." }
-        val coupon = lookupCoupon(rawCode, courseId, userId).getOrThrow()
-        if (!coupon.isHundredPercentFree) {
-            throw IllegalStateException("هذا الكوبون لا يمنح خصم 100% — استخدمه لحساب السعر المخفّض عند الدفع.")
+        val normalized = normalizeCode(rawCode)
+        require(normalized.matches(Regex("^[A-Z0-9_-]{3,40}$"))) {
+            "اكتب كود الكوبون بشكل صحيح (حروف إنجليزية وأرقام فقط، 3 أحرف على الأقل)."
         }
 
-        val couponRef = couponsCol.document(coupon.code)
+        val couponRef = couponsCol.document(normalized)
         val enrollmentRef = db.collection("users")
             .document(userId)
             .collection("course_enrollments")
             .document(courseId)
 
-        val batch = db.batch()
-        batch.update(
-            couponRef,
-            mapOf(
-                "usedCount" to coupon.usedCount + 1,
-                "usedBy" to FieldValue.arrayUnion(userId),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-        )
-        batch.set(
-            enrollmentRef,
-            mapOf(
-                "userId" to userId,
-                "courseId" to courseId,
-                "codeId" to coupon.code,
-                "code" to coupon.code,
-                "grantType" to "COUPON_100",
-                "redeemedAt" to FieldValue.serverTimestamp(),
-            ),
-        )
-        batch.commit().await()
+        db.runTransaction { tx ->
+            val snap = tx.get(couponRef)
+            if (!snap.exists()) {
+                throw IllegalStateException("كوبون الخصم غير موجود. تأكد من الكود وحاول مرة أخرى.")
+            }
+            val coupon = parseCoupon(snap)
+                ?: throw IllegalStateException("تعذر قراءة بيانات الكوبون.")
+            if (!coupon.active) {
+                throw IllegalStateException("هذا الكوبون موقوف حالياً.")
+            }
+            if (!coupon.appliesTo(courseId)) {
+                throw IllegalStateException("هذا الكوبون مخصص لكورس آخر.")
+            }
+            if (userId in coupon.usedBy) {
+                throw IllegalStateException("لقد استخدمت هذا الكوبون من قبل.")
+            }
+            if (coupon.isExhausted) {
+                throw IllegalStateException("انتهى عدد مرات استخدام هذا الكوبون.")
+            }
+            if (!coupon.isHundredPercentFree) {
+                throw IllegalStateException("هذا الكوبون لا يمنح خصم 100% — استخدمه لحساب السعر المخفّض عند الدفع.")
+            }
+            tx.update(
+                couponRef,
+                mapOf(
+                    "usedCount" to coupon.usedCount + 1,
+                    "usedBy" to FieldValue.arrayUnion(userId),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            tx.set(
+                enrollmentRef,
+                mapOf(
+                    "userId" to userId,
+                    "courseId" to courseId,
+                    "codeId" to coupon.code,
+                    "code" to coupon.code,
+                    "grantType" to "COUPON_100",
+                    "redeemedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+        }.await()
 
         Result.success(
             CourseEnrollment(
                 userId = userId,
                 courseId = courseId,
-                codeId = coupon.code,
-                code = coupon.code,
+                codeId = normalized,
+                code = normalized,
                 redeemedAtMs = System.currentTimeMillis(),
             ),
         )

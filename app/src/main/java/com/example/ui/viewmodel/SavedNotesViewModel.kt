@@ -9,6 +9,7 @@ import com.example.data.FileBlobRepository
 import com.example.data.SavedNote
 import com.example.data.SavedNotesRepository
 import com.example.data.UiState
+import com.example.data.friendlyArabicFirestoreError
 import com.example.utils.decodeSafeBitmapFromUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,9 +54,7 @@ class SavedNotesViewModel(
         observeJob = viewModelScope.launch {
             repository.observeNotes(currentUserId)
                 .catch { e ->
-                    _notesState.value = UiState.Error(
-                        e.localizedMessage ?: "تعذر تحميل محفوظاتك السحابية حالياً.",
-                    )
+                    _notesState.value = UiState.Error(friendlyArabicFirestoreError(e))
                 }
                 .collect { list ->
                     _notesState.value = UiState.Success(list)
@@ -84,7 +83,7 @@ class SavedNotesViewModel(
                 onNotify("تم الحفظ في محفوظاتك السحابية.")
                 onComplete(true)
             }.onFailure { err ->
-                onNotify(err.localizedMessage ?: "تعذر حفظ الملاحظة.")
+                onNotify(friendlyArabicFirestoreError(err))
                 onComplete(false)
             }
         }
@@ -131,7 +130,7 @@ class SavedNotesViewModel(
             val blob = uploadRes.getOrElse { err ->
                 _isSaving.value = false
                 _uploadProgress.value = null
-                onNotify(err.localizedMessage ?: "تعذر رفع الصورة للسحابة.")
+                onNotify(friendlyArabicFirestoreError(err))
                 onComplete(false)
                 return@launch
             }
@@ -153,7 +152,7 @@ class SavedNotesViewModel(
                 onComplete(true)
             }.onFailure { err ->
                 runCatching { blobRepository.deleteBlob(blob.blobId) }
-                onNotify(err.localizedMessage ?: "تعذر حفظ بيانات الصورة.")
+                onNotify(friendlyArabicFirestoreError(err))
                 onComplete(false)
             }
         }
@@ -197,7 +196,7 @@ class SavedNotesViewModel(
             val blob = uploadRes.getOrElse { err ->
                 _isSaving.value = false
                 _uploadProgress.value = null
-                onNotify(err.localizedMessage ?: "تعذر رفع التسجيل الصوتي للسحابة.")
+                onNotify(friendlyArabicFirestoreError(err))
                 onComplete(false)
                 return@launch
             }
@@ -221,7 +220,7 @@ class SavedNotesViewModel(
                 onComplete(true)
             }.onFailure { err ->
                 runCatching { blobRepository.deleteBlob(blob.blobId) }
-                onNotify(err.localizedMessage ?: "تعذر حفظ بيانات التسجيل الصوتي.")
+                onNotify(friendlyArabicFirestoreError(err))
                 onComplete(false)
             }
         }
@@ -243,7 +242,7 @@ class SavedNotesViewModel(
                 onNotify("تم تحديث الملاحظة بنجاح.")
                 onComplete(true)
             }.onFailure { err ->
-                onNotify(err.localizedMessage ?: "تعذر تحديث الملاحظة.")
+                onNotify(friendlyArabicFirestoreError(err))
                 onComplete(false)
             }
         }
@@ -252,7 +251,7 @@ class SavedNotesViewModel(
     fun togglePin(note: SavedNote) {
         viewModelScope.launch {
             repository.togglePin(note.id, !note.pinned).onFailure { err ->
-                onNotify(err.localizedMessage ?: "تعذر تحديث التثبيت.")
+                onNotify(friendlyArabicFirestoreError(err))
             }
         }
     }
@@ -261,7 +260,7 @@ class SavedNotesViewModel(
         viewModelScope.launch {
             repository.deleteNote(note.id, note.mediaBlobId, blobRepository)
                 .onSuccess { onNotify("تم حذف العنصر من محفوظاتك.") }
-                .onFailure { err -> onNotify(err.localizedMessage ?: "تعذر الحذف.") }
+                .onFailure { err -> onNotify(friendlyArabicFirestoreError(err)) }
         }
     }
 }

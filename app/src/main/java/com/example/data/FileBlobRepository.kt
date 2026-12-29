@@ -83,6 +83,9 @@ class FileBlobRepository(
 
             val cleanName = name.trim().ifBlank { "file.bin" }.take(160)
             val cleanMime = mime.trim().ifBlank { "application/octet-stream" }.take(100)
+            require(kind != "FILE" || !isDangerousAttachment(cleanName, cleanMime)) {
+                "نوع الملف غير مسموح به لأسباب أمنية."
+            }
 
             val metaRef = blobsCollection.document(blobId)
             val metaPayload = buildMap<String, Any> {
@@ -135,7 +138,7 @@ class FileBlobRepository(
             throw e
         } catch (e: Exception) {
             // Best-effort cleanup if upload fails partway through
-            runCatching { blobsCollection.document(blobId).delete().await() }
+            runCatching { deleteBlob(blobId) }
             handleFirestoreError(e, OperationType.CREATE, "file_blobs/$blobId")
             Result.failure(e)
         }
@@ -154,6 +157,9 @@ class FileBlobRepository(
             val uid = requireUserId()
             val cleanName = displayName.trim().ifBlank { "file.bin" }.take(160)
             val cleanMime = mime.trim().ifBlank { "application/octet-stream" }.take(100)
+            require(kind != "FILE" || !isDangerousAttachment(cleanName, cleanMime)) {
+                "نوع الملف غير مسموح به لأسباب أمنية."
+            }
 
             // Copy the picked document to a temp file first, in small buffers, so a 40 MB PDF
             // never sits in RAM twice. The chunks are then read back from disk one at a time.
@@ -194,6 +200,7 @@ class FileBlobRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "file_blobs")
             Result.failure(e)
         } finally {
             tempFile?.let { runCatching { it.delete() } }
@@ -263,7 +270,7 @@ class FileBlobRepository(
                 onProgress(uploadedCount, totalChunks)
             }
         } catch (e: Exception) {
-            runCatching { metaRef.delete().await() }
+            runCatching { deleteBlob(blobId) }
             throw e
         }
 

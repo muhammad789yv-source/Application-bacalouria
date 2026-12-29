@@ -229,10 +229,21 @@ class AppRepository(
                     put("address", address.trim().take(200))
                 }
                 if (phoneNumber != null) {
-                    val sanitizedPhone = phoneNumber.trim()
-                        .filter { it.isDigit() || it in "+()- " }
+                    val asciiNormalized = buildString(phoneNumber.length) {
+                        for (ch in phoneNumber.trim()) {
+                            append(
+                                when (ch) {
+                                    in '\u0660'..'\u0669' -> ('0' + (ch - '\u0660'))
+                                    in '\u06F0'..'\u06F9' -> ('0' + (ch - '\u06F0'))
+                                    else -> ch
+                                },
+                            )
+                        }
+                    }
+                    val sanitizedPhone = asciiNormalized
+                        .filter { it in '0'..'9' || it in "+()- " }
                         .take(24)
-                    if (sanitizedPhone.isEmpty() || sanitizedPhone.count { it.isDigit() } in 7..20) {
+                    if (sanitizedPhone.isEmpty() || sanitizedPhone.count { it in '0'..'9' } in 7..20) {
                         put("phoneNumber", sanitizedPhone)
                     } else {
                         throw IllegalArgumentException("رقم الهاتف غير صالح — أدخل رقم هاتف صحيح.")
@@ -615,26 +626,28 @@ class AppRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch" }
-            db.collection("users").document(uid).collection("daily_plans")
-                .document(plan.epochDay.toString())
-                .set(
-                    mapOf(
-                        "epochDay" to plan.epochDay,
-                        "headline" to plan.headline.take(200),
-                        "tip" to plan.tip.take(400),
-                        "tasks" to plan.tasks.take(12).map { task ->
-                            mapOf(
-                                "subject" to task.subject.take(60),
-                                "topic" to task.topic.take(160),
-                                "minutes" to task.minutes.coerceIn(5L, 180L),
-                                "reason" to task.reason.take(200),
-                                "done" to task.done,
-                            )
-                        },
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+            withAuthRetry {
+                db.collection("users").document(uid).collection("daily_plans")
+                    .document(plan.epochDay.toString())
+                    .set(
+                        mapOf(
+                            "epochDay" to plan.epochDay,
+                            "headline" to plan.headline.take(200),
+                            "tip" to plan.tip.take(400),
+                            "tasks" to plan.tasks.take(12).map { task ->
+                                mapOf(
+                                    "subject" to task.subject.take(60),
+                                    "topic" to task.topic.take(160),
+                                    "minutes" to task.minutes.coerceIn(5L, 180L),
+                                    "reason" to task.reason.take(200),
+                                    "done" to task.done,
+                                )
+                            },
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -739,7 +752,6 @@ class AppRepository(
         return try {
             requireUserId()
             val ref = db.collection("app_config").document(BaccalaureateDefaults.LIVE_CONFIG_DOC_ID)
-            val snap = ref.get().await()
             val cleanVersion = nextVersion.coerceIn(1L, 100000L)
             val cleanMinVersionCode = minRequiredVersionCode.coerceIn(1L, 100000L)
             val normalizedUpdateUrl = normalizeOptionalHttpsUrl(updateUrl, 400)
@@ -764,6 +776,7 @@ class AppRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             withAuthRetry {
+                val snap = ref.get().await()
                 if (snap.exists()) {
                     ref.update(common).await()
                 } else {

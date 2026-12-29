@@ -200,7 +200,10 @@ class AnnouncementsRepository(
                 put("attachmentType", attachment.type)
                 if (attachment.name.isNotBlank()) put("attachmentName", attachment.name.take(160))
                 if (attachment.mime.isNotBlank()) put("attachmentMime", attachment.mime.take(100))
-                if (!attachment.url.isNullOrBlank()) put("attachmentUrl", attachment.url.take(800))
+                val rawUrl = attachment.url?.trim().orEmpty()
+                if (rawUrl.startsWith("https://", ignoreCase = true) || rawUrl.startsWith("http://", ignoreCase = true)) {
+                    put("attachmentUrl", rawUrl.take(800))
+                }
                 if (!attachment.base64.isNullOrBlank()) put("attachmentBase64", attachment.base64.take(520_000))
                 if (!attachment.blobId.isNullOrBlank()) put("attachmentBlobId", attachment.blobId.take(128))
                 if (attachment.sizeBytes > 0L) put("attachmentSizeBytes", attachment.sizeBytes)

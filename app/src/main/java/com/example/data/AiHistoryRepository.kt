@@ -228,10 +228,12 @@ class AiHistoryRepository(
             val convRef = db.collection("users").document(uid)
                 .collection("ai_conversations").document(conversationId)
             val msgs = convRef.collection("messages").get().await()
-            val batch = db.batch()
-            msgs.documents.forEach { batch.delete(it.reference) }
-            batch.delete(convRef)
-            batch.commit().await()
+            msgs.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            convRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

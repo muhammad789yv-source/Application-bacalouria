@@ -771,13 +771,17 @@ class LiveMatchRepository(
             "updatedAt" to FieldValue.serverTimestamp(),
         )
         withAuthRetry {
+            val cRef = mRef.collection("extra_teams").document("C")
+            val dRef = mRef.collection("extra_teams").document("D")
+            val updateC = !teamCName.isNullOrBlank() && runCatching { cRef.get().await().exists() }.getOrDefault(false)
+            val updateD = !teamDName.isNullOrBlank() && runCatching { dRef.get().await().exists() }.getOrDefault(false)
             val batch = db.batch()
             batch.update(mRef, updates)
-            if (!teamCName.isNullOrBlank()) {
-                batch.update(mRef.collection("extra_teams").document("C"), mapOf("teamName" to teamCName.trim().take(60), "updatedAt" to FieldValue.serverTimestamp()))
+            if (updateC) {
+                batch.update(cRef, mapOf("teamName" to teamCName!!.trim().take(60), "updatedAt" to FieldValue.serverTimestamp()))
             }
-            if (!teamDName.isNullOrBlank()) {
-                batch.update(mRef.collection("extra_teams").document("D"), mapOf("teamName" to teamDName.trim().take(60), "updatedAt" to FieldValue.serverTimestamp()))
+            if (updateD) {
+                batch.update(dRef, mapOf("teamName" to teamDName!!.trim().take(60), "updatedAt" to FieldValue.serverTimestamp()))
             }
             batch.commit().await()
         }
@@ -1279,6 +1283,9 @@ class LiveMatchRepository(
             }
         }
         Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId/audience")
     }
 
     suspend fun setAudienceCheeringTeam(matchId: String, displayName: String, teamKey: String): Result<Unit> = runCatching {
@@ -1316,31 +1323,36 @@ class LiveMatchRepository(
         val uid = requireUserId()
         val now = System.currentTimeMillis()
         val ref = db.collection("live_matches").document(matchId).collection("audience").document(uid)
-        val snap = ref.get().await()
-        if (snap.exists()) {
-            ref.update(
-                mapOf(
-                    "reaction" to reaction.name,
-                    "reactionAtMs" to now,
-                    "lastSeenAtMs" to now,
-                ),
-            ).await()
-        } else {
-            ref.set(
-                hashMapOf<String, Any>(
-                    "uid" to uid,
-                    "displayName" to displayName.trim().ifBlank { "مشاهد" }.take(80),
-                    "cheeringTeam" to "NONE",
-                    "reaction" to reaction.name,
-                    "reactionAtMs" to now,
-                    "pollQuestionIndex" to -1L,
-                    "pollOption" to -1L,
-                    "joinedAtMs" to now,
-                    "lastSeenAtMs" to now,
-                ),
-            ).await()
+        withAuthRetry {
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "reaction" to reaction.name,
+                        "reactionAtMs" to now,
+                        "lastSeenAtMs" to now,
+                    ),
+                ).await()
+            } else {
+                ref.set(
+                    hashMapOf<String, Any>(
+                        "uid" to uid,
+                        "displayName" to displayName.trim().ifBlank { "مشاهد" }.take(80),
+                        "cheeringTeam" to "NONE",
+                        "reaction" to reaction.name,
+                        "reactionAtMs" to now,
+                        "pollQuestionIndex" to -1L,
+                        "pollOption" to -1L,
+                        "joinedAtMs" to now,
+                        "lastSeenAtMs" to now,
+                    ),
+                ).await()
+            }
         }
         Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.UPDATE, "live_matches/$matchId/audience")
     }
 
     suspend fun submitAudiencePollVote(matchId: String, displayName: String, questionIndex: Long, optionIndex: Int): Result<Unit> = runCatching {
@@ -1386,6 +1398,9 @@ class LiveMatchRepository(
             db.collection("live_matches").document(matchId).collection("audience").document(viewerUid).delete().await()
         }
         Unit
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        if (err is Exception) handleFirestoreError(err, OperationType.DELETE, "live_matches/$matchId/audience/$viewerUid")
     }
 
     suspend fun leaveAudience(matchId: String) {
@@ -1472,6 +1487,8 @@ class LiveMatchRepository(
 
     suspend fun addQuestion(matchId: String, draft: DraftLiveQuestion, orderIndex: Long): Result<Unit> = runCatching {
         requireUserId()
+        val cleanQuestionText = draft.questionText.trim().take(800)
+        require(cleanQuestionText.length >= 3) { "نص السؤال قصير جداً — اكتب 3 أحرف على الأقل." }
         val qRef = db.collection("live_matches").document(matchId).collection("questions").document()
         val mRef = db.collection("live_matches").document(matchId)
         val cleanOpts = draft.options.map { it.trim().take(200) }.filter { it.isNotBlank() }.take(4)
@@ -1481,7 +1498,7 @@ class LiveMatchRepository(
             "category" to draft.category.trim().ifBlank { "معلومات عامة" }.take(60),
             "questionType" to draft.type.name,
             "difficulty" to draft.difficulty.name,
-            "questionText" to draft.questionText.trim().take(800),
+            "questionText" to cleanQuestionText,
             "options" to cleanOpts,
             "correctIndex" to correctIdx,
             "oralAnswer" to draft.oralAnswer.trim().take(300),
@@ -1518,7 +1535,10 @@ class LiveMatchRepository(
         if (drafts.isEmpty()) return@runCatching 0
         val mRef = db.collection("live_matches").document(matchId)
         val qCol = mRef.collection("questions")
-        val limited = drafts.take(80)
+        val limited = drafts
+            .filter { it.questionText.trim().length >= 3 }
+            .take(80)
+        require(limited.isNotEmpty()) { "كل سؤال لازم يحتوي على 3 أحرف على الأقل." }
         withAuthRetry {
             val batch = db.batch()
             limited.forEachIndexed { idx, draft ->

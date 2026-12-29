@@ -249,17 +249,19 @@ class VideoRepository(
     /** ترتيب جديد لمجموعة دروس داخل نفس الوحدة في عملية واحدة (Atomic Batch). */
     suspend fun applyLessonOrder(ordered: List<StudyVideo>): Result<Unit> = try {
         if (ordered.isNotEmpty()) {
-            val batch = db.batch()
-            ordered.forEachIndexed { index, lesson ->
-                val ref = videosCollection.document(lesson.id)
-                val payload = mapOf(
-                    "unitId" to if (lesson.unitId.isNullOrBlank()) FieldValue.delete() else lesson.unitId,
-                    "order" to index,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-                batch.update(ref, payload)
+            ordered.mapIndexed { index, lesson -> lesson to index }.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (lesson, index) ->
+                    val ref = videosCollection.document(lesson.id)
+                    val payload = mapOf(
+                        "unitId" to if (lesson.unitId.isNullOrBlank()) FieldValue.delete() else lesson.unitId,
+                        "order" to index,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    batch.update(ref, payload)
+                }
+                batch.commit().await()
             }
-            batch.commit().await()
         }
         Result.success(Unit)
     } catch (e: CancellationException) {
@@ -279,7 +281,16 @@ class VideoRepository(
         fun normalizeDirectVideoUrl(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return ""
-            val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
+            val lower = trimmed.lowercase()
+            require(
+                !lower.startsWith("javascript:") &&
+                    !lower.startsWith("data:") &&
+                    !lower.startsWith("file:") &&
+                    !lower.startsWith("ftp:"),
+            ) {
+                "صيغة رابط الفيديو غير مدعومة أو غير آمنة — استخدم رابط يبدأ بـ https://"
+            }
+            val withScheme = if (lower.startsWith("http://") || lower.startsWith("https://")) trimmed else "https://$trimmed"
             val driveId = DRIVE_FILE_ID_REGEX.find(withScheme)?.groupValues?.getOrNull(1)
                 ?: DRIVE_OPEN_ID_REGEX.find(withScheme)?.groupValues?.getOrNull(1)
             return if (!driveId.isNullOrBlank()) {

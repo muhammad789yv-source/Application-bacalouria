@@ -4,6 +4,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -162,7 +163,7 @@ class SupportRepository(private val db: FirebaseFirestore) {
         category: SupportCategory,
         aiSummary: String,
         transcriptMessages: List<Pair<String, String>>, // (senderRole: USER|AI, text)
-    ): Result<String> = runCatching {
+    ): Result<String> = try {
         require(userId.isNotBlank()) { "يلزم تسجيل الدخول لفتح تذكرة دعم." }
         val cleanSubject = subject.trim().take(140).ifBlank { "طلب دعم فني" }
         val cleanSummary = aiSummary.trim().take(2000)
@@ -170,9 +171,7 @@ class SupportRepository(private val db: FirebaseFirestore) {
             ?: cleanSummary.take(280).ifBlank { cleanSubject }
 
         val ticketRef = ticketsCol.document()
-        val batch = db.batch()
-        batch.set(
-            ticketRef,
+        ticketRef.set(
             mapOf(
                 "userId" to userId,
                 "userName" to userName.trim().take(80).ifBlank { "طالب" },
@@ -187,27 +186,37 @@ class SupportRepository(private val db: FirebaseFirestore) {
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
-        )
+        ).await()
 
-        transcriptMessages.takeLast(12).forEach { (role, rawText) ->
+        val validTranscript = transcriptMessages.takeLast(12).mapNotNull { (role, rawText) ->
             val text = rawText.trim().take(4000)
-            if (text.isBlank()) return@forEach
-            val safeRole = if (role == "AI") "AI" else "USER"
-            val msgRef = ticketRef.collection("messages").document()
-            batch.set(
-                msgRef,
-                mapOf(
-                    "ticketId" to ticketRef.id,
-                    "senderId" to userId,
-                    "senderName" to if (safeRole == "AI") "مساعد الدعم الذكي" else userName.trim().take(80).ifBlank { "طالب" },
-                    "senderRole" to safeRole,
-                    "text" to text,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                ),
-            )
+            if (text.isBlank()) null else role to text
         }
-        batch.commit().await()
-        ticketRef.id
+        if (validTranscript.isNotEmpty()) {
+            val batch = db.batch()
+            validTranscript.forEach { (role, text) ->
+                val safeRole = if (role == "AI") "AI" else "USER"
+                val msgRef = ticketRef.collection("messages").document()
+                batch.set(
+                    msgRef,
+                    mapOf(
+                        "ticketId" to ticketRef.id,
+                        "senderId" to userId,
+                        "senderName" to if (safeRole == "AI") "مساعد الدعم الذكي" else userName.trim().take(80).ifBlank { "طالب" },
+                        "senderRole" to safeRole,
+                        "text" to text,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                )
+            }
+            batch.commit().await()
+        }
+        Result.success(ticketRef.id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "support_tickets")
+        Result.failure(e)
     }
 
     suspend fun sendMessage(
@@ -217,7 +226,7 @@ class SupportRepository(private val db: FirebaseFirestore) {
         isAdminReply: Boolean,
         text: String,
         reopenIfResolved: Boolean = false,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = try {
         val cleanText = text.trim().take(4000)
         require(cleanText.isNotBlank()) { "اكتب الرسالة الأول." }
         val ticketRef = ticketsCol.document(ticketId)
@@ -247,20 +256,30 @@ class SupportRepository(private val db: FirebaseFirestore) {
         }
         batch.update(ticketRef, updateMap)
         batch.commit().await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "support_tickets/$ticketId/messages")
+        Result.failure(e)
     }
 
-    suspend fun updateTicketStatus(ticketId: String, status: SupportStatus): Result<Unit> = runCatching {
+    suspend fun updateTicketStatus(ticketId: String, status: SupportStatus): Result<Unit> = try {
         ticketsCol.document(ticketId).update(
             mapOf(
                 "status" to status.code,
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
         ).await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "support_tickets/$ticketId")
+        Result.failure(e)
     }
 
-    suspend fun markRead(ticketId: String, asAdmin: Boolean): Result<Unit> = runCatching {
+    suspend fun markRead(ticketId: String, asAdmin: Boolean): Result<Unit> = try {
         val field = if (asAdmin) "unreadByAdmin" else "unreadByUser"
         ticketsCol.document(ticketId).update(
             mapOf(
@@ -268,16 +287,28 @@ class SupportRepository(private val db: FirebaseFirestore) {
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
         ).await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "support_tickets/$ticketId")
+        Result.failure(e)
     }
 
-    suspend fun deleteTicket(ticketId: String): Result<Unit> = runCatching {
+    suspend fun deleteTicket(ticketId: String): Result<Unit> = try {
         val msgs = ticketsCol.document(ticketId).collection("messages").get().await()
-        val batch = db.batch()
-        msgs.documents.forEach { batch.delete(it.reference) }
-        batch.delete(ticketsCol.document(ticketId))
-        batch.commit().await()
-        Unit
+        msgs.documents.chunked(400).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { batch.delete(it.reference) }
+            batch.commit().await()
+        }
+        ticketsCol.document(ticketId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "support_tickets/$ticketId")
+        Result.failure(e)
     }
 
     companion object {

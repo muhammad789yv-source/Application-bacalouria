@@ -9,6 +9,7 @@ import com.example.data.SupportRepository
 import com.example.data.SupportStatus
 import com.example.data.SupportTicket
 import com.example.data.friendlyAiError
+import com.example.data.friendlyArabicFirestoreError
 import com.google.firebase.ai.type.content
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -109,7 +110,7 @@ class SupportViewModel(
         }
         myTicketsJob = viewModelScope.launch {
             supportRepository.observeMyTickets(currentUserId)
-                .catch { err -> _ticketsError.value = err.localizedMessage ?: "تعذر تحميل المحادثة." }
+                .catch { err -> _ticketsError.value = friendlyArabicFirestoreError(err) }
                 .collect { list ->
                     _myTickets.value = list
                     _ticketsError.value = null
@@ -131,7 +132,7 @@ class SupportViewModel(
         userMsgsJob?.cancel()
         userMsgsJob = viewModelScope.launch {
             supportRepository.observeMessages(conversationId)
-                .catch { err -> onNotify(err.localizedMessage ?: "تعذر تحميل الرسائل.") }
+                .catch { err -> onNotify(friendlyArabicFirestoreError(err)) }
                 .collect { msgs -> _userDirectMessages.value = msgs }
         }
     }
@@ -148,7 +149,7 @@ class SupportViewModel(
         allTicketsJob?.cancel()
         allTicketsJob = viewModelScope.launch {
             supportRepository.observeAllTickets()
-                .catch { err -> _ticketsError.value = err.localizedMessage ?: "تعذر تحميل محادثات الدعم." }
+                .catch { err -> _ticketsError.value = friendlyArabicFirestoreError(err) }
                 .collect { list ->
                     _allTickets.value = list
                     _ticketsError.value = null
@@ -172,7 +173,7 @@ class SupportViewModel(
         adminMsgsJob?.cancel()
         adminMsgsJob = viewModelScope.launch {
             supportRepository.observeMessages(ticketId)
-                .catch { err -> onNotify(err.localizedMessage ?: "تعذر تحميل رسائل المحادثة.") }
+                .catch { err -> onNotify(friendlyArabicFirestoreError(err)) }
                 .collect { msgs -> _selectedTicketMessages.value = msgs }
         }
         viewModelScope.launch {
@@ -311,7 +312,7 @@ class SupportViewModel(
                         observeUserConversationMessages(id)
                         onNotify("تم تحويل المحادثة للفريق البشري بنجاح.")
                     }.onFailure { err ->
-                        onNotify(err.localizedMessage ?: "تعذر تحويل المحادثة.")
+                        onNotify(friendlyArabicFirestoreError(err))
                     }
                 }
             } finally {
@@ -347,7 +348,7 @@ class SupportViewModel(
                     )
                     res.onSuccess { onDone(true) }
                         .onFailure { err ->
-                            onNotify(err.localizedMessage ?: "تعذر إرسال الرسالة.")
+                            onNotify(friendlyArabicFirestoreError(err))
                             onDone(false)
                         }
                 } else {
@@ -364,7 +365,7 @@ class SupportViewModel(
                         observeUserConversationMessages(id)
                         onDone(true)
                     }.onFailure { err ->
-                        onNotify(err.localizedMessage ?: "تعذر إرسال الرسالة.")
+                        onNotify(friendlyArabicFirestoreError(err))
                         onDone(false)
                     }
                 }
@@ -393,7 +394,7 @@ class SupportViewModel(
             )
             res.onSuccess { onDone(true) }
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر إرسال الرسالة.")
+                    onNotify(friendlyArabicFirestoreError(err))
                     onDone(false)
                 }
         }
@@ -408,7 +409,7 @@ class SupportViewModel(
         viewModelScope.launch {
             supportRepository.updateTicketStatus(ticketId, status)
                 .onSuccess { onNotify("تم تغيير حالة المحادثة إلى «$label».") }
-                .onFailure { err -> onNotify(err.localizedMessage ?: "تعذر تحديث الحالة.") }
+                .onFailure { err -> onNotify(friendlyArabicFirestoreError(err)) }
         }
     }
 
@@ -420,7 +421,7 @@ class SupportViewModel(
                     if (activeAdminTicketId == ticketId) openTicket("", asAdmin = true)
                     onDeleted()
                 }
-                .onFailure { err -> onNotify(err.localizedMessage ?: "تعذر حذف المحادثة.") }
+                .onFailure { err -> onNotify(friendlyArabicFirestoreError(err)) }
         }
     }
 

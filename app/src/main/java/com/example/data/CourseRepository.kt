@@ -1,7 +1,11 @@
 package com.example.data
 
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -120,6 +124,22 @@ class CourseRepository(private val db: FirebaseFirestore) {
         awaitClose { registration.remove() }
     }
 
+    private suspend fun <T> withAuthRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                e.code == FirebaseFirestoreException.Code.UNAVAILABLE
+            ) {
+                runCatching { Firebase.auth.currentUser?.getIdToken(true)?.await() }
+                block()
+            } else {
+                throw e
+            }
+        }
+    }
+
     suspend fun createCourse(
         title: String,
         subject: String,
@@ -133,9 +153,9 @@ class CourseRepository(private val db: FirebaseFirestore) {
         paid: Boolean = false,
         priceLabel: String = "",
         purchaseContact: String = "",
-    ): Result<String> = runCatching {
+    ): Result<String> = try {
         val cleanCoverData = coverData?.trim().orEmpty()
-        require(cleanCoverData.length <= 750_000) {
+        require(cleanCoverData.length <= 500_000) {
             "صورة غلاف الكورس كبيرة جداً. اختر صورة أصغر ثم حاول مرة أخرى."
         }
         val cleanCoverUrl = coverUrl?.trim().orEmpty().let { raw ->
@@ -146,25 +166,29 @@ class CourseRepository(private val db: FirebaseFirestore) {
             }
         }
         val doc = coursesCollection.document()
-        doc.set(
-            buildMap<String, Any> {
-                put("title", title.trim())
-                put("subject", subject.trim())
-                if (!description.isNullOrBlank()) put("description", description.trim())
-                put("order", order)
-                if (cleanCoverUrl.isNotBlank()) put("coverUrl", cleanCoverUrl)
-                if (cleanCoverData.isNotBlank()) put("coverData", cleanCoverData)
-                if (!teacherName.isNullOrBlank()) put("teacherName", teacherName.trim())
-                if (!teacherBio.isNullOrBlank()) put("teacherBio", teacherBio.trim())
-                if (attachments.isNotEmpty()) put("files", attachments.map { it.toFirestoreMap() })
-                put("paid", paid)
-                if (priceLabel.isNotBlank()) put("priceLabel", priceLabel.trim())
-                if (purchaseContact.isNotBlank()) put("purchaseContact", purchaseContact.trim())
-                put("createdAt", FieldValue.serverTimestamp())
-                put("updatedAt", FieldValue.serverTimestamp())
-            },
-        ).await()
-        doc.id
+        val payload = buildMap<String, Any> {
+            put("title", title.trim().take(160))
+            put("subject", subject.trim().take(80))
+            if (!description.isNullOrBlank()) put("description", description.trim().take(2000))
+            put("order", order.coerceAtLeast(0))
+            if (cleanCoverUrl.isNotBlank()) put("coverUrl", cleanCoverUrl.take(800))
+            if (cleanCoverData.isNotBlank()) put("coverData", cleanCoverData)
+            if (!teacherName.isNullOrBlank()) put("teacherName", teacherName.trim().take(100))
+            if (!teacherBio.isNullOrBlank()) put("teacherBio", teacherBio.trim().take(600))
+            if (attachments.isNotEmpty()) put("files", attachments.take(100).map { it.toFirestoreMap() })
+            put("paid", paid)
+            if (priceLabel.isNotBlank()) put("priceLabel", priceLabel.trim().take(80))
+            if (purchaseContact.isNotBlank()) put("purchaseContact", purchaseContact.trim().take(400))
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+        withAuthRetry { doc.set(payload).await() }
+        Result.success(doc.id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "courses")
+        Result.failure(e)
     }
 
     suspend fun updateCourse(
@@ -180,12 +204,12 @@ class CourseRepository(private val db: FirebaseFirestore) {
         paid: Boolean? = null,
         priceLabel: String? = null,
         purchaseContact: String? = null,
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = try {
         val payload = buildMap<String, Any> {
-            if (title != null) put("title", title.trim())
-            if (subject != null) put("subject", subject.trim())
-            if (description != null) put("description", description.trim())
-            if (order != null) put("order", order)
+            if (title != null) put("title", title.trim().take(160))
+            if (subject != null) put("subject", subject.trim().take(80))
+            if (description != null) put("description", description.trim().take(2000))
+            if (order != null) put("order", order.coerceAtLeast(0))
             if (coverUrl != null) {
                 val trimmed = coverUrl.trim()
                 val normalized = when {
@@ -193,55 +217,82 @@ class CourseRepository(private val db: FirebaseFirestore) {
                     trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true) -> trimmed
                     else -> "https://$trimmed"
                 }
-                put("coverUrl", normalized)
+                put("coverUrl", normalized.take(800))
             }
             if (coverData != null) {
                 val clean = coverData.trim()
-                require(clean.length <= 750_000) {
+                require(clean.length <= 500_000) {
                     "صورة غلاف الكورس كبيرة جداً. اختر صورة أصغر ثم حاول مرة أخرى."
                 }
                 put("coverData", clean)
             }
-            if (teacherName != null) put("teacherName", teacherName.trim())
-            if (teacherBio != null) put("teacherBio", teacherBio.trim())
+            if (teacherName != null) put("teacherName", teacherName.trim().take(100))
+            if (teacherBio != null) put("teacherBio", teacherBio.trim().take(600))
             if (paid != null) put("paid", paid)
-            if (priceLabel != null) put("priceLabel", priceLabel.trim())
-            if (purchaseContact != null) put("purchaseContact", purchaseContact.trim())
+            if (priceLabel != null) put("priceLabel", priceLabel.trim().take(80))
+            if (purchaseContact != null) put("purchaseContact", purchaseContact.trim().take(400))
             put("updatedAt", FieldValue.serverTimestamp())
         }
-        coursesCollection.document(courseId).update(payload).await()
-        Unit
+        withAuthRetry { coursesCollection.document(courseId).update(payload).await() }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "courses/$courseId")
+        Result.failure(e)
     }
 
     suspend fun setCourseAttachments(
         courseId: String,
         attachments: List<CourseAttachment>,
-    ): Result<Unit> = runCatching {
-        coursesCollection.document(courseId).update(
-            mapOf(
-                "files" to attachments.map { it.toFirestoreMap() },
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-        ).await()
-        Unit
-    }
-
-    suspend fun deleteCourse(courseId: String): Result<Unit> = runCatching {
-        coursesCollection.document(courseId).delete().await()
-        Unit
-    }
-
-    suspend fun applyCourseOrder(ordered: List<VideoCourse>): Result<Unit> = runCatching {
-        if (ordered.isEmpty()) return@runCatching
-        val batch = db.batch()
-        ordered.forEachIndexed { index, course ->
-            batch.update(
-                coursesCollection.document(course.id),
-                mapOf("order" to index, "updatedAt" to FieldValue.serverTimestamp()),
-            )
+    ): Result<Unit> = try {
+        withAuthRetry {
+            coursesCollection.document(courseId).update(
+                mapOf(
+                    "files" to attachments.take(100).map { it.toFirestoreMap() },
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
         }
-        batch.commit().await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "courses/$courseId")
+        Result.failure(e)
+    }
+
+    suspend fun deleteCourse(courseId: String): Result<Unit> = try {
+        withAuthRetry { coursesCollection.document(courseId).delete().await() }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "courses/$courseId")
+        Result.failure(e)
+    }
+
+    suspend fun applyCourseOrder(ordered: List<VideoCourse>): Result<Unit> = try {
+        if (ordered.isNotEmpty()) {
+            withAuthRetry {
+                ordered.mapIndexed { index, course -> course to index }.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { (course, index) ->
+                        batch.update(
+                            coursesCollection.document(course.id),
+                            mapOf("order" to index, "updatedAt" to FieldValue.serverTimestamp()),
+                        )
+                    }
+                    batch.commit().await()
+                }
+            }
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "courses")
+        Result.failure(e)
     }
 
     companion object {

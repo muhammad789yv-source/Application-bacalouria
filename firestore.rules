@@ -193,7 +193,7 @@ service cloud.firestore {
 
     function isValidFileBlob(data) {
       return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
-        data.kind in ['IMAGE', 'FILE', 'AUDIO', 'BOOK_COVER', 'BOOK_PDF', 'VIDEO'] &&
+        data.kind in ['IMAGE', 'FILE', 'AUDIO', 'BOOK_COVER', 'BOOK_PDF', 'VIDEO', 'PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO'] &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         data.mime is string && data.mime.size() >= 1 && data.mime.size() <= 100 &&
         data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 200 &&
@@ -387,6 +387,47 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidSavedNote(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.type in ['TEXT', 'IMAGE', 'VOICE'] &&
+        data.title is string && data.title.size() <= 140 &&
+        data.body is string && data.body.size() <= 12000 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 50 &&
+        (!('mediaBlobId' in data) || (data.mediaBlobId is string && data.mediaBlobId.size() <= 128)) &&
+        (!('mediaMime' in data) || (data.mediaMime is string && data.mediaMime.size() <= 100)) &&
+        (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 160)) &&
+        (!('mediaDurationSec' in data) || (data.mediaDurationSec is int && data.mediaDurationSec >= 0 && data.mediaDurationSec <= 3600)) &&
+        (!('mediaSizeBytes' in data) || (data.mediaSizeBytes is int && data.mediaSizeBytes >= 0 && data.mediaSizeBytes <= 52428800)) &&
+        data.pinned is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCourse(data) {
+      return (!('title' in data) || (data.title is string && data.title.size() >= 1 && data.title.size() <= 160)) &&
+        (!('subject' in data) || (data.subject is string && data.subject.size() <= 80)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+        (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 800 && (data.coverUrl.size() == 0 || data.coverUrl.matches('^https?://.+')))) &&
+        (!('coverData' in data) || (data.coverData is string && data.coverData.size() <= 550000)) &&
+        (!('teacherName' in data) || (data.teacherName is string && data.teacherName.size() <= 100)) &&
+        (!('teacherBio' in data) || (data.teacherBio is string && data.teacherBio.size() <= 600)) &&
+        (!('order' in data) || (data.order is int && data.order >= 0 && data.order <= 10000)) &&
+        (!('files' in data) || (data.files is list && data.files.size() <= 100)) &&
+        (!('paid' in data) || data.paid is bool) &&
+        (!('priceLabel' in data) || (data.priceLabel is string && data.priceLabel.size() <= 80)) &&
+        (!('purchaseContact' in data) || (data.purchaseContact is string && data.purchaseContact.size() <= 400)) &&
+        (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+        (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    function isValidVideoUnit(data) {
+      return (!('title' in data) || (data.title is string && data.title.size() >= 1 && data.title.size() <= 160)) &&
+        (!('subject' in data) || (data.subject is string && data.subject.size() <= 80)) &&
+        (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 128)) &&
+        (!('order' in data) || (data.order is int && data.order >= 0 && data.order <= 10000)) &&
+        (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
     // --- Admin Registry (managed exclusively by Primary Owner) ---
     match /admins/{adminUid} {
       allow get: if isSignedIn() && (request.auth.uid == adminUid || isPrimaryOwner());
@@ -425,7 +466,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'updatedAt'])) ||
           // Primary owner can additionally assign/revoke roles and manage remote app security PIN reset/hash
           (isPrimaryOwner() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'role', 'adminNote', 'securityResetAtMs', 'ownerPinSalt', 'ownerPinHash', 'ownerPinLength', 'ownerPinUpdatedAtMs', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['email', 'accountStatus', 'role', 'adminNote', 'securityResetAtMs', 'ownerPinSalt', 'ownerPinHash', 'ownerPinLength', 'ownerPinUpdatedAtMs', 'updatedAt']))
         );
 
       allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(userId);
@@ -564,6 +605,29 @@ service cloud.firestore {
           isValidDailyPlan(incoming());
 
         allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(dayId);
+      }
+
+      // Personal Cloud Saved Vault (text, images, and voice notes — owner-only)
+      match /saved_notes/{noteId} {
+        allow list: if isOwner(userId);
+        allow get: if isOwner(userId) && isValidId(noteId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(noteId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().keys().hasAll(['userId', 'type', 'title', 'body', 'subject', 'pinned', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'type', 'title', 'body', 'subject', 'mediaBlobId', 'mediaMime', 'mediaName', 'mediaDurationSec', 'mediaSizeBytes', 'pinned', 'createdAt', 'updatedAt']) &&
+          isValidSavedNote(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(noteId) &&
+          isValidSavedNote(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().type == existing().type &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(noteId);
       }
     }
 
@@ -945,7 +1009,8 @@ service cloud.firestore {
     match /courses/{courseId} {
       allow get: if isSignedIn() && isValidId(courseId);
       allow list: if isSignedIn() && isUserActiveForCommunity();
-      allow create, update: if isAdmin() && isValidId(courseId);
+      allow create: if isAdmin() && isValidId(courseId) && isValidCourse(incoming());
+      allow update: if isAdmin() && isValidId(courseId) && isValidCourse(incoming());
       allow delete: if isAdmin() && isValidId(courseId);
     }
 
@@ -953,7 +1018,8 @@ service cloud.firestore {
     match /video_units/{unitId} {
       allow get: if isSignedIn() && isValidId(unitId);
       allow list: if isSignedIn() && isUserActiveForCommunity();
-      allow create, update: if isAdmin() && isValidId(unitId);
+      allow create: if isAdmin() && isValidId(unitId) && isValidVideoUnit(incoming());
+      allow update: if isAdmin() && isValidId(unitId) && isValidVideoUnit(incoming());
       allow delete: if isAdmin() && isValidId(unitId);
     }
 
@@ -1014,7 +1080,8 @@ service cloud.firestore {
 
     // --- Chunked File Blobs (large images, PDFs, voice notes, videos, book covers & books) ---
     match /file_blobs/{blobId} {
-      allow get: if isSignedIn() && isValidId(blobId);
+      allow get: if isSignedIn() && isValidId(blobId) &&
+        (resource == null || !(resource.data.kind in ['PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO']) || resource.data.ownerId == request.auth.uid || isAdmin());
       allow list: if false;
 
       allow create: if isSignedIn() &&
@@ -1266,7 +1333,9 @@ service cloud.firestore {
           incoming().keys().hasAll(['ticketId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt']) &&
           incoming().keys().hasOnly(['ticketId', 'senderId', 'senderName', 'senderRole', 'text', 'createdAt']) && (
             (isAdmin() && incoming().senderRole in ['ADMIN', 'AI', 'USER']) ||
-            (get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId == request.auth.uid &&
+            (((exists(/databases/$(database)/documents/support_tickets/$(ticketId))
+                ? get(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId
+                : getAfter(/databases/$(database)/documents/support_tickets/$(ticketId)).data.userId) == request.auth.uid) &&
               incoming().senderRole in ['USER', 'AI'])
           );
 
@@ -1662,11 +1731,11 @@ service cloud.firestore {
         );
     }
 
-    function isUpdatingLiveSpeaker() {
+    function isUpdatingLiveSpeaker(matchId) {
       return isUserActiveForCommunity() &&
         incoming().diff(existing()).affectedKeys().hasOnly(['activeSpeakerUid', 'activeSpeakerName', 'activeSpeakerRole', 'activeSpeakerLevel', 'activeSpeakerUpdatedAtMs', 'updatedAt']) && (
           (incoming().activeSpeakerUid == '' && existing().activeSpeakerUid == request.auth.uid) ||
-          (incoming().activeSpeakerUid == request.auth.uid && isAllowedMatchVoiceSender(existing()))
+          (incoming().activeSpeakerUid == request.auth.uid && canStudentSpeakInMatch(matchId))
         );
     }
 
@@ -1714,7 +1783,7 @@ service cloud.firestore {
           isLeavingLiveTeamB() ||
           isPressingLiveBuzzer(matchId) ||
           isSubmittingLiveOption() ||
-          isUpdatingLiveSpeaker()
+          isUpdatingLiveSpeaker(matchId)
         );
 
       allow delete: if isAdmin() && isValidId(matchId);

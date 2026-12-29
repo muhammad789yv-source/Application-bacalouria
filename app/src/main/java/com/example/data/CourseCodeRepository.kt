@@ -3,6 +3,7 @@ package com.example.data
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -117,7 +118,7 @@ class CourseCodeRepository(private val db: FirebaseFirestore) {
         maxUsesPerCode: Int = 1,
         note: String = "",
         customCode: String = "",
-    ): Result<List<String>> = runCatching {
+    ): Result<List<String>> = try {
         val safeCourseId = courseId.trim()
         require(safeCourseId.isNotBlank()) { "اختار الكورس الأول." }
         val safeMaxUses = maxUsesPerCode.coerceIn(1, 5000)
@@ -162,29 +163,44 @@ class CourseCodeRepository(private val db: FirebaseFirestore) {
             )
         }
         batch.commit().await()
-        toCreate
+        Result.success(toCreate)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "course_codes")
+        Result.failure(e)
     }
 
-    suspend fun toggleCodeActive(code: String, active: Boolean): Result<Unit> = runCatching {
+    suspend fun toggleCodeActive(code: String, active: Boolean): Result<Unit> = try {
         codesCol.document(normalizeCode(code)).update(
             mapOf(
                 "active" to active,
                 "updatedAt" to FieldValue.serverTimestamp(),
             ),
         ).await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "course_codes/$code")
+        Result.failure(e)
     }
 
-    suspend fun deleteCode(code: String): Result<Unit> = runCatching {
+    suspend fun deleteCode(code: String): Result<Unit> = try {
         codesCol.document(normalizeCode(code)).delete().await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "course_codes/$code")
+        Result.failure(e)
     }
 
     suspend fun redeemCode(
         userId: String,
         courseId: String,
         rawCode: String,
-    ): Result<CourseEnrollment> = runCatching {
+    ): Result<CourseEnrollment> = try {
         require(userId.isNotBlank()) { "لازم تسجّل دخولك بحساب جوجل الأول." }
         val normalized = normalizeCode(rawCode)
         require(normalized.matches(Regex("^[A-Z0-9_-]{4,40}$"))) {
@@ -192,63 +208,68 @@ class CourseCodeRepository(private val db: FirebaseFirestore) {
         }
 
         val codeRef = codesCol.document(normalized)
-        val snap = codeRef.get().await()
-        if (!snap.exists()) {
-            throw IllegalStateException("الكود ده غير صحيح أو مش موجود. اتأكد من الحروف وجرّب تاني.")
-        }
-        val codeCourseId = snap.getString("courseId").orEmpty()
-        if (codeCourseId != courseId) {
-            throw IllegalStateException("الكود ده مخصص لكورس تاني، مش الكورس ده.")
-        }
-        val active = snap.getBoolean("active") ?: false
-        if (!active) {
-            throw IllegalStateException("الكود ده موقوف حالياً. تواصل مع الدعم الفني.")
-        }
-        val maxUses = (snap.getLong("maxUses") ?: 1L).toInt()
-        val usedCount = (snap.getLong("usedCount") ?: 0L).toInt()
-        @Suppress("UNCHECKED_CAST")
-        val usedBy = (snap.get("usedBy") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
-        if (userId in usedBy) {
-            // Already redeemed by this user — ensure enrollment exists or return friendly success
-            throw IllegalStateException("أنت فعّلت الكود ده قبل كده بالفعل.")
-        }
-        if (usedCount >= maxUses) {
-            throw IllegalStateException("الكود ده اتستخدم قبل كده ووصل للحد الأقصى.")
-        }
-
         val enrollmentRef = db.collection("users")
             .document(userId)
             .collection("course_enrollments")
             .document(courseId)
 
-        val batch = db.batch()
-        batch.update(
-            codeRef,
-            mapOf(
-                "usedCount" to usedCount + 1,
-                "usedBy" to FieldValue.arrayUnion(userId),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-        )
-        batch.set(
-            enrollmentRef,
-            mapOf(
-                "userId" to userId,
-                "courseId" to courseId,
-                "codeId" to normalized,
-                "code" to normalized,
-                "redeemedAt" to FieldValue.serverTimestamp(),
-            ),
-        )
-        batch.commit().await()
+        db.runTransaction { tx ->
+            val snap = tx.get(codeRef)
+            if (!snap.exists()) {
+                throw IllegalStateException("الكود ده غير صحيح أو مش موجود. اتأكد من الحروف وجرّب تاني.")
+            }
+            val codeCourseId = snap.getString("courseId").orEmpty()
+            if (codeCourseId != courseId) {
+                throw IllegalStateException("الكود ده مخصص لكورس تاني، مش الكورس ده.")
+            }
+            val active = snap.getBoolean("active") ?: false
+            if (!active) {
+                throw IllegalStateException("الكود ده موقوف حالياً. تواصل مع الدعم الفني.")
+            }
+            val maxUses = (snap.getLong("maxUses") ?: 1L).toInt()
+            val usedCount = (snap.getLong("usedCount") ?: 0L).toInt()
+            @Suppress("UNCHECKED_CAST")
+            val usedBy = (snap.get("usedBy") as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+            if (userId in usedBy) {
+                throw IllegalStateException("أنت فعّلت الكود ده قبل كده بالفعل.")
+            }
+            if (usedCount >= maxUses) {
+                throw IllegalStateException("الكود ده اتستخدم قبل كده ووصل للحد الأقصى.")
+            }
+            tx.update(
+                codeRef,
+                mapOf(
+                    "usedCount" to usedCount + 1,
+                    "usedBy" to FieldValue.arrayUnion(userId),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            tx.set(
+                enrollmentRef,
+                mapOf(
+                    "userId" to userId,
+                    "courseId" to courseId,
+                    "codeId" to normalized,
+                    "code" to normalized,
+                    "redeemedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+        }.await()
 
-        CourseEnrollment(
-            userId = userId,
-            courseId = courseId,
-            codeId = normalized,
-            code = normalized,
-            redeemedAtMs = System.currentTimeMillis(),
+        Result.success(
+            CourseEnrollment(
+                userId = userId,
+                courseId = courseId,
+                codeId = normalized,
+                code = normalized,
+                redeemedAtMs = System.currentTimeMillis(),
+            ),
         )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "course_codes")
+        Result.failure(e)
     }
 
     // ---------- فتح الكورس يدوياً لأي طالب بدون كود (للإدارة فقط) ----------
@@ -291,7 +312,7 @@ class CourseCodeRepository(private val db: FirebaseFirestore) {
         userName: String = "",
         userEmail: String = "",
         note: String = "",
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> = try {
         val safeCourseId = courseId.trim()
         val safeUserId = targetUserId.trim()
         require(safeCourseId.isNotBlank()) { "اختار الكورس الأول." }
@@ -334,10 +355,15 @@ class CourseCodeRepository(private val db: FirebaseFirestore) {
             },
         )
         batch.commit().await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "course_grants")
+        Result.failure(e)
     }
 
-    suspend fun revokeManualGrant(courseId: String, targetUserId: String): Result<Unit> = runCatching {
+    suspend fun revokeManualGrant(courseId: String, targetUserId: String): Result<Unit> = try {
         val safeCourseId = courseId.trim()
         val safeUserId = targetUserId.trim()
         val grantId = "${safeCourseId}__${safeUserId}"
@@ -351,7 +377,12 @@ class CourseCodeRepository(private val db: FirebaseFirestore) {
         batch.delete(enrollmentRef)
         batch.delete(grantRef)
         batch.commit().await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "course_grants")
+        Result.failure(e)
     }
 
     companion object {

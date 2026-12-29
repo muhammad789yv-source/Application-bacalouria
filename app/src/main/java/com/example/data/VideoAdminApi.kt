@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.utils.CoverImageEncoder
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -92,7 +93,7 @@ object VideoAdminApi {
         videoId: String,
         cover: CoverImageEncoder.EncodedCover,
     ): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val token = requireToken()
             val payload = JSONObject().apply {
                 put("id", videoId)
@@ -101,8 +102,12 @@ object VideoAdminApi {
             val raw = postJson("$ENDPOINT?action=video-cover", payload, token)
             val coverUrl = runCatching { JSONObject(raw).optString("coverUrl") }.getOrDefault("")
             require(coverUrl.isNotBlank()) { "السيرفر مارجّعش رابط الغلاف." }
-            repository.setThumbnailUrl(videoId, coverUrl)
-            coverUrl
+            repository.setThumbnailUrl(videoId, coverUrl).getOrThrow()
+            Result.success(coverUrl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -111,15 +116,19 @@ object VideoAdminApi {
         repository: VideoRepository,
         videoId: String,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val token = requireToken()
             val payload = JSONObject().apply {
                 put("id", videoId)
                 put("coverUrl", "")
             }.toString()
             postJson("$ENDPOINT?action=video-save", payload, token)
-            repository.setThumbnailUrl(videoId, "")
-            Unit
+            repository.setThumbnailUrl(videoId, "").getOrThrow()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

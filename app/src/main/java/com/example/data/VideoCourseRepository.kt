@@ -4,8 +4,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.tasks.await
 
 /**
@@ -56,58 +59,103 @@ class VideoCourseRepository(private val db: FirebaseFirestore) {
 
     // ---------- الكتابة (لوحة التحكم) ----------
 
-    suspend fun createUnit(subject: String, title: String, order: Int, courseId: String = ""): Result<String> = runCatching {
-        val doc = unitsCollection.document()
-        doc.set(
-            mapOf(
-                "subject" to subject.trim(),
-                "courseId" to courseId.trim(),
-                "title" to title.trim(),
-                "order" to order,
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-        ).await()
-        doc.id
+    private suspend fun <T> withAuthRetry(block: suspend () -> T): T {
+        return try {
+            block()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                e.code == FirebaseFirestoreException.Code.UNAUTHENTICATED ||
+                e.code == FirebaseFirestoreException.Code.UNAVAILABLE
+            ) {
+                runCatching { Firebase.auth.currentUser?.getIdToken(true)?.await() }
+                block()
+            } else {
+                throw e
+            }
+        }
     }
 
-    suspend fun updateUnit(unitId: String, title: String? = null, order: Int? = null): Result<Unit> = runCatching {
+    suspend fun createUnit(subject: String, title: String, order: Int, courseId: String = ""): Result<String> = try {
+        val doc = unitsCollection.document()
+        val payload = mapOf(
+            "subject" to subject.trim().take(80),
+            "courseId" to courseId.trim().take(128),
+            "title" to title.trim().take(160),
+            "order" to order.coerceAtLeast(0),
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        withAuthRetry { doc.set(payload).await() }
+        Result.success(doc.id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "video_units")
+        Result.failure(e)
+    }
+
+    suspend fun updateUnit(unitId: String, title: String? = null, order: Int? = null): Result<Unit> = try {
         val payload = buildMap<String, Any> {
-            if (title != null) put("title", title.trim())
-            if (order != null) put("order", order)
+            if (title != null) put("title", title.trim().take(160))
+            if (order != null) put("order", order.coerceAtLeast(0))
             put("updatedAt", FieldValue.serverTimestamp())
         }
-        unitsCollection.document(unitId).update(payload).await()
-        Unit
+        withAuthRetry { unitsCollection.document(unitId).update(payload).await() }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "video_units/$unitId")
+        Result.failure(e)
     }
 
-    suspend fun deleteUnit(unitId: String): Result<Unit> = runCatching {
-        unitsCollection.document(unitId).delete().await()
-        Unit
+    suspend fun deleteUnit(unitId: String): Result<Unit> = try {
+        withAuthRetry { unitsCollection.document(unitId).delete().await() }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "video_units/$unitId")
+        Result.failure(e)
     }
 
     /** يربط الوحدة بكورس معيّن. */
-    suspend fun setUnitCourse(unitId: String, courseId: String, order: Int? = null): Result<Unit> = runCatching {
+    suspend fun setUnitCourse(unitId: String, courseId: String, order: Int? = null): Result<Unit> = try {
         val payload = buildMap<String, Any> {
-            put("courseId", courseId)
-            if (order != null) put("order", order)
+            put("courseId", courseId.trim().take(128))
+            if (order != null) put("order", order.coerceAtLeast(0))
             put("updatedAt", FieldValue.serverTimestamp())
         }
-        unitsCollection.document(unitId).update(payload).await()
-        Unit
+        withAuthRetry { unitsCollection.document(unitId).update(payload).await() }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "video_units/$unitId")
+        Result.failure(e)
     }
 
-    /** ترتيب جديد لمجموعة وحدات مرة واحدة (Atomic Batch). */
-    suspend fun applyUnitOrder(ordered: List<VideoUnit>): Result<Unit> = runCatching {
-        if (ordered.isEmpty()) return@runCatching
-        val batch = db.batch()
-        ordered.forEachIndexed { index, unit ->
-            batch.update(
-                unitsCollection.document(unit.id),
-                mapOf("order" to index, "updatedAt" to FieldValue.serverTimestamp()),
-            )
+    /** ترتيب جديد لمجموعة وحدات مرة واحدة (Chunked Atomic Batch). */
+    suspend fun applyUnitOrder(ordered: List<VideoUnit>): Result<Unit> = try {
+        if (ordered.isNotEmpty()) {
+            withAuthRetry {
+                ordered.mapIndexed { index, unit -> unit to index }.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { (unit, index) ->
+                        batch.update(
+                            unitsCollection.document(unit.id),
+                            mapOf("order" to index, "updatedAt" to FieldValue.serverTimestamp()),
+                        )
+                    }
+                    batch.commit().await()
+                }
+            }
         }
-        batch.commit().await()
-        Unit
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "video_units")
+        Result.failure(e)
     }
 
     companion object {

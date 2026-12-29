@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -643,152 +645,164 @@ fun AppRoot(
 
     // قناة الإعلامات الرسمية الموثقة (بث إعلانات الإدارة مع التفاعل والتعليقات).
     if (showAnnouncements) {
-        AnnouncementsChannelScreen(
-            viewModel = announcementsViewModel,
-            currentUserId = currentUserId,
-            currentUserName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
-            currentUserTrack = profile?.studentTrack ?: "علمي علوم",
-            currentUserRole = callerRole,
-            isAdmin = isAdmin,
-            blobRepository = fileBlobRepository,
-            onNotify = { mainViewModel.showMessage(it) },
-            onClose = { showAnnouncements = false },
-        )
+        OverlayWithSnackbar(snackbarHostState) {
+            AnnouncementsChannelScreen(
+                viewModel = announcementsViewModel,
+                currentUserId = currentUserId,
+                currentUserName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+                currentUserTrack = profile?.studentTrack ?: "علمي علوم",
+                currentUserRole = callerRole,
+                isAdmin = isAdmin,
+                blobRepository = fileBlobRepository,
+                onNotify = { mainViewModel.showMessage(it) },
+                onClose = { showAnnouncements = false },
+            )
+        }
         return
     }
 
     // مركز الدعم الفني المباشر (المساعد الذكي + رسائل مباشرة مع الفريق البشري) — شاشة كاملة فوق التطبيق.
     if (showSupportCenter) {
-        SupportCenterScreen(
-            viewModel = supportViewModel,
-            initialTab = supportInitialTab,
-            onClose = { showSupportCenter = false },
-        )
+        OverlayWithSnackbar(snackbarHostState) {
+            SupportCenterScreen(
+                viewModel = supportViewModel,
+                initialTab = supportInitialTab,
+                onClose = { showSupportCenter = false },
+            )
+        }
         return
     }
 
     // السبورة التفاعلية للمدرس — شاشة كاملة فوق التطبيق.
     if (showWhiteboard) {
-        WhiteboardScreen(
-            onBack = { showWhiteboard = false },
-            onNotify = { msg ->
-                mainViewModel.showMessage(msg)
-                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-            },
-        )
+        OverlayWithSnackbar(snackbarHostState) {
+            WhiteboardScreen(
+                onBack = { showWhiteboard = false },
+                onNotify = { msg ->
+                    mainViewModel.showMessage(msg)
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                },
+            )
+        }
         return
     }
 
     // «محفوظاتي»: ملاحظات وصور وتسجيلات على الجهاز — شاشة كاملة فوق التطبيق.
     if (showSavedItems) {
-        SavedItemsScreen(
-            onBack = { showSavedItems = false },
-            onNotify = { msg ->
-                mainViewModel.showMessage(msg)
-                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-            },
-        )
+        OverlayWithSnackbar(snackbarHostState) {
+            SavedItemsScreen(
+                onBack = { showSavedItems = false },
+                onNotify = { msg ->
+                    mainViewModel.showMessage(msg)
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                },
+            )
+        }
         return
     }
 
     // مركز الإشعارات وتذكيرات المهام اليومية — شاشة كاملة فوق التطبيق.
     if (showNotifications) {
-        NotificationsScreen(
-            onBack = { showNotifications = false },
-            onNavigateToTabName = { targetName ->
-                showNotifications = false
-                AppTab.entries.firstOrNull { it.name.equals(targetName, ignoreCase = true) }?.let {
-                    currentTab = it
-                }
-            },
-            onNotify = { msg ->
-                mainViewModel.showMessage(msg)
-                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-            },
-        )
+        OverlayWithSnackbar(snackbarHostState) {
+            NotificationsScreen(
+                onBack = { showNotifications = false },
+                onNavigateToTabName = { targetName ->
+                    showNotifications = false
+                    AppTab.entries.firstOrNull { it.name.equals(targetName, ignoreCase = true) }?.let {
+                        currentTab = it
+                    }
+                },
+                onNotify = { msg ->
+                    mainViewModel.showMessage(msg)
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                },
+            )
+        }
         return
     }
 
     // تحديات الطلبة شاشة كاملة فوق التطبيق.
     if (showChallenges) {
-        ChallengesScreen(
-            challengesState = challengesState,
-            currentUserId = currentUserId,
-            displayName = profile?.displayName ?: defaultDisplayName,
-            isAdmin = isAdmin,
-            isGenerating = isGeneratingChallenge,
-            isSubmitting = isSubmittingChallenge,
-            lastError = challengeLastError,
-            onClearError = { challengeViewModel.clearError() },
-            onGenerateQuestions = { subject, topic, count, difficulty, onReady ->
-                challengeViewModel.generateQuestions(subject, topic, count, difficulty, onReady)
-            },
-            onPublishChallenge = { subject, topic, challengerName, opponentName, visibility, timeLimit, questions, score, points, seconds, onPublished ->
-                challengeViewModel.publishChallenge(
-                    subject = subject,
-                    topic = topic,
-                    challengerName = challengerName,
-                    opponentName = opponentName,
-                    visibility = visibility,
-                    timeLimitMinutes = timeLimit,
-                    pointsPerQuestion = 10L,
-                    questions = questions,
-                    score = score,
-                    points = points,
-                    elapsedSeconds = seconds,
-                    onPublished = onPublished,
-                )
-            },
-            onAcceptChallenge = { challenge, score, points, seconds, onFinished ->
-                challengeViewModel.acceptChallenge(
-                    challenge = challenge,
-                    displayName = profile?.displayName ?: defaultDisplayName,
-                    score = score,
-                    points = points,
-                    elapsedSeconds = seconds,
-                    onFinished = onFinished,
-                )
-            },
-            onSaveDraft = { subject, topic, challengerName, opponentName, visibility, timeLimit, pointsPerQuestion, questions, onSaved ->
-                challengeViewModel.saveDraft(
-                    subject = subject,
-                    topic = topic,
-                    challengerName = challengerName,
-                    opponentName = opponentName,
-                    visibility = visibility,
-                    timeLimitMinutes = timeLimit,
-                    pointsPerQuestion = pointsPerQuestion,
-                    questions = questions,
-                    onSaved = onSaved,
-                )
-            },
-            onFinishDraft = { challengeId, score, points, seconds, visibility, onFinished ->
-                challengeViewModel.finishDraft(
-                    challengeId = challengeId,
-                    score = score,
-                    points = points,
-                    elapsedSeconds = seconds,
-                    visibility = visibility,
-                    onFinished = onFinished,
-                )
-            },
-            onJoinByCode = { code, onFound -> challengeViewModel.joinByCode(code, onFound) },
-            onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
-            onGenerateBookQuestions = { book, count, difficulty, onReady ->
-                challengeViewModel.generateBookQuestions(context, book, count, difficulty, onReady)
-            },
-            onGenerateBookQuestionsFromDescription = { book, count, difficulty, onReady ->
-                challengeViewModel.generateBookQuestionsFromDescription(book, count, difficulty, onReady)
-            },
-            onGradeEssay = { question, answer, onGraded ->
-                challengeViewModel.gradeEssay(question, answer, onGraded)
-            },
-            pendingBookQuiz = pendingBookQuiz,
-            onConsumePendingBookQuiz = { pendingBookQuiz = null },
-            generationProgress = challengeGenerationProgress,
-            onNotify = { mainViewModel.showMessage(it) },
-            onClose = { showChallenges = false },
-        )
+        OverlayWithSnackbar(snackbarHostState) {
+            ChallengesScreen(
+                challengesState = challengesState,
+                currentUserId = currentUserId,
+                displayName = profile?.displayName ?: defaultDisplayName,
+                isAdmin = isAdmin,
+                isGenerating = isGeneratingChallenge,
+                isSubmitting = isSubmittingChallenge,
+                lastError = challengeLastError,
+                onClearError = { challengeViewModel.clearError() },
+                onGenerateQuestions = { subject, topic, count, difficulty, onReady ->
+                    challengeViewModel.generateQuestions(subject, topic, count, difficulty, onReady)
+                },
+                onPublishChallenge = { subject, topic, challengerName, opponentName, visibility, timeLimit, questions, score, points, seconds, onPublished ->
+                    challengeViewModel.publishChallenge(
+                        subject = subject,
+                        topic = topic,
+                        challengerName = challengerName,
+                        opponentName = opponentName,
+                        visibility = visibility,
+                        timeLimitMinutes = timeLimit,
+                        pointsPerQuestion = 10L,
+                        questions = questions,
+                        score = score,
+                        points = points,
+                        elapsedSeconds = seconds,
+                        onPublished = onPublished,
+                    )
+                },
+                onAcceptChallenge = { challenge, score, points, seconds, onFinished ->
+                    challengeViewModel.acceptChallenge(
+                        challenge = challenge,
+                        displayName = profile?.displayName ?: defaultDisplayName,
+                        score = score,
+                        points = points,
+                        elapsedSeconds = seconds,
+                        onFinished = onFinished,
+                    )
+                },
+                onSaveDraft = { subject, topic, challengerName, opponentName, visibility, timeLimit, pointsPerQuestion, questions, onSaved ->
+                    challengeViewModel.saveDraft(
+                        subject = subject,
+                        topic = topic,
+                        challengerName = challengerName,
+                        opponentName = opponentName,
+                        visibility = visibility,
+                        timeLimitMinutes = timeLimit,
+                        pointsPerQuestion = pointsPerQuestion,
+                        questions = questions,
+                        onSaved = onSaved,
+                    )
+                },
+                onFinishDraft = { challengeId, score, points, seconds, visibility, onFinished ->
+                    challengeViewModel.finishDraft(
+                        challengeId = challengeId,
+                        score = score,
+                        points = points,
+                        elapsedSeconds = seconds,
+                        visibility = visibility,
+                        onFinished = onFinished,
+                    )
+                },
+                onJoinByCode = { code, onFound -> challengeViewModel.joinByCode(code, onFound) },
+                onDeleteChallenge = { challengeViewModel.deleteChallenge(it) },
+                onGenerateBookQuestions = { book, count, difficulty, onReady ->
+                    challengeViewModel.generateBookQuestions(context, book, count, difficulty, onReady)
+                },
+                onGenerateBookQuestionsFromDescription = { book, count, difficulty, onReady ->
+                    challengeViewModel.generateBookQuestionsFromDescription(book, count, difficulty, onReady)
+                },
+                onGradeEssay = { question, answer, onGraded ->
+                    challengeViewModel.gradeEssay(question, answer, onGraded)
+                },
+                pendingBookQuiz = pendingBookQuiz,
+                onConsumePendingBookQuiz = { pendingBookQuiz = null },
+                generationProgress = challengeGenerationProgress,
+                onNotify = { mainViewModel.showMessage(it) },
+                onClose = { showChallenges = false },
+            )
+        }
         return
     }
 
@@ -1700,6 +1714,24 @@ fun AppRoot(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OverlayWithSnackbar(
+    snackbarHostState: SnackbarHostState,
+    content: @Composable () -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        content()
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 12.dp),
+        )
     }
 }
 

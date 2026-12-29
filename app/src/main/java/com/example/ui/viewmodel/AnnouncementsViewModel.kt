@@ -12,6 +12,7 @@ import com.example.data.AnnouncementsSeenStore
 import com.example.data.MediaAttachment
 import com.example.data.UiState
 import com.example.data.UserRole
+import com.example.data.friendlyArabicFirestoreError
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,7 +51,7 @@ class AnnouncementsViewModel(
             _postsState.value = UiState.Loading
             repository.observePosts()
                 .catch { err ->
-                    _postsState.value = UiState.Error(err.localizedMessage ?: "تعذر تحميل قناة الإعلامات.")
+                    _postsState.value = UiState.Error(friendlyArabicFirestoreError(err))
                 }
                 .collect { list ->
                     _postsState.value = UiState.Success(list)
@@ -92,7 +93,7 @@ class AnnouncementsViewModel(
             _commentsState.value = UiState.Loading
             repository.observeComments(postId)
                 .catch { err ->
-                    _commentsState.value = UiState.Error(err.localizedMessage ?: "تعذر تحميل التعليقات.")
+                    _commentsState.value = UiState.Error(friendlyArabicFirestoreError(err))
                 }
                 .collect { list ->
                     _commentsState.value = UiState.Success(list)
@@ -119,7 +120,7 @@ class AnnouncementsViewModel(
                 onNotify("تم نشر الإعلان في قناة الإعلامات الموثقة ✅")
                 onComplete(true)
             }.onFailure { err ->
-                onNotify(err.localizedMessage ?: "تعذر نشر الإعلان.")
+                onNotify(friendlyArabicFirestoreError(err))
                 onComplete(false)
             }
         }
@@ -133,7 +134,7 @@ class AnnouncementsViewModel(
                     onComplete(true)
                 }
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر تعديل المنشور.")
+                    onNotify(friendlyArabicFirestoreError(err))
                     onComplete(false)
                 }
         }
@@ -147,7 +148,7 @@ class AnnouncementsViewModel(
                     onNotify(if (!post.pinned) "تم تثبيت الرسالة أعلى القناة 📌" else "تم إلغاء التثبيت.")
                 }
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر تغيير حالة التثبيت.")
+                    onNotify(friendlyArabicFirestoreError(err))
                 }
         }
     }
@@ -160,7 +161,7 @@ class AnnouncementsViewModel(
                     onNotify("تم حذف المنشور من القناة.")
                 }
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر حذف المنشور.")
+                    onNotify(friendlyArabicFirestoreError(err))
                 }
         }
     }
@@ -169,7 +170,7 @@ class AnnouncementsViewModel(
         viewModelScope.launch {
             repository.toggleReaction(post, reaction)
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر تسجيل التفاعل.")
+                    onNotify(friendlyArabicFirestoreError(err))
                 }
         }
     }
@@ -186,7 +187,7 @@ class AnnouncementsViewModel(
             repository.addComment(postId, authorName, authorTrack, authorRole, text)
                 .onSuccess { onComplete(true) }
                 .onFailure { err ->
-                    onNotify(err.localizedMessage ?: "تعذر إرسال التعليق.")
+                    onNotify(friendlyArabicFirestoreError(err))
                     onComplete(false)
                 }
         }
@@ -196,7 +197,7 @@ class AnnouncementsViewModel(
         viewModelScope.launch {
             repository.deleteComment(postId, commentId)
                 .onSuccess { onNotify("تم حذف التعليق.") }
-                .onFailure { err -> onNotify(err.localizedMessage ?: "تعذر حذف التعليق.") }
+                .onFailure { err -> onNotify(friendlyArabicFirestoreError(err)) }
         }
     }
 }

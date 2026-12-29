@@ -97,12 +97,14 @@ class MainViewModel(
     init {
         viewModelScope.launch {
             planEpochDay
-                .flatMapLatest { day -> repository.observeDailyPlan(currentUserId, day) }
-                .catch { error ->
-                    val root = error.unwrapFirestoreOrRethrow()
-                    Log.w(TAG, "Error observing daily plan", root)
-                    _planLoading.value = false
-                    _planError.value = friendlyArabicFirestoreError(root)
+                .flatMapLatest { day ->
+                    repository.observeDailyPlan(currentUserId, day)
+                        .catch { error ->
+                            val root = error.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "Error observing daily plan", root)
+                            _planLoading.value = false
+                            _planError.value = friendlyArabicFirestoreError(root)
+                        }
                 }
                 .collect { incoming ->
                     _planLoading.value = false
@@ -294,26 +296,25 @@ class MainViewModel(
         isAdmin
             .flatMapLatest { admin ->
                 repository.observePublicResources(currentUserId, includeUnpublished = admin)
-            }
-            .map<List<PublicResource>, UiState<List<PublicResource>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing resources", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    .map<List<PublicResource>, UiState<List<PublicResource>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "Error observing resources", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val allUsersState: StateFlow<UiState<List<UserProfile>>> =
         isAdmin
             .flatMapLatest { admin ->
-                if (admin) repository.observeAllUsers(currentUserId)
-                else flowOf(emptyList())
-            }
-            .map<List<UserProfile>, UiState<List<UserProfile>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing all users", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                val src = if (admin) repository.observeAllUsers(currentUserId) else flowOf(emptyList())
+                src.map<List<UserProfile>, UiState<List<UserProfile>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "Error observing all users", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 

@@ -476,14 +476,15 @@ class CommunityRepository(
                     val snap = tx.get(postRef)
                     if (snap.exists()) {
                         val current = snap.getLong("replyCount") ?: 0L
-                        val next = (current - 1L).coerceAtLeast(0L)
-                        tx.update(
-                            postRef,
-                            mapOf(
-                                "replyCount" to next,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            ),
-                        )
+                        if (current > 0L) {
+                            tx.update(
+                                postRef,
+                                mapOf(
+                                    "replyCount" to (current - 1L),
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                ),
+                            )
+                        }
                     }
                 }.await()
             }

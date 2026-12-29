@@ -123,17 +123,13 @@ class CommunityViewModel(
     val reportsState: StateFlow<UiState<List<ForumReport>>> =
         _isAdminAccess
             .flatMapLatest { admin ->
-                if (admin) {
-                    repository.observeReports(currentUserId)
-                } else {
-                    flowOf(emptyList())
-                }
-            }
-            .map<List<ForumReport>, UiState<List<ForumReport>>> { UiState.Success(it) }
-            .catch { error ->
-                val root = error.unwrapFirestoreOrRethrow()
-                Log.w(TAG, "Error observing reports", root)
-                emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                val src = if (admin) repository.observeReports(currentUserId) else flowOf(emptyList())
+                src.map<List<ForumReport>, UiState<List<ForumReport>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "Error observing reports", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
