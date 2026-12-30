@@ -1,0 +1,573 @@
+package com.example.data
+
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import java.util.UUID
+import kotlin.math.roundToInt
+
+class ExamRepository(private val db: FirebaseFirestore) {
+
+    private val examsCol = db.collection("exams")
+
+    private fun requireUid(): String = Firebase.auth.currentUser?.uid
+        ?: throw IllegalStateException("يرجى تسجيل الدخول أولاً.")
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseQuestions(raw: Any?): List<ExamQuestion> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapIndexedNotNull { idx, item ->
+            val m = item as? Map<String, Any?> ?: return@mapIndexedNotNull null
+            val qText = (m["question"] as? String).orEmpty().trim()
+            if (qText.isBlank()) return@mapIndexedNotNull null
+            val opts = (m["options"] as? List<*>)?.mapNotNull { it as? String }?.take(4).orEmpty()
+            val kps = (m["keyPoints"] as? List<*>)?.mapNotNull { it as? String }?.take(8).orEmpty()
+            ExamQuestion(
+                id = (m["id"] as? String).orEmpty().ifBlank { "q_${idx + 1}" },
+                type = (m["type"] as? String).orEmpty().ifBlank { ExamQuestionType.MCQ.key },
+                question = qText,
+                options = opts,
+                correctIndex = ((m["correctIndex"] as? Number)?.toInt() ?: 0).coerceIn(0, 3),
+                explanation = (m["explanation"] as? String).orEmpty(),
+                modelAnswer = (m["modelAnswer"] as? String).orEmpty(),
+                keyPoints = kps,
+                points = ((m["points"] as? Number)?.toInt() ?: 1).coerceIn(1, 100),
+            )
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseAnswers(raw: Any?): List<ExamAnswer> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapNotNull { item ->
+            val m = item as? Map<String, Any?> ?: return@mapNotNull null
+            val kps = (m["keyPoints"] as? List<*>)?.mapNotNull { it as? String }?.take(8).orEmpty()
+            ExamAnswer(
+                questionId = (m["questionId"] as? String).orEmpty(),
+                questionText = (m["questionText"] as? String).orEmpty(),
+                type = (m["type"] as? String).orEmpty().ifBlank { ExamQuestionType.MCQ.key },
+                selectedOption = (m["selectedOption"] as? Number)?.toInt() ?: -1,
+                correctOption = (m["correctOption"] as? Number)?.toInt() ?: -1,
+                essayText = (m["essayText"] as? String).orEmpty(),
+                modelAnswer = (m["modelAnswer"] as? String).orEmpty(),
+                keyPoints = kps,
+                maxPoints = ((m["maxPoints"] as? Number)?.toInt() ?: 1).coerceIn(1, 100),
+                earnedPoints = ((m["earnedPoints"] as? Number)?.toInt() ?: 0).coerceIn(0, 100),
+                feedback = (m["feedback"] as? String).orEmpty(),
+                gradedBy = (m["gradedBy"] as? String).orEmpty().ifBlank { "AUTO" },
+            )
+        }
+    }
+
+    private fun ExamQuestion.toMap(fallbackIdx: Int): Map<String, Any> = mapOf(
+        "id" to id.ifBlank { "q_${fallbackIdx + 1}" }.take(64),
+        "type" to typeEnum.key,
+        "question" to question.trim().take(1200),
+        "options" to if (isEssay) emptyList() else options.map { it.trim().take(300) }.take(4),
+        "correctIndex" to if (isEssay) 0 else correctIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)),
+        "explanation" to explanation.trim().take(600),
+        "modelAnswer" to modelAnswer.trim().take(1200),
+        "keyPoints" to keyPoints.map { it.trim().take(200) }.filter { it.isNotBlank() }.take(8),
+        "points" to points.coerceIn(1, 100),
+    )
+
+    private fun ExamAnswer.toMap(): Map<String, Any> = mapOf(
+        "questionId" to questionId.take(64),
+        "questionText" to questionText.take(1200),
+        "type" to ExamQuestionType.fromKey(type).key,
+        "selectedOption" to selectedOption,
+        "correctOption" to correctOption,
+        "essayText" to essayText.take(3000),
+        "modelAnswer" to modelAnswer.take(1200),
+        "keyPoints" to keyPoints.take(8),
+        "maxPoints" to maxPoints.coerceIn(1, 100),
+        "earnedPoints" to earnedPoints.coerceIn(0, maxPoints.coerceIn(1, 100)),
+        "feedback" to feedback.take(800),
+        "gradedBy" to gradedBy.take(16),
+    )
+
+    fun observeExams(isAdmin: Boolean): Flow<UiState<List<Exam>>> = callbackFlow {
+        val query: Query = if (isAdmin) {
+            examsCol
+        } else {
+            examsCol.whereEqualTo("published", true)
+        }
+        val reg = query.addSnapshotListener { snap, error ->
+            if (error != null) {
+                handleFirestoreError(error, OperationType.LIST, "exams")
+                trySend(UiState.Error(friendlyArabicFirestoreError(error)))
+                return@addSnapshotListener
+            }
+            val list = snap?.documents.orEmpty().mapNotNull { doc ->
+                runCatching {
+                    val qs = parseQuestions(doc.get("questions"))
+                    Exam(
+                        id = doc.id,
+                        title = doc.getString("title").orEmpty(),
+                        subject = doc.getString("subject").orEmpty(),
+                        description = doc.getString("description").orEmpty(),
+                        courseId = doc.getString("courseId").orEmpty(),
+                        courseTitle = doc.getString("courseTitle").orEmpty(),
+                        unitId = doc.getString("unitId").orEmpty(),
+                        timeLimitMinutes = (doc.getLong("timeLimitMinutes") ?: 20L).toInt(),
+                        passingPercent = (doc.getLong("passingPercent") ?: 50L).toInt(),
+                        allowRetake = doc.getBoolean("allowRetake") ?: true,
+                        published = doc.getBoolean("published") ?: true,
+                        kind = doc.getString("kind").orEmpty().ifBlank { inferExamKind(qs) },
+                        questions = qs,
+                        totalPoints = (doc.getLong("totalPoints") ?: qs.sumOf { it.points }.toLong()).toInt(),
+                        createdBy = doc.getString("createdBy").orEmpty(),
+                        createdByName = doc.getString("createdByName").orEmpty(),
+                        createdAt = doc.getTimestamp("createdAt"),
+                        updatedAt = doc.getTimestamp("updatedAt"),
+                    )
+                }.getOrNull()
+            }.sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+            trySend(UiState.Success(list))
+        }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeMyResults(userId: String): Flow<UiState<List<StudentExamResult>>> = callbackFlow {
+        val reg = db.collection("users").document(userId)
+            .collection("exam_results")
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, "users/$userId/exam_results")
+                    trySend(UiState.Error(friendlyArabicFirestoreError(error)))
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents.orEmpty().mapNotNull { doc ->
+                    runCatching {
+                        StudentExamResult(
+                            id = doc.id,
+                            examId = doc.getString("examId").orEmpty(),
+                            examTitle = doc.getString("examTitle").orEmpty(),
+                            subject = doc.getString("subject").orEmpty(),
+                            courseId = doc.getString("courseId").orEmpty(),
+                            courseTitle = doc.getString("courseTitle").orEmpty(),
+                            userId = doc.getString("userId").orEmpty(),
+                            mcqScore = (doc.getLong("mcqScore") ?: 0L).toInt(),
+                            mcqMax = (doc.getLong("mcqMax") ?: 0L).toInt(),
+                            essayScore = (doc.getLong("essayScore") ?: 0L).toInt(),
+                            essayMax = (doc.getLong("essayMax") ?: 0L).toInt(),
+                            totalScore = (doc.getLong("totalScore") ?: 0L).toInt(),
+                            maxScore = (doc.getLong("maxScore") ?: 0L).toInt(),
+                            percentage = (doc.getLong("percentage") ?: 0L).toInt(),
+                            gradingStatus = doc.getString("gradingStatus").orEmpty().ifBlank { ExamGradingStatus.AUTO_GRADED.key },
+                            overallFeedback = doc.getString("overallFeedback").orEmpty(),
+                            elapsedSeconds = (doc.getLong("elapsedSeconds") ?: 0L).toInt(),
+                            submittedAt = doc.getTimestamp("submittedAt"),
+                            gradedAt = doc.getTimestamp("gradedAt"),
+                        )
+                    }.getOrNull()
+                }.sortedByDescending { it.submittedAt?.seconds ?: 0L }
+                trySend(UiState.Success(list))
+            }
+        awaitClose { reg.remove() }
+    }
+
+    fun observeExamSubmissions(examId: String): Flow<UiState<List<ExamSubmission>>> = callbackFlow {
+        val reg = examsCol.document(examId).collection("submissions")
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, "exams/$examId/submissions")
+                    trySend(UiState.Error(friendlyArabicFirestoreError(error)))
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents.orEmpty().mapNotNull { doc ->
+                    runCatching {
+                        ExamSubmission(
+                            id = doc.id,
+                            examId = doc.getString("examId").orEmpty().ifBlank { examId },
+                            examTitle = doc.getString("examTitle").orEmpty(),
+                            subject = doc.getString("subject").orEmpty(),
+                            courseId = doc.getString("courseId").orEmpty(),
+                            courseTitle = doc.getString("courseTitle").orEmpty(),
+                            userId = doc.getString("userId").orEmpty(),
+                            userName = doc.getString("userName").orEmpty(),
+                            studentTrack = doc.getString("studentTrack").orEmpty(),
+                            answers = parseAnswers(doc.get("answers")),
+                            mcqScore = (doc.getLong("mcqScore") ?: 0L).toInt(),
+                            mcqMax = (doc.getLong("mcqMax") ?: 0L).toInt(),
+                            essayScore = (doc.getLong("essayScore") ?: 0L).toInt(),
+                            essayMax = (doc.getLong("essayMax") ?: 0L).toInt(),
+                            totalScore = (doc.getLong("totalScore") ?: 0L).toInt(),
+                            maxScore = (doc.getLong("maxScore") ?: 0L).toInt(),
+                            percentage = (doc.getLong("percentage") ?: 0L).toInt(),
+                            gradingStatus = doc.getString("gradingStatus").orEmpty().ifBlank { ExamGradingStatus.AUTO_GRADED.key },
+                            overallFeedback = doc.getString("overallFeedback").orEmpty(),
+                            elapsedSeconds = (doc.getLong("elapsedSeconds") ?: 0L).toInt(),
+                            submittedAt = doc.getTimestamp("submittedAt"),
+                            gradedAt = doc.getTimestamp("gradedAt"),
+                        )
+                    }.getOrNull()
+                }.sortedByDescending { it.submittedAt?.seconds ?: 0L }
+                trySend(UiState.Success(list))
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun saveExam(
+        examId: String? = null,
+        title: String,
+        subject: String,
+        description: String,
+        courseId: String,
+        courseTitle: String,
+        unitId: String = "",
+        timeLimitMinutes: Int,
+        passingPercent: Int,
+        allowRetake: Boolean,
+        published: Boolean,
+        questions: List<ExamQuestion>,
+        authorName: String,
+    ): Result<String> = try {
+        val uid = requireUid()
+        require(title.trim().length >= 2) { "اكتب عنوان الامتحان أولاً." }
+        require(questions.isNotEmpty()) { "أضف سؤالاً واحداً على الأقل." }
+        val cleanQuestions = questions.take(60).mapIndexed { idx, q ->
+            val qId = q.id.ifBlank { "q_${idx + 1}_${UUID.randomUUID().toString().take(4)}" }
+            q.copy(id = qId).toMap(idx)
+        }
+        val totalPts = questions.take(60).sumOf { it.points.coerceIn(1, 100) }.coerceAtLeast(1)
+        val kind = inferExamKind(questions.take(60))
+        val targetRef = if (examId.isNullOrBlank()) examsCol.document() else examsCol.document(examId)
+
+        if (examId.isNullOrBlank()) {
+            targetRef.set(
+                mapOf(
+                    "title" to title.trim().take(140),
+                    "subject" to subject.trim().ifBlank { "عام" }.take(60),
+                    "description" to description.trim().take(800),
+                    "courseId" to courseId.trim().take(128),
+                    "courseTitle" to courseTitle.trim().take(140),
+                    "unitId" to unitId.trim().take(128),
+                    "timeLimitMinutes" to timeLimitMinutes.coerceIn(1, 240),
+                    "passingPercent" to passingPercent.coerceIn(1, 100),
+                    "allowRetake" to allowRetake,
+                    "published" to published,
+                    "kind" to kind,
+                    "questions" to cleanQuestions,
+                    "totalPoints" to totalPts,
+                    "createdBy" to uid,
+                    "createdByName" to authorName.trim().ifBlank { "المالك" }.take(80),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        } else {
+            targetRef.update(
+                mapOf(
+                    "title" to title.trim().take(140),
+                    "subject" to subject.trim().ifBlank { "عام" }.take(60),
+                    "description" to description.trim().take(800),
+                    "courseId" to courseId.trim().take(128),
+                    "courseTitle" to courseTitle.trim().take(140),
+                    "unitId" to unitId.trim().take(128),
+                    "timeLimitMinutes" to timeLimitMinutes.coerceIn(1, 240),
+                    "passingPercent" to passingPercent.coerceIn(1, 100),
+                    "allowRetake" to allowRetake,
+                    "published" to published,
+                    "kind" to kind,
+                    "questions" to cleanQuestions,
+                    "totalPoints" to totalPts,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+        }
+        Result.success(targetRef.id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, if (examId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE, "exams")
+        Result.failure(e)
+    }
+
+    suspend fun deleteExam(examId: String): Result<Unit> = try {
+        requireUid()
+        examsCol.document(examId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "exams/$examId")
+        Result.failure(e)
+    }
+
+    suspend fun togglePublished(examId: String, published: Boolean): Result<Unit> = try {
+        requireUid()
+        examsCol.document(examId).update(
+            mapOf("published" to published, "updatedAt" to FieldValue.serverTimestamp()),
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "exams/$examId")
+        Result.failure(e)
+    }
+
+    /**
+     * Submits a student's attempt, auto-grading MCQ questions immediately and flagging essays
+     * as PENDING_REVIEW (unless already graded by AI on request before/after submit).
+     * Atomically mirrors a summary document into users/{uid}/exam_results/{subId}.
+     */
+    suspend fun submitExam(
+        exam: Exam,
+        userName: String,
+        studentTrack: String,
+        selectedOptions: Map<String, Int>,
+        essayTexts: Map<String, String>,
+        elapsedSeconds: Int,
+        preGradedAiEssays: Map<String, EssayGrade> = emptyMap(),
+    ): Result<StudentExamResult> = try {
+        val uid = requireUid()
+        var mcqScore = 0
+        var mcqMax = 0
+        var essayScore = 0
+        var essayMax = 0
+        var hasPendingEssay = false
+        var hasAiEssay = false
+
+        val builtAnswers = exam.questions.mapIndexed { idx, q ->
+            val qId = q.id.ifBlank { "q_${idx + 1}" }
+            val maxPts = q.points.coerceIn(1, 100)
+            if (q.isEssay) {
+                essayMax += maxPts
+                val txt = essayTexts[qId].orEmpty().trim().take(3000)
+                val aiGrade = preGradedAiEssays[qId]
+                val earned: Int
+                val feedback: String
+                val gradedBy: String
+                if (aiGrade != null) {
+                    hasAiEssay = true
+                    earned = ((aiGrade.score / aiGrade.maxScore.coerceAtLeast(1).toFloat()) * maxPts)
+                        .roundToInt()
+                        .coerceIn(0, maxPts)
+                    essayScore += earned
+                    feedback = buildString {
+                        if (aiGrade.verdict.isNotBlank()) append(aiGrade.verdict)
+                        if (aiGrade.missing.isNotEmpty()) {
+                            if (isNotEmpty()) append(" • ")
+                            append("ناقص: ${aiGrade.missing.joinToString("، ")}")
+                        }
+                    }.take(800)
+                    gradedBy = "AI"
+                } else {
+                    hasPendingEssay = true
+                    earned = 0
+                    feedback = ""
+                    gradedBy = "PENDING"
+                }
+                ExamAnswer(
+                    questionId = qId,
+                    questionText = q.question,
+                    type = ExamQuestionType.ESSAY.key,
+                    essayText = txt,
+                    modelAnswer = q.modelAnswer,
+                    keyPoints = q.keyPoints,
+                    maxPoints = maxPts,
+                    earnedPoints = earned,
+                    feedback = feedback,
+                    gradedBy = gradedBy,
+                )
+            } else {
+                mcqMax += maxPts
+                val picked = selectedOptions[qId] ?: -1
+                val earned = if (picked == q.correctIndex) maxPts else 0
+                mcqScore += earned
+                ExamAnswer(
+                    questionId = qId,
+                    questionText = q.question,
+                    type = ExamQuestionType.MCQ.key,
+                    selectedOption = picked,
+                    correctOption = q.correctIndex,
+                    maxPoints = maxPts,
+                    earnedPoints = earned,
+                    feedback = if (earned == maxPts) "إجابة صحيحة" else q.explanation,
+                    gradedBy = "AUTO",
+                )
+            }
+        }
+
+        val totalScore = mcqScore + essayScore
+        val maxScore = (mcqMax + essayMax).coerceAtLeast(1)
+        val percentage = ((totalScore.toFloat() / maxScore.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        val status = when {
+            hasPendingEssay -> ExamGradingStatus.PENDING_REVIEW.key
+            hasAiEssay -> ExamGradingStatus.AI_GRADED.key
+            else -> ExamGradingStatus.AUTO_GRADED.key
+        }
+
+        val subRef = examsCol.document(exam.id).collection("submissions").document()
+        val resultRef = db.collection("users").document(uid).collection("exam_results").document(subRef.id)
+
+        val submissionPayload = mapOf(
+            "examId" to exam.id,
+            "examTitle" to exam.title.take(140),
+            "subject" to exam.subject.take(60),
+            "courseId" to exam.courseId.take(128),
+            "courseTitle" to exam.courseTitle.take(140),
+            "userId" to uid,
+            "userName" to userName.trim().ifBlank { "طالب" }.take(80),
+            "studentTrack" to studentTrack.trim().ifBlank { "بكالوريا" }.take(40),
+            "answers" to builtAnswers.map { it.toMap() },
+            "mcqScore" to mcqScore,
+            "mcqMax" to mcqMax,
+            "essayScore" to essayScore,
+            "essayMax" to essayMax,
+            "totalScore" to totalScore,
+            "maxScore" to maxScore,
+            "percentage" to percentage,
+            "gradingStatus" to status,
+            "overallFeedback" to "",
+            "elapsedSeconds" to elapsedSeconds.coerceIn(0, 86400),
+            "submittedAt" to FieldValue.serverTimestamp(),
+        )
+
+        val resultPayload = mapOf(
+            "examId" to exam.id,
+            "examTitle" to exam.title.take(140),
+            "subject" to exam.subject.take(60),
+            "courseId" to exam.courseId.take(128),
+            "courseTitle" to exam.courseTitle.take(140),
+            "userId" to uid,
+            "mcqScore" to mcqScore,
+            "mcqMax" to mcqMax,
+            "essayScore" to essayScore,
+            "essayMax" to essayMax,
+            "totalScore" to totalScore,
+            "maxScore" to maxScore,
+            "percentage" to percentage,
+            "gradingStatus" to status,
+            "overallFeedback" to "",
+            "elapsedSeconds" to elapsedSeconds.coerceIn(0, 86400),
+            "submittedAt" to FieldValue.serverTimestamp(),
+        )
+
+        val batch = db.batch()
+        batch.set(subRef, submissionPayload)
+        batch.set(resultRef, resultPayload)
+        batch.commit().await()
+
+        Result.success(
+            StudentExamResult(
+                id = subRef.id,
+                examId = exam.id,
+                examTitle = exam.title,
+                subject = exam.subject,
+                courseId = exam.courseId,
+                courseTitle = exam.courseTitle,
+                userId = uid,
+                mcqScore = mcqScore,
+                mcqMax = mcqMax,
+                essayScore = essayScore,
+                essayMax = essayMax,
+                totalScore = totalScore,
+                maxScore = maxScore,
+                percentage = percentage,
+                gradingStatus = status,
+                elapsedSeconds = elapsedSeconds,
+            ),
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "exams/${exam.id}/submissions")
+        Result.failure(e)
+    }
+
+    /**
+     * Teacher/Admin updates essay scores & feedback (manually or via AI grading), and atomically
+     * syncs the updated score/status to the student's users/{uid}/exam_results/{subId} summary.
+     */
+    suspend fun saveSubmissionGrades(
+        submission: ExamSubmission,
+        updatedAnswers: List<ExamAnswer>,
+        overallFeedback: String,
+        gradingStatus: ExamGradingStatus,
+    ): Result<Unit> = try {
+        requireUid()
+        val mcqScore = updatedAnswers.filter { !it.isEssay }.sumOf { it.earnedPoints }
+        val mcqMax = updatedAnswers.filter { !it.isEssay }.sumOf { it.maxPoints }
+        val essayScore = updatedAnswers.filter { it.isEssay }.sumOf { it.earnedPoints }
+        val essayMax = updatedAnswers.filter { it.isEssay }.sumOf { it.maxPoints }
+        val totalScore = mcqScore + essayScore
+        val maxScore = (mcqMax + essayMax).coerceAtLeast(1)
+        val percentage = ((totalScore.toFloat() / maxScore.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        val cleanFeedback = overallFeedback.trim().take(1000)
+
+        val subRef = examsCol.document(submission.examId).collection("submissions").document(submission.id)
+        val resultRef = db.collection("users").document(submission.userId)
+            .collection("exam_results").document(submission.id)
+
+        val batch = db.batch()
+        batch.update(
+            subRef,
+            mapOf(
+                "answers" to updatedAnswers.map { it.toMap() },
+                "mcqScore" to mcqScore,
+                "essayScore" to essayScore,
+                "totalScore" to totalScore,
+                "maxScore" to maxScore,
+                "percentage" to percentage,
+                "gradingStatus" to gradingStatus.key,
+                "overallFeedback" to cleanFeedback,
+                "gradedAt" to FieldValue.serverTimestamp(),
+            ),
+        )
+        batch.set(
+            resultRef,
+            mapOf(
+                "examId" to submission.examId,
+                "examTitle" to submission.examTitle,
+                "subject" to submission.subject,
+                "courseId" to submission.courseId,
+                "courseTitle" to submission.courseTitle,
+                "userId" to submission.userId,
+                "mcqScore" to mcqScore,
+                "mcqMax" to mcqMax,
+                "essayScore" to essayScore,
+                "essayMax" to essayMax,
+                "totalScore" to totalScore,
+                "maxScore" to maxScore,
+                "percentage" to percentage,
+                "gradingStatus" to gradingStatus.key,
+                "overallFeedback" to cleanFeedback,
+                "elapsedSeconds" to submission.elapsedSeconds,
+                "submittedAt" to (submission.submittedAt ?: FieldValue.serverTimestamp()),
+                "gradedAt" to FieldValue.serverTimestamp(),
+            ),
+        )
+        batch.commit().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "exams/${submission.examId}/submissions/${submission.id}")
+        Result.failure(e)
+    }
+
+    /**
+     * Allows a student who already submitted an essay exam to request AI grading on their own
+     * submission and store it cleanly only via admin — OR for admins it persists via saveSubmissionGrades.
+     */
+    suspend fun deleteSubmission(examId: String, submissionId: String): Result<Unit> = try {
+        requireUid()
+        examsCol.document(examId).collection("submissions").document(submissionId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "exams/$examId/submissions/$submissionId")
+        Result.failure(e)
+    }
+}

@@ -122,10 +122,14 @@ import com.example.ui.theme.PriorityLowBg
 import com.example.ui.theme.PriorityMedium
 import com.example.ui.theme.PriorityMediumBg
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.ui.text.input.KeyboardType
 import com.example.utils.AppSecurityManager
 import com.example.utils.SecureLocalVault
@@ -163,6 +167,8 @@ fun UserProfileScreen(
     onOpenVideos: () -> Unit = {},
     onOpenWhiteboard: () -> Unit = {},
     onOpenVault: () -> Unit = {},
+    onOpenMyResults: () -> Unit = {},
+    onOpenLegalInfo: (Int) -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     unreadNotificationsCount: Int = 0,
     onOpenCompetitions: () -> Unit,
@@ -709,6 +715,66 @@ fun UserProfileScreen(
                             )
                         }
                     }
+                    Surface(
+                        onClick = onOpenMyResults,
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, Color(0xFF0F766E).copy(alpha = 0.28f)),
+                        shadowElevation = 1.5.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("user_open_my_results_row"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            Color(0xFF0F766E).copy(alpha = 0.11f),
+                                            Color.Transparent,
+                                        ),
+                                    ),
+                                )
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF0F766E).copy(alpha = 0.15f),
+                                modifier = Modifier.size(44.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Assessment,
+                                        contentDescription = null,
+                                        tint = Color(0xFF0F766E),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "نتائجي ودرجاتي",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "نتائج الامتحانات الاختياري والمقالي وملاحظات التصحيح",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = null,
+                                tint = Color(0xFF0F766E),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1113,12 +1179,83 @@ fun UserProfileScreen(
                 }
             }
 
-            // Sponsor Banner + Sign Out
+            // Legal & About Info Card + Sponsor Banner + Sign Out
             item {
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    Card(
+                        shape = RoundedCornerShape(22.dp),
+                        colors = CardDefaults.cardColors(containerColor = cardBg),
+                        border = cardBorder,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "عن التطبيق والسياسات",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                            Surface(
+                                onClick = { onOpenLegalInfo(0) },
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("user_open_terms_row"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(Icons.Filled.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    Text("سياسة الاستخدام", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Surface(
+                                onClick = { onOpenLegalInfo(1) },
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("user_open_about_row"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(Icons.Filled.Info, contentDescription = null, tint = Color(0xFF0F766E), modifier = Modifier.size(20.dp))
+                                    Text("من نحن", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Surface(
+                                onClick = { onOpenLegalInfo(2) },
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("user_open_privacy_row"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Icon(Icons.Filled.PrivacyTip, contentDescription = null, tint = Color(0xFF4F46E5), modifier = Modifier.size(20.dp))
+                                    Text("سياسة الخصوصية", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
                     DeveloperSponsorCard()
                     OutlinedButton(
                         onClick = {

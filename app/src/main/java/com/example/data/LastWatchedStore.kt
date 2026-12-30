@@ -4,7 +4,6 @@ import android.content.Context
 import com.example.R
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 
@@ -87,7 +86,7 @@ object LastWatchedStore {
         )
         try {
             userDoc(context.applicationContext, uid)
-                .set(mapOf(FIELD to payload), SetOptions.merge())
+                .update(mapOf(FIELD to payload))
                 .await()
         } catch (e: CancellationException) {
             throw e

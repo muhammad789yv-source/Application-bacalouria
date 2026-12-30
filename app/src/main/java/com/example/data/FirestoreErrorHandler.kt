@@ -41,6 +41,7 @@ fun handleFirestoreError(
         put("errorCode", errorCode)
         put("operationType", operationType.value)
         put("path", path?.take(160))
+        put("message", rootError.message?.take(300))
         put("authInfo", authInfoJson)
     }
 

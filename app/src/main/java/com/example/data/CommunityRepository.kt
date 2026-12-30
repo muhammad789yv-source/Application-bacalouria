@@ -446,15 +446,17 @@ class CommunityRepository(
                 "text" to cleanText,
                 "createdAt" to FieldValue.serverTimestamp(),
             )
-            replyRef.set(basePayload + attachmentFields(attachment)).await()
-            db.collection("forum_posts").document(postId)
-                .update(
-                    mapOf(
-                        "replyCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                )
-                .await()
+            val postRef = db.collection("forum_posts").document(postId)
+            val batch = db.batch()
+            batch.set(replyRef, basePayload + attachmentFields(attachment))
+            batch.update(
+                postRef,
+                mapOf(
+                    "replyCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

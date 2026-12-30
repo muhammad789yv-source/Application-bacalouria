@@ -37,11 +37,9 @@ service cloud.firestore {
 
     // Secondary bootstrapped admin (dev/sponsor account)
     function isBootstrappedAdmin() {
-      return isPrimaryOwner() || (
-        isSignedIn() &&
+      return isSignedIn() &&
         request.auth.token.get('email_verified', false) == true &&
-        request.auth.token.get('email', '').lower() == 'muhammad789yv@gmail.com'
-      );
+        request.auth.token.get('email', '').lower() in ['mhmdrmdanalhrbawy03@gmail.com', 'muhammad789yv@gmail.com'];
     }
 
     function isAdmin() {
@@ -414,6 +412,7 @@ service cloud.firestore {
         (!('order' in data) || (data.order is int && data.order >= 0 && data.order <= 10000)) &&
         (!('files' in data) || (data.files is list && data.files.size() <= 100)) &&
         (!('paid' in data) || data.paid is bool) &&
+        (!('sequentialLock' in data) || data.sequentialLock is bool) &&
         (!('priceLabel' in data) || (data.priceLabel is string && data.priceLabel.size() <= 80)) &&
         (!('purchaseContact' in data) || (data.purchaseContact is string && data.purchaseContact.size() <= 400)) &&
         (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
@@ -628,6 +627,21 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'subject', 'pinned', 'updatedAt']);
 
         allow delete: if isOwner(userId) && isValidId(noteId);
+      }
+
+      // Personal Exam Results Summary (synced on submit and when graded by AI/Teacher)
+      match /exam_results/{resultId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+        allow create: if (isOwner(userId) || isAdmin()) &&
+          isValidId(resultId) &&
+          request.resource.data.userId == userId &&
+          request.resource.data.examId is string &&
+          request.resource.data.examTitle is string &&
+          request.resource.data.totalScore is int && request.resource.data.totalScore >= 0 &&
+          request.resource.data.maxScore is int && request.resource.data.maxScore >= 1 &&
+          request.resource.data.percentage is int && request.resource.data.percentage >= 0 && request.resource.data.percentage <= 100 &&
+          request.resource.data.gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED', 'MANUAL_GRADED'];
+        allow update, delete: if isAdmin() && isValidId(resultId);
       }
     }
 
@@ -1099,7 +1113,11 @@ service cloud.firestore {
         (existing().ownerId == request.auth.uid || isAdmin());
 
       match /chunks/{chunkIndex} {
-        allow get, list: if isSignedIn() && isValidId(blobId);
+        allow get, list: if isSignedIn() && isValidId(blobId) && (
+          !(get(/databases/$(database)/documents/file_blobs/$(blobId)).data.kind in ['PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO']) ||
+          get(/databases/$(database)/documents/file_blobs/$(blobId)).data.ownerId == request.auth.uid ||
+          isAdmin()
+        );
 
         allow create: if isSignedIn() &&
           isValidId(blobId) &&
@@ -1376,6 +1394,25 @@ service cloud.firestore {
           oldList.hasAll(newList));
     }
 
+    function isValidSingleReactionToggle(d, e, changed) {
+      return changed.hasOnly(['reactHeart']) ? isOwnToggle(d.reactHeart, e.reactHeart) :
+        changed.hasOnly(['reactFire']) ? isOwnToggle(d.reactFire, e.reactFire) :
+        changed.hasOnly(['reactLike']) ? isOwnToggle(d.reactLike, e.reactLike) :
+        changed.hasOnly(['reactClap']) ? isOwnToggle(d.reactClap, e.reactClap) :
+        changed.hasOnly(['reactParty']) ? isOwnToggle(d.reactParty, e.reactParty) :
+        changed.hasOnly(['reactWow']) ? isOwnToggle(d.reactWow, e.reactWow) : false;
+    }
+
+    function canStudentUpdateAnnouncement(d, e, changed) {
+      return isUserActiveForCommunity() && (
+        (changed.hasOnly(['commentCount', 'updatedAt']) &&
+          d.commentCount is int && d.commentCount >= 0 && d.commentCount <= 50000 &&
+          d.updatedAt is timestamp && d.updatedAt <= request.time &&
+          (d.commentCount == e.commentCount + 1 || d.commentCount + 1 == e.commentCount)) ||
+        isValidSingleReactionToggle(d, e, changed)
+      );
+    }
+
     match /announcements/{postId} {
       allow get, list: if isSignedIn();
 
@@ -1396,35 +1433,19 @@ service cloud.firestore {
 
       allow update: if isSignedIn() &&
         isValidId(postId) &&
-        isValidAnnouncement(incoming()) &&
-        incoming().authorId == existing().authorId &&
-        incoming().createdAt == existing().createdAt && (
-          // Admin / Owner can edit text, category, or pin/unpin
+        request.resource.data.authorId == resource.data.authorId &&
+        request.resource.data.createdAt == resource.data.createdAt && (
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'category', 'pinned', 'updatedAt'])) ||
-          // Active student can bump commentCount by exactly 1
-          (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
-            (incoming().commentCount == existing().commentCount + 1 || incoming().commentCount + 1 == existing().commentCount)) ||
-          // Active student can toggle only their own UID in one reaction list
-          (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactHeart']) &&
-            isOwnToggle(incoming().reactHeart, existing().reactHeart)) ||
-          (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactFire']) &&
-            isOwnToggle(incoming().reactFire, existing().reactFire)) ||
-          (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactLike']) &&
-            isOwnToggle(incoming().reactLike, existing().reactLike)) ||
-          (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactClap']) &&
-            isOwnToggle(incoming().reactClap, existing().reactClap)) ||
-          (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactParty']) &&
-            isOwnToggle(incoming().reactParty, existing().reactParty)) ||
-          (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reactWow']) &&
-            isOwnToggle(incoming().reactWow, existing().reactWow))
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'category', 'pinned', 'updatedAt']) &&
+            request.resource.data.category in ['UPDATE', 'IMPORTANT', 'ALERT', 'CONTENT', 'GENERAL'] &&
+            request.resource.data.text is string && request.resource.data.text.size() <= 3000 &&
+            request.resource.data.pinned is bool &&
+            request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time) ||
+          canStudentUpdateAnnouncement(
+            request.resource.data,
+            resource.data,
+            request.resource.data.diff(resource.data).affectedKeys()
+          )
         );
 
       allow delete: if isAdmin() && isValidId(postId);
@@ -1452,105 +1473,73 @@ service cloud.firestore {
       }
     }
 
-    // --- Live Al-Abaqira Competitions Arena (2 Teams + Owner/Host + Timer + Buzzer + Live Voice + Analytics) ---
-    function isValidLiveMatchMeta(data) {
-      return data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
-        data.joinCode is string && data.joinCode.matches('^[A-Z0-9]{6}$') &&
-        data.mode in ['DUEL', 'TEAM'] &&
-        data.visibility in ['PUBLIC', 'PRIVATE'] &&
-        data.status in ['LOBBY', 'LIVE', 'PAUSED', 'FINISHED'] &&
-        data.phase in ['WAITING', 'QUESTION_OPEN', 'BUZZED', 'REVEALED', 'SUMMARY'] &&
-        data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
-        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80 &&
-        data.hostPresent is bool &&
-        data.roundName is string && data.roundName.size() <= 80;
+    // Compact validators keep live_matches well below Firestore's 1000-expression limit.
+    function isValidLiveMatchMeta(d) {
+      return d.title is string && d.title.size() >= 2 && d.title.size() <= 120 &&
+        d.joinCode is string && d.joinCode.matches('^[A-Z0-9]{6}$') &&
+        d.mode in ['DUEL', 'TEAM'] &&
+        d.visibility in ['PUBLIC', 'PRIVATE'] &&
+        d.status in ['LOBBY', 'LIVE', 'PAUSED', 'FINISHED'] &&
+        d.phase in ['WAITING', 'QUESTION_OPEN', 'BUZZED', 'REVEALED', 'SUMMARY'] &&
+        d.hostId is string && d.hostId.size() <= 128 &&
+        d.hostName is string && d.hostName.size() <= 80 &&
+        d.hostPresent is bool &&
+        d.roundName is string && d.roundName.size() <= 80;
     }
 
-    function isValidLiveMatchTeams(data) {
-      return data.teamAName is string && data.teamAName.size() >= 1 && data.teamAName.size() <= 60 &&
-        data.teamBName is string && data.teamBName.size() >= 1 && data.teamBName.size() <= 60 &&
-        data.teamACaptainId is string && data.teamACaptainId.size() <= 128 &&
-        data.teamACaptainName is string && data.teamACaptainName.size() <= 80 &&
-        data.teamBCaptainId is string && data.teamBCaptainId.size() <= 128 &&
-        data.teamBCaptainName is string && data.teamBCaptainName.size() <= 80 &&
-        data.teamAMemberUids is list && data.teamAMemberUids.size() <= 15 &&
-        data.teamBMemberUids is list && data.teamBMemberUids.size() <= 15 &&
-        data.teamAMemberNames is list && data.teamAMemberNames.size() <= 15 &&
-        data.teamBMemberNames is list && data.teamBMemberNames.size() <= 15;
+    function isValidLiveMatchTeamsAndStats(d) {
+      return d.teamAName is string && d.teamAName.size() <= 60 &&
+        d.teamBName is string && d.teamBName.size() <= 60 &&
+        d.teamAMemberUids is list && d.teamAMemberUids.size() <= 15 &&
+        d.teamBMemberUids is list && d.teamBMemberUids.size() <= 15 &&
+        d.teamAMemberNames is list && d.teamAMemberNames.size() <= 15 &&
+        d.teamBMemberNames is list && d.teamBMemberNames.size() <= 15 &&
+        d.teamAScore is int && d.teamAScore >= -5000 && d.teamAScore <= 100000 &&
+        d.teamBScore is int && d.teamBScore >= -5000 && d.teamBScore <= 100000 &&
+        d.teamACorrect is int && d.teamBCorrect is int &&
+        d.teamAAnswered is int && d.teamBAnswered is int &&
+        d.teamAStreak is int && d.teamBStreak is int &&
+        d.teamAAvgMs is int && d.teamBAvgMs is int;
     }
 
-    function isValidLiveMatchStats(data) {
-      return data.teamAScore is int && data.teamAScore >= -5000 && data.teamAScore <= 100000 &&
-        data.teamBScore is int && data.teamBScore >= -5000 && data.teamBScore <= 100000 &&
-        data.teamACorrect is int && data.teamACorrect >= 0 && data.teamACorrect <= 500 &&
-        data.teamBCorrect is int && data.teamBCorrect >= 0 && data.teamBCorrect <= 500 &&
-        data.teamAAnswered is int && data.teamAAnswered >= 0 && data.teamAAnswered <= 500 &&
-        data.teamBAnswered is int && data.teamBAnswered >= 0 && data.teamBAnswered <= 500 &&
-        data.teamAStreak is int && data.teamAStreak >= 0 && data.teamAStreak <= 500 &&
-        data.teamBStreak is int && data.teamBStreak >= 0 && data.teamBStreak <= 500 &&
-        data.teamAAvgMs is int && data.teamAAvgMs >= 0 && data.teamAAvgMs <= 600000 &&
-        data.teamBAvgMs is int && data.teamBAvgMs >= 0 && data.teamBAvgMs <= 600000;
+    function isValidLiveMatchRuntimeAndVoice(d) {
+      return d.currentQuestionIndex is int && d.currentQuestionIndex >= -1 && d.currentQuestionIndex <= 500 &&
+        d.questionCount is int && d.questionCount >= 0 && d.questionCount <= 500 &&
+        d.timerSecondsPerQuestion is int && d.timerSecondsPerQuestion >= 5 && d.timerSecondsPerQuestion <= 180 &&
+        d.timerRunning is bool && d.buzzerOpen is bool &&
+        d.buzzedTeam in ['NONE', 'A', 'B', 'C', 'D'] &&
+        d.teamASelectedOption is int && d.teamASelectedOption >= -1 && d.teamASelectedOption <= 3 &&
+        d.teamBSelectedOption is int && d.teamBSelectedOption >= -1 && d.teamBSelectedOption <= 3 &&
+        d.stealAllowed is bool && d.allowLateJoin is bool &&
+        d.winnerTeam in ['NONE', 'A', 'B', 'C', 'D', 'DRAW'] &&
+        d.voiceEnabled is bool &&
+        d.voiceMode in ['HOST_ONLY', 'BUZZED_ONLY', 'TEAM_A', 'TEAM_B', 'OPEN_STAGE'] &&
+        d.mutedUids is list && d.mutedUids.size() <= 50 &&
+        d.activeSpeakerRole in ['NONE', 'HOST', 'TEAM_A', 'TEAM_B', 'TEAM_C', 'TEAM_D'] &&
+        d.activeSpeakerLevel is int && d.activeSpeakerLevel >= 0 && d.activeSpeakerLevel <= 100 &&
+        d.createdAt is timestamp && d.createdAt <= request.time &&
+        d.updatedAt is timestamp && d.updatedAt <= request.time;
     }
 
-    function isValidLiveMatchRuntime(data) {
-      return data.currentQuestionIndex is int && data.currentQuestionIndex >= -1 && data.currentQuestionIndex <= 500 &&
-        data.questionCount is int && data.questionCount >= 0 && data.questionCount <= 500 &&
-        data.timerSecondsPerQuestion is int && data.timerSecondsPerQuestion >= 5 && data.timerSecondsPerQuestion <= 180 &&
-        data.timerEndsAtMs is int && data.timerEndsAtMs >= 0 &&
-        data.timerPausedRemainingSec is int && data.timerPausedRemainingSec >= 0 && data.timerPausedRemainingSec <= 300 &&
-        data.timerRunning is bool &&
-        data.buzzerOpen is bool &&
-        data.buzzedTeam in ['NONE', 'A', 'B', 'C', 'D'] &&
-        data.buzzedByUid is string && data.buzzedByUid.size() <= 128 &&
-        data.buzzedByName is string && data.buzzedByName.size() <= 80 &&
-        data.buzzedAtMs is int && data.buzzedAtMs >= 0 &&
-        data.teamASelectedOption is int && data.teamASelectedOption >= -1 && data.teamASelectedOption <= 3 &&
-        data.teamBSelectedOption is int && data.teamBSelectedOption >= -1 && data.teamBSelectedOption <= 3 &&
-        data.teamAAnswerTimeMs is int && data.teamAAnswerTimeMs >= 0 && data.teamAAnswerTimeMs <= 600000 &&
-        data.teamBAnswerTimeMs is int && data.teamBAnswerTimeMs >= 0 && data.teamBAnswerTimeMs <= 600000 &&
-        data.stealAllowed is bool &&
-        data.allowLateJoin is bool &&
-        data.winnerTeam in ['NONE', 'A', 'B', 'C', 'D', 'DRAW'];
-    }
-
-    function isValidLiveMatchVoice(data) {
-      return data.voiceEnabled is bool &&
-        data.voiceMode in ['HOST_ONLY', 'BUZZED_ONLY', 'TEAM_A', 'TEAM_B', 'OPEN_STAGE'] &&
-        data.mutedUids is list && data.mutedUids.size() <= 50 &&
-        data.activeSpeakerUid is string && data.activeSpeakerUid.size() <= 128 &&
-        data.activeSpeakerName is string && data.activeSpeakerName.size() <= 80 &&
-        data.activeSpeakerRole in ['NONE', 'HOST', 'TEAM_A', 'TEAM_B', 'TEAM_C', 'TEAM_D'] &&
-        data.activeSpeakerLevel is int && data.activeSpeakerLevel >= 0 && data.activeSpeakerLevel <= 100 &&
-        data.activeSpeakerUpdatedAtMs is int && data.activeSpeakerUpdatedAtMs >= 0 &&
-        data.questionOpenedAtMs is int && data.questionOpenedAtMs >= 0 &&
-        data.createdAt is timestamp && data.createdAt <= request.time &&
-        data.updatedAt is timestamp && data.updatedAt <= request.time;
-    }
-
-    function isValidLiveMatchAudienceConfig(data) {
-      let tc = data.get('teamCount', 2);
-      let mp = data.get('maxPlayersPerTeam', 10);
-      let ms = data.get('maxSpectators', 100);
-      let pqi = data.get('audiencePollQuestionIndex', -1);
-      let elim = data.get('eliminatedOptions', []);
+    function isValidLiveMatchAudienceConfig(d) {
+      let tc = d.get('teamCount', 2);
+      let mp = d.get('maxPlayersPerTeam', 10);
+      let ms = d.get('maxSpectators', 100);
       return tc is int && tc >= 2 && tc <= 4 &&
         mp is int && mp >= 1 && mp <= 15 &&
         ms is int && ms >= 0 && ms <= 200 &&
-        data.get('audienceEnabled', true) is bool &&
-        data.get('audienceChatEnabled', true) is bool &&
-        data.get('audiencePollActive', false) is bool &&
-        pqi is int && pqi >= -1 && pqi <= 500 &&
-        elim is list && elim.size() <= 2 &&
-        data.get('doublePointsActive', false) is bool;
+        d.get('audienceEnabled', true) is bool &&
+        d.get('audienceChatEnabled', true) is bool &&
+        d.get('audiencePollActive', false) is bool &&
+        d.get('eliminatedOptions', []) is list &&
+        d.get('doublePointsActive', false) is bool;
     }
 
-    function isValidLiveMatch(data) {
-      return isValidLiveMatchMeta(data) &&
-        isValidLiveMatchTeams(data) &&
-        isValidLiveMatchStats(data) &&
-        isValidLiveMatchRuntime(data) &&
-        isValidLiveMatchVoice(data) &&
-        isValidLiveMatchAudienceConfig(data);
+    function isValidLiveMatch(d) {
+      return isValidLiveMatchMeta(d) &&
+        isValidLiveMatchTeamsAndStats(d) &&
+        isValidLiveMatchRuntimeAndVoice(d) &&
+        isValidLiveMatchAudienceConfig(d);
     }
 
     function isValidLiveMatchQuestion(data) {
@@ -1599,8 +1588,7 @@ service cloud.firestore {
         );
     }
 
-    function canStudentSpeakInMatch(matchId) {
-      let m = get(/databases/$(database)/documents/live_matches/$(matchId)).data;
+    function canStudentSpeakInMatchDoc(matchId, m) {
       return isAllowedMatchVoiceSender(m) || (
         m.voiceEnabled == true &&
         !(request.auth.uid in m.mutedUids) &&
@@ -1611,60 +1599,61 @@ service cloud.firestore {
       );
     }
 
-    function isJoiningLiveTeamA() {
-      return isUserActiveForCommunity() &&
-        (existing().status == 'LOBBY' || existing().allowLateJoin == true) &&
-        existing().teamAMemberUids.size() < existing().get('maxPlayersPerTeam', 10) &&
-        !(request.auth.uid in existing().teamAMemberUids) &&
-        !(request.auth.uid in existing().teamBMemberUids) &&
-        incoming().teamAMemberUids.size() == existing().teamAMemberUids.size() + 1 &&
-        incoming().teamAMemberNames.size() == incoming().teamAMemberUids.size() &&
-        request.auth.uid in incoming().teamAMemberUids &&
-        incoming().teamAMemberUids.hasAll(existing().teamAMemberUids) &&
-        ((existing().teamACaptainId != '' && incoming().teamACaptainId == existing().teamACaptainId && incoming().teamACaptainName == existing().teamACaptainName) ||
-         (existing().teamACaptainId == '' && incoming().teamACaptainId == request.auth.uid)) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['teamAMemberUids', 'teamAMemberNames', 'teamACaptainId', 'teamACaptainName', 'updatedAt']);
+    function canStudentSpeakInMatch(matchId) {
+      let m = get(/databases/$(database)/documents/live_matches/$(matchId)).data;
+      return canStudentSpeakInMatchDoc(matchId, m);
     }
 
-    function isJoiningLiveTeamB() {
-      return isUserActiveForCommunity() &&
-        (existing().status == 'LOBBY' || existing().allowLateJoin == true) &&
-        existing().teamBMemberUids.size() < existing().get('maxPlayersPerTeam', 10) &&
-        !(request.auth.uid in existing().teamAMemberUids) &&
-        !(request.auth.uid in existing().teamBMemberUids) &&
-        incoming().teamBMemberUids.size() == existing().teamBMemberUids.size() + 1 &&
-        incoming().teamBMemberNames.size() == incoming().teamBMemberUids.size() &&
-        request.auth.uid in incoming().teamBMemberUids &&
-        incoming().teamBMemberUids.hasAll(existing().teamBMemberUids) &&
-        ((existing().teamBCaptainId != '' && incoming().teamBCaptainId == existing().teamBCaptainId && incoming().teamBCaptainName == existing().teamBCaptainName) ||
-         (existing().teamBCaptainId == '' && incoming().teamBCaptainId == request.auth.uid)) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['teamBMemberUids', 'teamBMemberNames', 'teamBCaptainId', 'teamBCaptainName', 'updatedAt']);
+    function isJoiningLiveTeamA(d, e, changed) {
+      return (e.status == 'LOBBY' || e.allowLateJoin == true) &&
+        e.teamAMemberUids.size() < e.get('maxPlayersPerTeam', 10) &&
+        !(request.auth.uid in e.teamAMemberUids) &&
+        !(request.auth.uid in e.teamBMemberUids) &&
+        d.teamAMemberUids.size() == e.teamAMemberUids.size() + 1 &&
+        d.teamAMemberNames.size() == d.teamAMemberUids.size() &&
+        request.auth.uid in d.teamAMemberUids &&
+        d.teamAMemberUids.hasAll(e.teamAMemberUids) &&
+        ((e.teamACaptainId != '' && d.teamACaptainId == e.teamACaptainId && d.teamACaptainName == e.teamACaptainName) ||
+         (e.teamACaptainId == '' && d.teamACaptainId == request.auth.uid)) &&
+        changed.hasOnly(['teamAMemberUids', 'teamAMemberNames', 'teamACaptainId', 'teamACaptainName', 'updatedAt']);
     }
 
-    function isLeavingLiveTeamA() {
-      return isUserActiveForCommunity() &&
-        existing().status == 'LOBBY' &&
-        (request.auth.uid in existing().teamAMemberUids) &&
-        !(request.auth.uid in incoming().teamAMemberUids) &&
-        incoming().teamAMemberUids.size() + 1 == existing().teamAMemberUids.size() &&
-        incoming().teamAMemberNames.size() == incoming().teamAMemberUids.size() &&
-        existing().teamAMemberUids.hasAll(incoming().teamAMemberUids) &&
-        ((existing().teamACaptainId != request.auth.uid && incoming().teamACaptainId == existing().teamACaptainId && incoming().teamACaptainName == existing().teamACaptainName) ||
-         (existing().teamACaptainId == request.auth.uid && (incoming().teamACaptainId == '' || incoming().teamACaptainId in incoming().teamAMemberUids))) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['teamAMemberUids', 'teamAMemberNames', 'teamACaptainId', 'teamACaptainName', 'updatedAt']);
+    function isJoiningLiveTeamB(d, e, changed) {
+      return (e.status == 'LOBBY' || e.allowLateJoin == true) &&
+        e.teamBMemberUids.size() < e.get('maxPlayersPerTeam', 10) &&
+        !(request.auth.uid in e.teamAMemberUids) &&
+        !(request.auth.uid in e.teamBMemberUids) &&
+        d.teamBMemberUids.size() == e.teamBMemberUids.size() + 1 &&
+        d.teamBMemberNames.size() == d.teamBMemberUids.size() &&
+        request.auth.uid in d.teamBMemberUids &&
+        d.teamBMemberUids.hasAll(e.teamBMemberUids) &&
+        ((e.teamBCaptainId != '' && d.teamBCaptainId == e.teamBCaptainId && d.teamBCaptainName == e.teamBCaptainName) ||
+         (e.teamBCaptainId == '' && d.teamBCaptainId == request.auth.uid)) &&
+        changed.hasOnly(['teamBMemberUids', 'teamBMemberNames', 'teamBCaptainId', 'teamBCaptainName', 'updatedAt']);
     }
 
-    function isLeavingLiveTeamB() {
-      return isUserActiveForCommunity() &&
-        existing().status == 'LOBBY' &&
-        (request.auth.uid in existing().teamBMemberUids) &&
-        !(request.auth.uid in incoming().teamBMemberUids) &&
-        incoming().teamBMemberUids.size() + 1 == existing().teamBMemberUids.size() &&
-        incoming().teamBMemberNames.size() == incoming().teamBMemberUids.size() &&
-        existing().teamBMemberUids.hasAll(incoming().teamBMemberUids) &&
-        ((existing().teamBCaptainId != request.auth.uid && incoming().teamBCaptainId == existing().teamBCaptainId && incoming().teamBCaptainName == existing().teamBCaptainName) ||
-         (existing().teamBCaptainId == request.auth.uid && (incoming().teamBCaptainId == '' || incoming().teamBCaptainId in incoming().teamBMemberUids))) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['teamBMemberUids', 'teamBMemberNames', 'teamBCaptainId', 'teamBCaptainName', 'updatedAt']);
+    function isLeavingLiveTeamA(d, e, changed) {
+      return e.status == 'LOBBY' &&
+        (request.auth.uid in e.teamAMemberUids) &&
+        !(request.auth.uid in d.teamAMemberUids) &&
+        d.teamAMemberUids.size() + 1 == e.teamAMemberUids.size() &&
+        d.teamAMemberNames.size() == d.teamAMemberUids.size() &&
+        e.teamAMemberUids.hasAll(d.teamAMemberUids) &&
+        ((e.teamACaptainId != request.auth.uid && d.teamACaptainId == e.teamACaptainId && d.teamACaptainName == e.teamACaptainName) ||
+         (e.teamACaptainId == request.auth.uid && (d.teamACaptainId == '' || d.teamACaptainId in d.teamAMemberUids))) &&
+        changed.hasOnly(['teamAMemberUids', 'teamAMemberNames', 'teamACaptainId', 'teamACaptainName', 'updatedAt']);
+    }
+
+    function isLeavingLiveTeamB(d, e, changed) {
+      return e.status == 'LOBBY' &&
+        (request.auth.uid in e.teamBMemberUids) &&
+        !(request.auth.uid in d.teamBMemberUids) &&
+        d.teamBMemberUids.size() + 1 == e.teamBMemberUids.size() &&
+        d.teamBMemberNames.size() == d.teamBMemberUids.size() &&
+        e.teamBMemberUids.hasAll(d.teamBMemberUids) &&
+        ((e.teamBCaptainId != request.auth.uid && d.teamBCaptainId == e.teamBCaptainId && d.teamBCaptainName == e.teamBCaptainName) ||
+         (e.teamBCaptainId == request.auth.uid && (d.teamBCaptainId == '' || d.teamBCaptainId in d.teamBMemberUids))) &&
+        changed.hasOnly(['teamBMemberUids', 'teamBMemberNames', 'teamBCaptainId', 'teamBCaptainName', 'updatedAt']);
     }
 
     function isMemberOfExtraTeam(matchId, teamKey) {
@@ -1673,18 +1662,19 @@ service cloud.firestore {
         request.auth.uid in get(/databases/$(database)/documents/live_matches/$(matchId)/extra_teams/$(teamKey)).data.memberUids;
     }
 
-    function isPressingLiveBuzzer(matchId) {
-      return isUserActiveForCommunity() &&
-        existing().status == 'LIVE' &&
-        existing().phase == 'QUESTION_OPEN' &&
-        existing().buzzerOpen == true &&
-        existing().buzzedTeam == 'NONE' &&
-        incoming().phase == 'BUZZED' &&
-        incoming().buzzedByUid == request.auth.uid &&
-        ((request.auth.uid in existing().teamAMemberUids && incoming().buzzedTeam == 'A') ||
-         (request.auth.uid in existing().teamBMemberUids && incoming().buzzedTeam == 'B') ||
-         (incoming().buzzedTeam in ['C', 'D'] && isMemberOfExtraTeam(matchId, incoming().buzzedTeam))) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'buzzedTeam', 'buzzedByUid', 'buzzedByName', 'buzzedAtMs', 'updatedAt']);
+    function isPressingLiveBuzzer(matchId, d, e, changed) {
+      return e.status == 'LIVE' &&
+        e.phase == 'QUESTION_OPEN' &&
+        e.buzzerOpen == true &&
+        e.buzzedTeam == 'NONE' &&
+        d.phase == 'BUZZED' &&
+        d.buzzedByUid == request.auth.uid &&
+        d.buzzedByName is string && d.buzzedByName.size() <= 80 &&
+        d.buzzedAtMs is int && d.buzzedAtMs >= 0 &&
+        ((request.auth.uid in e.teamAMemberUids && d.buzzedTeam == 'A') ||
+         (request.auth.uid in e.teamBMemberUids && d.buzzedTeam == 'B') ||
+         (d.buzzedTeam in ['C', 'D'] && isMemberOfExtraTeam(matchId, d.buzzedTeam))) &&
+        changed.hasOnly(['phase', 'buzzedTeam', 'buzzedByUid', 'buzzedByName', 'buzzedAtMs', 'updatedAt']);
     }
 
     function isValidExtraTeam(data) {
@@ -1716,26 +1706,44 @@ service cloud.firestore {
         data.lastSeenAtMs is int && data.lastSeenAtMs >= 0;
     }
 
-    function isSubmittingLiveOption() {
-      return isUserActiveForCommunity() &&
-        existing().status == 'LIVE' &&
-        (existing().phase == 'QUESTION_OPEN' || existing().phase == 'BUZZED') && (
-          (request.auth.uid in existing().teamAMemberUids &&
-            existing().teamASelectedOption == -1 &&
-            incoming().teamASelectedOption >= 0 &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['teamASelectedOption', 'teamAAnswerTimeMs', 'updatedAt'])) ||
-          (request.auth.uid in existing().teamBMemberUids &&
-            existing().teamBSelectedOption == -1 &&
-            incoming().teamBSelectedOption >= 0 &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['teamBSelectedOption', 'teamBAnswerTimeMs', 'updatedAt']))
+    function isSubmittingLiveOption(d, e, changed) {
+      return e.status == 'LIVE' &&
+        (e.phase == 'QUESTION_OPEN' || e.phase == 'BUZZED') && (
+          (request.auth.uid in e.teamAMemberUids &&
+            e.teamASelectedOption == -1 &&
+            d.teamASelectedOption is int && d.teamASelectedOption >= 0 && d.teamASelectedOption <= 3 &&
+            d.teamAAnswerTimeMs is int && d.teamAAnswerTimeMs >= 0 && d.teamAAnswerTimeMs <= 600000 &&
+            changed.hasOnly(['teamASelectedOption', 'teamAAnswerTimeMs', 'updatedAt'])) ||
+          (request.auth.uid in e.teamBMemberUids &&
+            e.teamBSelectedOption == -1 &&
+            d.teamBSelectedOption is int && d.teamBSelectedOption >= 0 && d.teamBSelectedOption <= 3 &&
+            d.teamBAnswerTimeMs is int && d.teamBAnswerTimeMs >= 0 && d.teamBAnswerTimeMs <= 600000 &&
+            changed.hasOnly(['teamBSelectedOption', 'teamBAnswerTimeMs', 'updatedAt']))
         );
     }
 
-    function isUpdatingLiveSpeaker(matchId) {
+    function isUpdatingLiveSpeaker(matchId, d, e, changed) {
+      return changed.hasOnly(['activeSpeakerUid', 'activeSpeakerName', 'activeSpeakerRole', 'activeSpeakerLevel', 'activeSpeakerUpdatedAtMs', 'updatedAt']) &&
+        d.activeSpeakerRole in ['NONE', 'HOST', 'TEAM_A', 'TEAM_B', 'TEAM_C', 'TEAM_D'] &&
+        d.activeSpeakerLevel is int && d.activeSpeakerLevel >= 0 && d.activeSpeakerLevel <= 100 &&
+        d.activeSpeakerName is string && d.activeSpeakerName.size() <= 80 &&
+        d.activeSpeakerUpdatedAtMs is int && d.activeSpeakerUpdatedAtMs >= 0 && (
+          (d.activeSpeakerUid == '' && e.activeSpeakerUid == request.auth.uid) ||
+          (d.activeSpeakerUid == request.auth.uid && canStudentSpeakInMatchDoc(matchId, e))
+        );
+    }
+
+    function canStudentUpdateLiveMatch(matchId, d, e) {
+      let changed = d.diff(e).affectedKeys();
       return isUserActiveForCommunity() &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['activeSpeakerUid', 'activeSpeakerName', 'activeSpeakerRole', 'activeSpeakerLevel', 'activeSpeakerUpdatedAtMs', 'updatedAt']) && (
-          (incoming().activeSpeakerUid == '' && existing().activeSpeakerUid == request.auth.uid) ||
-          (incoming().activeSpeakerUid == request.auth.uid && canStudentSpeakInMatch(matchId))
+        d.updatedAt is timestamp && d.updatedAt <= request.time && (
+          isJoiningLiveTeamA(d, e, changed) ||
+          isJoiningLiveTeamB(d, e, changed) ||
+          isLeavingLiveTeamA(d, e, changed) ||
+          isLeavingLiveTeamB(d, e, changed) ||
+          isPressingLiveBuzzer(matchId, d, e, changed) ||
+          isSubmittingLiveOption(d, e, changed) ||
+          isUpdatingLiveSpeaker(matchId, d, e, changed)
         );
     }
 
@@ -1767,23 +1775,16 @@ service cloud.firestore {
 
       allow create: if isAdmin() &&
         isValidId(matchId) &&
-        incoming().hostId == request.auth.uid &&
-        isValidLiveMatch(incoming());
+        request.resource.data.hostId == request.auth.uid &&
+        isValidLiveMatch(request.resource.data);
 
       allow update: if isSignedIn() &&
         isValidId(matchId) &&
-        isValidLiveMatch(incoming()) &&
-        incoming().hostId == existing().hostId &&
-        incoming().joinCode == existing().joinCode &&
-        incoming().createdAt == existing().createdAt && (
-          isAdmin() ||
-          isJoiningLiveTeamA() ||
-          isJoiningLiveTeamB() ||
-          isLeavingLiveTeamA() ||
-          isLeavingLiveTeamB() ||
-          isPressingLiveBuzzer(matchId) ||
-          isSubmittingLiveOption() ||
-          isUpdatingLiveSpeaker(matchId)
+        request.resource.data.hostId == resource.data.hostId &&
+        request.resource.data.joinCode == resource.data.joinCode &&
+        request.resource.data.createdAt == resource.data.createdAt && (
+          (isAdmin() && isValidLiveMatch(request.resource.data)) ||
+          canStudentUpdateLiveMatch(matchId, request.resource.data, resource.data)
         );
 
       allow delete: if isAdmin() && isValidId(matchId);
@@ -1916,6 +1917,51 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(matchId) && isValidId(msgId) &&
           (isAdmin() || existing().senderId == request.auth.uid);
+      }
+    }
+
+    // --- Structured Exams System (MCQ + Essay, Course-attached, Manual & AI Grading) ---
+    match /exams/{examId} {
+      allow get: if isSignedIn() && isValidId(examId) &&
+        (resource.data.published == true || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.published == true || isAdmin());
+      allow create: if isAdmin() && isValidId(examId) &&
+        request.resource.data.title is string && request.resource.data.title.size() >= 2 && request.resource.data.title.size() <= 140 &&
+        request.resource.data.published is bool &&
+        request.resource.data.kind in ['MIXED', 'MCQ_ONLY', 'ESSAY_ONLY'] &&
+        request.resource.data.questions is list && request.resource.data.questions.size() >= 1 && request.resource.data.questions.size() <= 60 &&
+        request.resource.data.timeLimitMinutes is int && request.resource.data.timeLimitMinutes >= 1 && request.resource.data.timeLimitMinutes <= 240 &&
+        request.resource.data.passingPercent is int && request.resource.data.passingPercent >= 1 && request.resource.data.passingPercent <= 100 &&
+        request.resource.data.totalPoints is int && request.resource.data.totalPoints >= 1 &&
+        request.resource.data.createdBy == request.auth.uid &&
+        request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time &&
+        request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow update: if isAdmin() && isValidId(examId) &&
+        request.resource.data.createdBy == resource.data.createdBy &&
+        request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+      allow delete: if isAdmin() && isValidId(examId);
+
+      match /submissions/{subId} {
+        allow get: if isSignedIn() && isValidId(examId) && isValidId(subId) &&
+          (resource.data.userId == request.auth.uid || isAdmin());
+        allow list: if isSignedIn() && isValidId(examId) &&
+          (resource.data.userId == request.auth.uid || isAdmin());
+        allow create: if isSignedIn() && isUserActiveForCommunity() &&
+          isValidId(examId) && isValidId(subId) &&
+          request.resource.data.examId == examId &&
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.answers is list && request.resource.data.answers.size() <= 60 &&
+          request.resource.data.totalScore is int && request.resource.data.totalScore >= 0 &&
+          request.resource.data.maxScore is int && request.resource.data.maxScore >= 1 &&
+          request.resource.data.percentage is int && request.resource.data.percentage >= 0 && request.resource.data.percentage <= 100 &&
+          request.resource.data.gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED'] &&
+          request.resource.data.submittedAt is timestamp && request.resource.data.submittedAt <= request.time;
+        allow update: if isAdmin() && isValidId(examId) && isValidId(subId) &&
+          request.resource.data.userId == resource.data.userId &&
+          request.resource.data.examId == resource.data.examId &&
+          request.resource.data.gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED', 'MANUAL_GRADED'];
+        allow delete: if isAdmin() && isValidId(examId) && isValidId(subId);
       }
     }
   }

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SupportAgent
@@ -189,6 +190,7 @@ fun ControlPanelScreen(
     sheetMessage: String? = null,
     onOpenSettings: () -> Unit = {},
     onOpenWhiteboard: () -> Unit = {},
+    onOpenExams: () -> Unit = {},
     // كورسات الفيديوهات: الوحدات والدروس والملفات والرفع.
     videoUnits: List<VideoUnit> = emptyList(),
     videos: List<StudyVideo> = emptyList(),
@@ -221,6 +223,7 @@ fun ControlPanelScreen(
     onReloadCourses: () -> Unit = {},
     onAddCourseWithPricing: (String, String, String?, String?, String?, String?, Boolean, String, String) -> Unit = { t, s, c, d, tn, tb, _, _, _ -> onAddCourse(t, s, c, d, tn, tb) },
     onUpdateCoursePricing: (VideoCourse, Boolean, String, String) -> Unit = { _, _, _, _ -> },
+    onToggleSequentialLock: (VideoCourse, Boolean) -> Unit = { _, _ -> },
     courseCodes: List<CourseAccessCode> = emptyList(),
     codesError: String? = null,
     onObserveCourseCodes: (String) -> Unit = {},
@@ -577,6 +580,22 @@ fun ControlPanelScreen(
                                 Text("الإعدادات", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                        Button(
+                            onClick = onOpenExams,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF4F46E5),
+                                contentColor = Color.White,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("control_quick_exams"),
+                        ) {
+                            Icon(Icons.Filled.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("إدارة الامتحانات (اختياري • مقالي • تصحيح AI)", maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold)
+                        }
                         val unreadSupport = supportTickets.count { it.unreadByAdmin }
                         val openSupport = supportTickets.count { it.statusEnum != SupportStatus.RESOLVED }
                         OutlinedButton(
@@ -666,6 +685,7 @@ fun ControlPanelScreen(
                         onObserveCourseCodes = onObserveCourseCodes,
                         onAddCourseWithPricing = onAddCourseWithPricing,
                         onUpdateCoursePricing = onUpdateCoursePricing,
+                        onToggleSequentialLock = onToggleSequentialLock,
                         onGenerateCourseCodes = onGenerateCourseCodes,
                         onToggleCodeActive = onToggleCodeActive,
                         onDeleteCourseCode = onDeleteCourseCode,

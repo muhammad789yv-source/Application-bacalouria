@@ -370,6 +370,7 @@ class AiRepository {
     private val fastBookQuizModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, bookQuizSchema) }
     private val primaryBookQuizModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, bookQuizSchema) }
     private val essayGradeModel by lazy { buildJsonModel(PRIMARY_MODEL, ThinkingLevel.LOW, essayGradeSchema) }
+    private val fastEssayGradeModel by lazy { buildJsonModel(FAST_MODEL, ThinkingLevel.MINIMAL, essayGradeSchema) }
 
     // ===== خطة مذاكرة اليوم =====
 
@@ -1193,9 +1194,9 @@ class AiRepository {
             }
             val jsonString = runWithFallback(
                 firstModel = essayGradeModel,
-                secondModel = essayGradeModel,
+                secondModel = fastEssayGradeModel,
                 firstTimeoutMs = PRIMARY_TIMEOUT_MS,
-                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+                secondTimeoutMs = FALLBACK_TIMEOUT_MS,
             ) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
@@ -1226,6 +1227,115 @@ class AiRepository {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Essay grading failed: ${aiDiagnostic(e)}", e)
+            Result.failure(IllegalStateException(aiDiagnostic(e), e))
+        }
+    }
+
+    /**
+     * يبني امتحان كامل (اختياري + مقالي) بالذكاء الاصطناعي من ملف PDF أو صورة أو نص خام،
+     * ويرجّع الأسئلة مع الإجابات النموذجية ونقاط التصحيح والدرجات.
+     */
+    suspend fun generateExamFromFile(
+        subject: String,
+        examTitle: String,
+        mcqCount: Int,
+        essayCount: Int,
+        textContent: String = "",
+        fileBytes: ByteArray? = null,
+        mimeType: String = "",
+        bitmap: Bitmap? = null,
+    ): Result<List<ExamQuestion>> {
+        val safeMcq = mcqCount.coerceIn(0, 25)
+        val safeEssay = essayCount.coerceIn(0, 15)
+        if (safeMcq + safeEssay == 0) {
+            return Result.failure(IllegalArgumentException("حدد عدد الأسئلة (اختياري أو مقالي) أولاً."))
+        }
+        val preparedBitmap = bitmap?.let { prepareBitmapForAi(it) }
+        val requestContent = content {
+            if (fileBytes != null && fileBytes.isNotEmpty() && mimeType.isNotBlank()) {
+                inlineData(fileBytes, mimeType)
+            }
+            if (preparedBitmap != null) {
+                image(preparedBitmap)
+            }
+            text(
+                buildString {
+                    appendLine("أنت خبير وضع امتحانات للثانوية العامة والبكالوريا المصرية.")
+                    appendLine("المادة: ${subject.ifBlank { "عام" }}")
+                    if (examTitle.isNotBlank()) appendLine("عنوان الامتحان: $examTitle")
+                    appendLine("المطلوب استخراج/إعداد امتحان احترافي من الملف أو النص المرفق باللغة العربية الواضحة:")
+                    appendLine("- عدد أسئلة الاختيار من متعدد (type=mcq): $safeMcq")
+                    appendLine("- عدد الأسئلة المقالية (type=essay): $safeEssay")
+                    appendLine("قواعد دقيقة:")
+                    appendLine("1. كل سؤال mcq يحتوي على 4 اختيارات قصيرة واضحة في options وcorrectIndex من 0 إلى 3 وexplanation مختصر.")
+                    appendLine("2. كل سؤال essay يحتوي على options فارغة، وإجابة نموذجية واضحة في modelAnswer، و2 إلى 4 نقاط أساسية للتصحيح في keyPoints.")
+                    appendLine("3. لا تخرج عن محتوى الملف أو النص المرفق إن وُجد، واكتب الأسئلة بمستوى امتحاني متنوع.")
+                    if (textContent.isNotBlank()) {
+                        appendLine("\n--- محتوى الملف / النص ---")
+                        appendLine(textContent.take(18_000))
+                    }
+                },
+            )
+        }
+        return try {
+            val jsonString = runWithFallback(
+                firstModel = primaryBookQuizModel,
+                secondModel = fastBookQuizModel,
+                firstTimeoutMs = PAGES_TIMEOUT_MS,
+                secondTimeoutMs = FALLBACK_TIMEOUT_MS,
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(requestContent).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+            if (jsonString.isBlank()) {
+                return Result.failure(IllegalStateException("لم يُرجع الذكاء الاصطناعي أي أسئلة."))
+            }
+            val root = JSONObject(jsonString)
+            val arr = root.optJSONArray("questions")
+                ?: return Result.failure(IllegalStateException("تنسيق الأسئلة غير صالح، أعد المحاولة."))
+            val parsed = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val qText = obj.optString("question", "").trim()
+                    if (qText.isBlank()) continue
+                    val isEssay = obj.optString("type", "mcq").equals("essay", ignoreCase = true)
+                    val opts = obj.optJSONArray("options")?.let { oArr ->
+                        (0 until oArr.length()).map { oArr.optString(it, "").trim() }.filter { it.isNotBlank() }.take(4)
+                    }.orEmpty()
+                    val kps = obj.optJSONArray("keyPoints")?.let { kArr ->
+                        (0 until kArr.length()).map { kArr.optString(it, "").trim() }.filter { it.isNotBlank() }.take(6)
+                    }.orEmpty()
+                    if (!isEssay && opts.size < 2) continue
+                    add(
+                        ExamQuestion(
+                            id = "ai_${i + 1}",
+                            type = if (isEssay) ExamQuestionType.ESSAY.key else ExamQuestionType.MCQ.key,
+                            question = qText.take(1200),
+                            options = if (isEssay) emptyList() else opts,
+                            correctIndex = if (isEssay) 0 else obj.optInt("correctIndex", 0).coerceIn(0, (opts.size - 1).coerceAtLeast(0)),
+                            explanation = obj.optString("explanation", "").trim().take(600),
+                            modelAnswer = obj.optString("modelAnswer", "").trim().take(1200),
+                            keyPoints = kps,
+                            points = if (isEssay) 4 else 1,
+                        ),
+                    )
+                }
+            }
+            if (parsed.isEmpty()) {
+                Result.failure(IllegalStateException("تعذر استخراج أسئلة من الملف، جرّب ملفاً أوضح أو نصاً أطول."))
+            } else {
+                Result.success(parsed)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "AI exam generation timed out", e)
+            Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "AI exam generation failed: ${aiDiagnostic(e)}", e)
             Result.failure(IllegalStateException(aiDiagnostic(e), e))
         }
     }

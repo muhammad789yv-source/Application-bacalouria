@@ -474,7 +474,7 @@ class VideoViewModel(
             return
         }
         val cleanCoverData = coverData?.trim()?.takeIf { it.isNotBlank() }
-        if (cleanCoverData != null && cleanCoverData.length > 750_000) {
+        if (cleanCoverData != null && cleanCoverData.length > 500_000) {
             notify("كورس: صورة الغلاف كبيرة جداً — اختر صورة أصغر أو ضغّطها الأول.")
             return
         }
@@ -561,6 +561,24 @@ class VideoViewModel(
                     notify(if (paid) "تم تحويل الكورس إلى مدفوع بكود تفعيل." else "تم تحويل الكورس إلى مجاني.")
                 }
                 .onFailure { notify(userMessage(it, "تعذر تحديث نظام الكورس.", "كورس")) }
+        }
+    }
+
+    fun setCourseSequentialLock(course: VideoCourse, locked: Boolean) {
+        viewModelScope.launch {
+            guarded("كورس") {
+                courseRepository.updateCourse(course.id, sequentialLock = locked)
+            }
+                .onSuccess {
+                    _courses.value = _courses.value.map {
+                        if (it.id == course.id) it.copy(sequentialLock = locked) else it
+                    }
+                    notify(
+                        if (locked) "تم تفعيل قفل الدروس بالتسلسل — الطالب لازم يسمع الدرس السابق أولاً."
+                        else "تم إلغاء قفل التسلسل — جميع الدروس مفتوحة بحرية.",
+                    )
+                }
+                .onFailure { notify(userMessage(it, "تعذر تحديث قفل الدروس.", "كورس")) }
         }
     }
 

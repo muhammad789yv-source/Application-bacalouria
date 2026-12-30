@@ -105,10 +105,12 @@ import coil.size.Size
 import com.example.data.BaccalaureateDefaults
 import com.example.data.CourseAccessCode
 import com.example.data.CourseAttachment
+import com.example.data.Exam
 import com.example.data.FileBlobRepository
 import com.example.data.LastWatched
 import com.example.data.LastWatchedStore
 import com.example.data.LibraryDefaults
+import com.example.data.StudentExamResult
 import com.example.data.StudyVideo
 import com.example.data.VideoCourse
 import com.example.data.VideoUnit
@@ -213,6 +215,9 @@ fun VideosScreen(
     onLookupCoupon: (String, String, (com.example.data.CourseCoupon?, String?) -> Unit) -> Unit = { _, _, cb -> cb(null, "الخدمة غير متاحة حالياً.") },
     onRedeemFreeCoupon: (String, String, (Boolean, String?) -> Unit) -> Unit = { _, _, cb -> cb(false, "الخدمة غير متاحة حالياً.") },
     onOpenSupport: () -> Unit = {},
+    exams: List<Exam> = emptyList(),
+    myExamResults: List<StudentExamResult> = emptyList(),
+    onOpenExamsForCourse: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     var lockedCoursePrompt by remember { mutableStateOf<VideoCourse?>(null) }
@@ -1068,14 +1073,27 @@ fun VideosScreen(
                                         }
                                     }
                                 } else {
+                                val courseExams = exams.filter { it.courseId == activeCourse.id }
                                 item(key = "course_nav") {
                                     CourseSectionNav(
                                         selected = courseSection,
                                         onSelect = { courseSection = it },
                                         filesCount = activeCourse.attachments.size,
+                                        examsCount = courseExams.size,
                                     )
                                 }
-                                if (courseSection == 1) {
+                                if (courseSection == 3) {
+                                    item(key = "course_exams_tab") {
+                                        CourseExamsSection(
+                                            course = activeCourse,
+                                            exams = courseExams,
+                                            myResults = myExamResults,
+                                            isAdmin = isAdmin,
+                                            onOpenExamsHub = { onOpenExamsForCourse(activeCourse.id) },
+                                            onStartExam = { onOpenExamsForCourse(activeCourse.id) },
+                                        )
+                                    }
+                                } else if (courseSection == 1) {
                                     if (activeCourse.attachments.isEmpty()) {
                                         item(key = "course_files_empty") {
                                             Surface(
@@ -1241,6 +1259,21 @@ fun VideosScreen(
                                         .filter { it.id !in shownUnitIds }
                                         .map { it to emptyList<StudyVideo>() }
                                     val allGroups = grouped + emptyUnits
+                                    val lockedVideoIds = if (!activeCourse.sequentialLock || isAdmin) {
+                                        emptySet()
+                                    } else {
+                                        val flat = allGroups.flatMap { it.second }
+                                        val locked = mutableSetOf<String>()
+                                        var seenUncompleted = false
+                                        for (lesson in flat) {
+                                            if (seenUncompleted) {
+                                                locked.add(lesson.id)
+                                            } else if (progressMap[lesson.id]?.completed != true) {
+                                                seenUncompleted = true
+                                            }
+                                        }
+                                        locked
+                                    }
                                     if (allGroups.isEmpty()) {
                                         item(key = "course_empty") {
                                             Surface(
@@ -1302,6 +1335,7 @@ fun VideosScreen(
                                             } else {
                                                 itemsIndexed(lessons, key = { _, video -> video.id }) { index, video ->
                                                     val progress = progressMap[video.id]
+                                                    val isLessonLocked = video.id in lockedVideoIds
                                                     LessonListRow(
                                                         index = index + 1,
                                                         title = video.title,
@@ -1314,7 +1348,14 @@ fun VideosScreen(
                                                         isCompleted = progress?.completed == true,
                                                         progressFraction = progress?.progressFraction ?: 0f,
                                                         isUpNext = nextLesson?.id == video.id,
-                                                        onClick = { activeVideo = video },
+                                                        isLocked = isLessonLocked,
+                                                        onClick = {
+                                                            if (isLessonLocked) {
+                                                                onNotify("أكمل المحاضرة السابقة أولاً لفتح هذا الدرس.")
+                                                            } else {
+                                                                activeVideo = video
+                                                            }
+                                                        },
                                                         onDelete = if (isAdmin || video.createdBy == currentUserId) {
                                                             { pendingDeleteVideo = video }
                                                         } else null,
@@ -1403,10 +1444,22 @@ fun VideosScreen(
         val owningUnit = units.firstOrNull { it.id == fresh.unitId }
         val owningCourse = owningUnit?.let { u -> courses.firstOrNull { it.id == u.courseId } }
         val blockedByPayment = owningCourse != null && owningCourse.paid && !isAdmin && owningCourse.id !in enrolledCourseIds
+        val blockedBySequence = owningCourse != null && owningCourse.sequentialLock && !isAdmin && run {
+            val allVideos = (videosState as? UiState.Success)?.data.orEmpty()
+            val cUnits = units.filter { it.courseId == owningCourse.id }
+            val cUnitIds = cUnits.map { it.id }.toSet()
+            val cVideos = allVideos.filter { it.unitId in cUnitIds }
+            val flat = groupVideosByUnit(cVideos, cUnits).flatMap { it.second }
+            val idx = flat.indexOfFirst { it.id == fresh.id }
+            idx > 0 && flat.take(idx).any { progressMap[it.id]?.completed != true }
+        }
         if (blockedByPayment) {
             activeVideo = null
             lockedCoursePrompt = owningCourse
             onNotify("هذا الكورس أصبح مدفوعاً — اشترك الآن لمتابعة المشاهدة.")
+        } else if (blockedBySequence) {
+            activeVideo = null
+            onNotify("أكمل المحاضرة السابقة أولاً لفتح هذا الدرس.")
         } else {
             VideoPlayerDialog(
                 video = fresh,

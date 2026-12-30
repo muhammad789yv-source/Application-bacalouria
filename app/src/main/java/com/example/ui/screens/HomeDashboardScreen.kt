@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -117,6 +118,7 @@ fun HomeDashboardScreen(
     onOpenLiveArena: () -> Unit = {},
     onGoToLibrary: () -> Unit = {},
     onGoToVideos: () -> Unit = {},
+    onOpenExams: () -> Unit = {},
     onGoToWhiteboard: () -> Unit = {},
     onGoToSavedItems: () -> Unit = {},
     onGoToAiTutor: () -> Unit,
@@ -1234,46 +1236,74 @@ fun HomeDashboardScreen(
                 }
             }
 
-            // Whisper-soft Daily Quote Glass Card
-            if (liveConfig.dailyQuote.isNotBlank()) {
-                item {
-                    AquaGlassCard(
-                        colors = aqua,
-                        shape = RoundedCornerShape(24.dp),
-                        elevation = 4.dp,
+            // Exams (MCQ & Essay) Entry Glass Card (replaces daily quote)
+            item(key = "home_exams_section") {
+                AquaGlassCard(
+                    colors = aqua,
+                    shape = RoundedCornerShape(24.dp),
+                    elevation = 5.dp,
+                    rimColorOverride = Color(0xFF6366F1).copy(alpha = 0.42f),
+                    onClick = onOpenExams,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_exams_card"),
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .testTag("home_daily_quote_card"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            AquaGlassIconBox(
-                                icon = Icons.Filled.AutoAwesome,
-                                accent = aqua.accentOcean,
-                                size = 40.dp,
-                                iconSize = 19.dp,
-                                shape = CircleShape,
-                                solidGradient = false,
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color(0xFF4F46E5).copy(alpha = 0.14f),
+                                        Color(0xFF0EA5E9).copy(alpha = 0.08f),
+                                        Color.Transparent,
+                                    ),
+                                ),
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "رسالة اليوم",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = aqua.accentOcean,
-                                    fontWeight = FontWeight.ExtraBold,
-                                )
-                                Text(
-                                    text = liveConfig.dailyQuote,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = aqua.inkPrimary,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AquaGlassIconBox(
+                            icon = Icons.Filled.Quiz,
+                            accent = Color(0xFF4F46E5),
+                            size = 46.dp,
+                            iconSize = 23.dp,
+                            shape = RoundedCornerShape(15.dp),
+                            solidGradient = true,
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                text = "الامتحانات • اختياري ومقالي",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = aqua.inkPrimary,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "امتحانات شاملة ومربوطة بالكورسات مع تصحيح يدوي وبالذكاء الاصطناعي",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = aqua.inkMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF4F46E5).copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                text = "ابدأ",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFF4F46E5),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
                         }
                     }
                 }

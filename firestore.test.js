@@ -354,8 +354,21 @@ test("Forum posts, replies, and UGC reports moderation", async () => {
   await assertSucceeds(
     bobDb.collection("forum_posts").doc("post_1").update({
       replyCount: 1,
-      upvotedBy: [BOB_UID],
       updatedAt: pastDate(4000),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("forum_posts").doc("post_1").update({
+      upvotedBy: [BOB_UID],
+      updatedAt: pastDate(3500),
+    })
+  );
+  // Combining replyCount and upvotedBy in one update is intentionally blocked
+  await assertFails(
+    bobDb.collection("forum_posts").doc("post_1").update({
+      replyCount: 2,
+      upvotedBy: [],
+      updatedAt: pastDate(3200),
     })
   );
 
@@ -1110,6 +1123,882 @@ test("Support tickets and messages isolate students while allowing admin replies
   );
   await assertSucceeds(aliceDb.collection("support_tickets").where("userId", "==", ALICE_UID).get());
   await assertSucceeds(ownerDb.collection("support_tickets").doc("tkt_1").delete());
+
+  // Atomic batch create of ticket + initial USER/AI message (verifies getAfter rule)
+  const batch = aliceDb.batch();
+  const tktRef = aliceDb.collection("support_tickets").doc("tkt_batch");
+  batch.set(tktRef, {
+    userId: ALICE_UID,
+    userName: "سارة",
+    userEmail: "sara@example.com",
+    subject: "تذكرة مجمّعة",
+    category: "TECHNICAL",
+    status: "OPEN",
+    aiSummary: "ملخص تلقائي",
+    lastMessagePreview: "أحتاج مساعدة",
+    unreadByAdmin: true,
+    unreadByUser: false,
+    createdAt: created,
+    updatedAt: created,
+  });
+  batch.set(tktRef.collection("messages").doc("m_first"), {
+    ticketId: "tkt_batch",
+    senderId: ALICE_UID,
+    senderName: "سارة",
+    senderRole: "USER",
+    text: "أحتاج مساعدة",
+    createdAt: created,
+  });
+  await assertSucceeds(batch.commit());
+});
+
+test("User lastWatched update succeeds on existing profile and is rejected on create", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate(10000);
+  const lastWatched = {
+    videoId: "vid_1",
+    title: "الدرس الأول",
+    unitId: "unit_1",
+    courseId: "course_1",
+    coverUrl: "https://example.com/cover.jpg",
+    updatedAtMs: Date.now() - 1000,
+  };
+
+  // Race before profile exists fails create rules (no merge fallback)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set({ lastWatched }, { merge: true })
+  );
+
+  // Create profile first, then update lastWatched
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "أحمد علي",
+      studentTrack: "علمي علوم",
+      dailyGoalMinutes: 180,
+      examDateEpochDays: 20620,
+      streakDays: 1,
+      totalStudyMinutes: 30,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({ lastWatched })
+  );
+});
+
+test("Courses, video_units, study_videos, coupons, and admin grants", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  await assertFails(
+    aliceDb.collection("courses").doc("course_1").set({ title: "كورس غير مصرح" })
+  );
+  await assertSucceeds(
+    ownerDb.collection("courses").doc("course_1").set({
+      title: "كورس الفيزياء",
+      subject: "فيزياء",
+      description: "شرح كامل",
+      coverData: "A".repeat(1000),
+      order: 0,
+      paid: true,
+      priceLabel: "200 ج.م",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("courses").doc("course_big").set({
+      title: "غلاف ضخم",
+      coverData: "A".repeat(550001),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("video_units").doc("unit_1").set({
+      title: "الوحدة الأولى",
+      subject: "فيزياء",
+      courseId: "course_1",
+      order: 0,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("courses").get());
+  await assertSucceeds(aliceDb.collection("video_units").get());
+
+  await assertSucceeds(
+    ownerDb.collection("study_videos").doc("vid_1").set({
+      title: "شرح قانون أوم",
+      subject: "فيزياء",
+      grade: "ثالثة ثانوي",
+      term: "الترم الأول",
+      description: "شرح مبسط",
+      sourceType: "YOUTUBE",
+      videoUrl: "https://youtube.com/watch?v=abc123",
+      youtubeId: "abc123",
+      durationLabel: "15:00",
+      published: true,
+      viewsCount: 0,
+      likedBy: [],
+      unitId: "unit_1",
+      order: 0,
+      createdBy: OWNER_UID,
+      createdByName: "المالك",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("study_videos").where("published", "==", true).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("study_videos").doc("vid_1").update({
+      viewsCount: 1,
+      updatedAt: pastDate(2000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("study_videos").doc("vid_1").update({
+      likedBy: [ALICE_UID],
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("study_videos").doc("vid_student_pub").set({
+      title: "فيديو طالب",
+      subject: "فيزياء",
+      grade: "ثالثة ثانوي",
+      term: "الترم الأول",
+      description: "",
+      sourceType: "YOUTUBE",
+      videoUrl: "https://youtube.com/watch?v=xyz789",
+      durationLabel: "05:00",
+      published: true,
+      viewsCount: 0,
+      likedBy: [],
+      createdBy: ALICE_UID,
+      createdByName: "أحمد",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    ownerDb.collection("course_coupons").doc("FREE100").set({
+      code: "FREE100",
+      courseId: "course_1",
+      discountType: "PERCENT",
+      discountValue: 100,
+      maxUses: 1,
+      usedCount: 0,
+      usedBy: [],
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  const couponBatch = aliceDb.batch();
+  couponBatch.update(aliceDb.collection("course_coupons").doc("FREE100"), {
+    usedCount: 1,
+    usedBy: [ALICE_UID],
+    updatedAt: pastDate(1000),
+  });
+  couponBatch.set(
+    aliceDb.collection("users").doc(ALICE_UID).collection("course_enrollments").doc("course_1"),
+    {
+      userId: ALICE_UID,
+      courseId: "course_1",
+      codeId: "FREE100",
+      code: "FREE100",
+      grantType: "COUPON_100",
+      redeemedAt: pastDate(1000),
+    }
+  );
+  await assertSucceeds(couponBatch.commit());
+
+  await assertFails(bobDb.collection("course_grants").get());
+  await assertSucceeds(
+    ownerDb.collection("course_grants").doc("grant_1").set({
+      courseId: "course_1",
+      userId: BOB_UID,
+      userName: "عمر",
+      note: "منحة",
+      grantedAt: created,
+    })
+  );
+  await assertSucceeds(ownerDb.collection("course_grants").get());
+});
+
+test("Saved notes, daily plans, and PRIVATE_NOTE blob + chunk owner isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const created = pastDate(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("daily_plans").doc("20600").set({
+      epochDay: 20600,
+      headline: "خطة اليوم",
+      tip: "ابدأ بالفيزياء",
+      tasks: ["مراجعة الفصل الأول"],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("daily_plans").get());
+
+  await assertSucceeds(
+    aliceDb.collection("file_blobs").doc("priv_blob_1").set({
+      ownerId: ALICE_UID,
+      kind: "PRIVATE_NOTE_IMAGE",
+      name: "secret.jpg",
+      mime: "image/jpeg",
+      chunkCount: 1,
+      totalBytes: 2048,
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("file_blobs").doc("priv_blob_1").collection("chunks").doc("0").set({
+      ownerId: ALICE_UID,
+      index: 0,
+      data: "AAAA",
+      createdAt: created,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("file_blobs").doc("priv_blob_1").get());
+  await assertSucceeds(aliceDb.collection("file_blobs").doc("priv_blob_1").collection("chunks").doc("0").get());
+  await assertSucceeds(ownerDb.collection("file_blobs").doc("priv_blob_1").collection("chunks").get());
+  await assertFails(bobDb.collection("file_blobs").doc("priv_blob_1").get());
+  await assertFails(bobDb.collection("file_blobs").doc("priv_blob_1").collection("chunks").doc("0").get());
+  await assertFails(bobDb.collection("file_blobs").doc("priv_blob_1").collection("chunks").get());
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("saved_notes").doc("note_1").set({
+      userId: ALICE_UID,
+      type: "IMAGE",
+      title: "ملاحظة خاصة",
+      body: "قانون فاراداي",
+      subject: "فيزياء",
+      mediaBlobId: "priv_blob_1",
+      pinned: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("saved_notes").get());
+});
+
+test("Announcements channel: admin posts, student reacts/comments, negative count blocked", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const created = pastDate(10000);
+
+  await assertFails(
+    aliceDb.collection("announcements").doc("ann_bad").set({
+      authorId: ALICE_UID,
+      authorName: "أحمد",
+      authorRole: "OWNER",
+      category: "GENERAL",
+      text: "غير مصرح",
+      pinned: false,
+      commentCount: 0,
+      reactHeart: [],
+      reactFire: [],
+      reactLike: [],
+      reactClap: [],
+      reactParty: [],
+      reactWow: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    ownerDb.collection("announcements").doc("ann_1").set({
+      authorId: OWNER_UID,
+      authorName: "محمد رمضان الحرباوي",
+      authorRole: "OWNER",
+      category: "IMPORTANT",
+      text: "تحديث جديد متاح الآن!",
+      pinned: true,
+      commentCount: 0,
+      reactHeart: [],
+      reactFire: [],
+      reactLike: [],
+      reactClap: [],
+      reactParty: [],
+      reactWow: [],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("announcements").doc("ann_1").update({ reactHeart: [ALICE_UID] })
+  );
+  await assertFails(
+    aliceDb.collection("announcements").doc("ann_1").update({
+      commentCount: -1,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  const addBatch = aliceDb.batch();
+  addBatch.set(
+    aliceDb.collection("announcements").doc("ann_1").collection("comments").doc("c_1"),
+    {
+      postId: "ann_1",
+      authorId: ALICE_UID,
+      authorName: "أحمد",
+      authorTrack: "علمي علوم",
+      authorRole: "STUDENT",
+      text: "شكراً جزيلاً!",
+      createdAt: pastDate(1500),
+    }
+  );
+  addBatch.update(aliceDb.collection("announcements").doc("ann_1"), {
+    commentCount: 1,
+    updatedAt: pastDate(1500),
+  });
+  await assertSucceeds(addBatch.commit());
+
+  const delBatch = aliceDb.batch();
+  delBatch.delete(aliceDb.collection("announcements").doc("ann_1").collection("comments").doc("c_1"));
+  delBatch.update(aliceDb.collection("announcements").doc("ann_1"), {
+    commentCount: 0,
+    updatedAt: pastDate(1000),
+  });
+  await assertSucceeds(delBatch.commit());
+});
+
+test("Challenges lifecycle: DRAFT -> OPEN -> FINISHED and scoped list queries", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(10000);
+
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("ch_1").set({
+      title: "تحدي الفيزياء",
+      subject: "فيزياء",
+      topic: "الفصل الأول",
+      questionCount: 2,
+      timeLimitMinutes: 5,
+      pointsPerQuestion: 10,
+      createdBy: ALICE_UID,
+      createdByName: "أحمد",
+      status: "DRAFT",
+      visibility: "PUBLIC",
+      challengerScore: 0,
+      challengerPoints: 0,
+      challengerSeconds: 0,
+      opponentId: "",
+      opponentName: "",
+      opponentScore: 0,
+      opponentPoints: 0,
+      opponentSeconds: 0,
+      winnerId: "",
+      questions: [{ q: "س1" }, { q: "س2" }],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("challenges").doc("ch_1").update({
+      challengerScore: 2,
+      challengerPoints: 20,
+      challengerSeconds: 45,
+      status: "OPEN",
+      visibility: "PUBLIC",
+      updatedAt: pastDate(3000),
+    })
+  );
+
+  await assertSucceeds(bobDb.collection("challenges").where("visibility", "==", "PUBLIC").get());
+  await assertSucceeds(aliceDb.collection("challenges").where("createdBy", "==", ALICE_UID).get());
+
+  await assertSucceeds(
+    bobDb.collection("challenges").doc("ch_1").update({
+      opponentId: BOB_UID,
+      opponentName: "عمر",
+      opponentScore: 1,
+      opponentPoints: 10,
+      opponentSeconds: 50,
+      status: "FINISHED",
+      winnerId: ALICE_UID,
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(bobDb.collection("challenges").where("opponentId", "==", BOB_UID).get());
+});
+
+test("Live matches arena: 4 teams, codes, questions with image, audience, buzzer, answer, voice, and speaker", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const carolDb = testEnv.authenticatedContext("carol_789").firestore();
+  const created = pastDate(10000);
+
+  const matchRef = ownerDb.collection("live_matches").doc("match_1");
+  await assertSucceeds(
+    matchRef.set({
+      title: "مسابقة العباقرة الكبرى",
+      joinCode: "ABC123",
+      mode: "TEAM",
+      visibility: "PUBLIC",
+      status: "LOBBY",
+      phase: "WAITING",
+      hostId: OWNER_UID,
+      hostName: "المالك",
+      hostPresent: true,
+      roundName: "جولة المعلومات العامة",
+      teamAName: "النسور",
+      teamBName: "الصقور",
+      teamACaptainId: "",
+      teamACaptainName: "",
+      teamBCaptainId: "",
+      teamBCaptainName: "",
+      teamAMemberUids: [],
+      teamBMemberUids: [],
+      teamAMemberNames: [],
+      teamBMemberNames: [],
+      teamAScore: 0,
+      teamBScore: 0,
+      teamACorrect: 0,
+      teamBCorrect: 0,
+      teamAAnswered: 0,
+      teamBAnswered: 0,
+      teamAStreak: 0,
+      teamBStreak: 0,
+      teamAAvgMs: 0,
+      teamBAvgMs: 0,
+      currentQuestionIndex: -1,
+      questionCount: 0,
+      timerSecondsPerQuestion: 30,
+      timerEndsAtMs: 0,
+      timerPausedRemainingSec: 0,
+      timerRunning: false,
+      buzzerOpen: false,
+      buzzedTeam: "NONE",
+      buzzedByUid: "",
+      buzzedByName: "",
+      buzzedAtMs: 0,
+      teamASelectedOption: -1,
+      teamBSelectedOption: -1,
+      teamAAnswerTimeMs: 0,
+      teamBAnswerTimeMs: 0,
+      stealAllowed: true,
+      allowLateJoin: true,
+      winnerTeam: "NONE",
+      voiceEnabled: true,
+      voiceMode: "OPEN_STAGE",
+      mutedUids: [],
+      activeSpeakerUid: "",
+      activeSpeakerName: "",
+      activeSpeakerRole: "NONE",
+      activeSpeakerLevel: 0,
+      activeSpeakerUpdatedAtMs: Date.now() - 5000,
+      questionOpenedAtMs: 0,
+      teamCount: 3,
+      maxPlayersPerTeam: 4,
+      maxSpectators: 100,
+      audienceEnabled: true,
+      audienceChatEnabled: true,
+      audiencePollActive: false,
+      audiencePollQuestionIndex: -1,
+      eliminatedOptions: [],
+      doublePointsActive: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    ownerDb.collection("live_match_codes").doc("ABC123").set({
+      matchId: "match_1",
+      visibility: "PUBLIC",
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("live_match_codes").doc("ABC123").get());
+
+  await assertSucceeds(
+    matchRef.collection("extra_teams").doc("C").set({
+      teamKey: "C",
+      teamName: "الأسود",
+      captainId: "",
+      captainName: "",
+      memberUids: [],
+      memberNames: [],
+      score: 0,
+      correct: 0,
+      answered: 0,
+      streak: 0,
+      avgMs: 0,
+      selectedOption: -1,
+      answerTimeMs: 0,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    matchRef.collection("questions").doc("q_1").set({
+      matchId: "match_1",
+      category: "فيزياء",
+      questionType: "MCQ",
+      difficulty: "MEDIUM",
+      questionText: "ما قيمة المقاومة المكافئة في الدائرة؟",
+      options: ["2 أوم", "4 أوم", "6 أوم", "8 أوم"],
+      correctIndex: 1,
+      oralAnswer: "",
+      explanation: "توصيل على التوازي",
+      hint: "1/R",
+      points: 10,
+      timeSeconds: 30,
+      orderIndex: 0,
+      imageBase64: "AAAA",
+      createdAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("live_matches").doc("match_1").update({
+      teamAMemberUids: [ALICE_UID],
+      teamAMemberNames: ["أحمد"],
+      teamACaptainId: ALICE_UID,
+      teamACaptainName: "أحمد",
+      updatedAt: pastDate(4000),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("live_matches").doc("match_1").update({
+      teamBMemberUids: [BOB_UID],
+      teamBMemberNames: ["عمر"],
+      teamBCaptainId: BOB_UID,
+      teamBCaptainName: "عمر",
+      updatedAt: pastDate(3800),
+    })
+  );
+  await assertSucceeds(
+    carolDb.collection("live_matches").doc("match_1").collection("extra_teams").doc("C").update({
+      memberUids: ["carol_789"],
+      memberNames: ["سلمى"],
+      captainId: "carol_789",
+      captainName: "سلمى",
+      updatedAt: pastDate(3600),
+    })
+  );
+
+  await assertSucceeds(
+    matchRef.update({
+      status: "LIVE",
+      phase: "QUESTION_OPEN",
+      buzzerOpen: true,
+      currentQuestionIndex: 0,
+      questionCount: 1,
+      questionOpenedAtMs: Date.now() - 2000,
+      timerRunning: true,
+      timerEndsAtMs: Date.now() + 28000,
+      updatedAt: pastDate(2000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("live_matches").doc("match_1").update({
+      phase: "BUZZED",
+      buzzedTeam: "A",
+      buzzedByUid: ALICE_UID,
+      buzzedByName: "أحمد",
+      buzzedAtMs: Date.now() - 1500,
+      updatedAt: pastDate(1500),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("live_matches").doc("match_1").update({
+      teamBSelectedOption: 1,
+      teamBAnswerTimeMs: 1200,
+      updatedAt: pastDate(1200),
+    })
+  );
+  await assertSucceeds(
+    carolDb.collection("live_matches").doc("match_1").collection("extra_teams").doc("C").update({
+      selectedOption: 2,
+      answerTimeMs: 1400,
+      updatedAt: pastDate(1100),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("live_matches").doc("match_1").update({
+      activeSpeakerUid: ALICE_UID,
+      activeSpeakerName: "أحمد",
+      activeSpeakerRole: "TEAM_A",
+      activeSpeakerLevel: 65,
+      activeSpeakerUpdatedAtMs: Date.now() - 800,
+      updatedAt: pastDate(800),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("live_matches").doc("match_1").collection("voice_packets").doc("pkt_1").set({
+      matchId: "match_1",
+      senderId: ALICE_UID,
+      senderName: "أحمد",
+      senderRole: "TEAM_A",
+      seq: 1,
+      audioBase64: "AAAA",
+      sampleRate: 8000,
+      level: 65,
+      createdAtMs: Date.now() - 700,
+      createdAt: pastDate(700),
+    })
+  );
+
+  await assertSucceeds(
+    carolDb.collection("live_matches").doc("match_1").collection("audience").doc("carol_789").set({
+      uid: "carol_789",
+      displayName: "سلمى",
+      cheeringTeam: "C",
+      reaction: "FIRE",
+      reactionAtMs: Date.now() - 500,
+      pollQuestionIndex: 0,
+      pollOption: 1,
+      joinedAtMs: Date.now() - 1000,
+      lastSeenAtMs: Date.now() - 500,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("live_matches").doc("match_1").collection("messages").doc("msg_1").set({
+      matchId: "match_1",
+      senderId: BOB_UID,
+      senderName: "عمر",
+      senderRole: "SPECTATOR",
+      text: "بالتوفيق للجميع!",
+      createdAt: pastDate(400),
+    })
+  );
+  await assertFails(
+    bobDb.collection("live_matches").doc("match_1").collection("messages").doc("msg_spoof").set({
+      matchId: "match_1",
+      senderId: BOB_UID,
+      senderName: "المالك",
+      senderRole: "HOST",
+      text: "مزيف",
+      createdAt: pastDate(300),
+    })
+  );
+  await assertSucceeds(
+    matchRef.collection("events").doc("ev_1").set({
+      matchId: "match_1",
+      questionId: "q_1",
+      questionIndex: 0,
+      category: "فيزياء",
+      difficulty: "MEDIUM",
+      team: "A",
+      userId: ALICE_UID,
+      userName: "أحمد",
+      correct: true,
+      pointsDelta: 10,
+      responseMs: 1200,
+      selectedOption: 1,
+      isSteal: false,
+      createdAt: pastDate(200),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("live_matches").where("visibility", "==", "PUBLIC").get()
+  );
+  await assertSucceeds(
+    carolDb.collection("live_matches").doc("match_1").update({
+      activeSpeakerUid: "carol_789",
+      activeSpeakerName: "سلمى",
+      activeSpeakerRole: "TEAM_C",
+      activeSpeakerLevel: 50,
+      activeSpeakerUpdatedAtMs: Date.now() - 100,
+      updatedAt: pastDate(100),
+    })
+  );
+});
+
+test("Sequential course lock, exams, submissions, and personal exam_results rules", async () => {
+  const ownerDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = pastDate(5000);
+
+  // Course supports sequentialLock boolean and rejects invalid types
+  await assertSucceeds(
+    ownerDb.collection("courses").doc("course_seq_1").set({
+      title: "فيزياء متسلسلة",
+      subject: "فيزياء",
+      order: 0,
+      sequentialLock: true,
+      createdBy: OWNER_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("courses").doc("course_seq_bad").set({
+      title: "خطأ",
+      subject: "فيزياء",
+      order: 1,
+      sequentialLock: "yes",
+      createdBy: OWNER_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Only admin can create exams
+  const examData = {
+    title: "امتحان الفصل الأول",
+    subject: "فيزياء",
+    description: "اختياري ومقالي",
+    courseId: "course_seq_1",
+    courseTitle: "فيزياء متسلسلة",
+    unitId: "",
+    timeLimitMinutes: 30,
+    passingPercent: 50,
+    allowRetake: true,
+    published: true,
+    kind: "MIXED",
+    questions: [
+      {
+        id: "q_1",
+        type: "MCQ",
+        question: "وحدة قياس المقاومة؟",
+        options: ["الأوم", "الأمبير", "الفولت", "الوات"],
+        correctIndex: 0,
+        explanation: "الأوم",
+        modelAnswer: "",
+        keyPoints: [],
+        points: 2,
+      },
+      {
+        id: "q_2",
+        type: "ESSAY",
+        question: "علل: تزداد المقاومة بزيادة الطول؟",
+        options: [],
+        correctIndex: 0,
+        explanation: "",
+        modelAnswer: "لأن العلاقة طردية",
+        keyPoints: ["علاقة طردية"],
+        points: 5,
+      },
+    ],
+    totalPoints: 7,
+    createdBy: OWNER_UID,
+    createdByName: "المالك",
+    createdAt: created,
+    updatedAt: created,
+  };
+
+  await assertFails(aliceDb.collection("exams").doc("exam_1").set({ ...examData, createdBy: ALICE_UID }));
+  await assertSucceeds(ownerDb.collection("exams").doc("exam_1").set(examData));
+  await assertSucceeds(ownerDb.collection("exams").doc("exam_draft").set({ ...examData, published: false }));
+
+  // Students can read/list only published exams
+  await assertSucceeds(aliceDb.collection("exams").where("published", "==", true).get());
+  await assertFails(aliceDb.collection("exams").get());
+  await assertFails(aliceDb.collection("exams").doc("exam_draft").get());
+  await assertSucceeds(ownerDb.collection("exams").get());
+
+  // Student submits exam and mirrors summary to users/{uid}/exam_results
+  await assertSucceeds(
+    aliceDb.collection("exams").doc("exam_1").collection("submissions").doc("sub_1").set({
+      examId: "exam_1",
+      examTitle: "امتحان الفصل الأول",
+      subject: "فيزياء",
+      courseId: "course_seq_1",
+      courseTitle: "فيزياء متسلسلة",
+      userId: ALICE_UID,
+      userName: "سارة",
+      studentTrack: "علمي علوم",
+      answers: [],
+      mcqScore: 2,
+      mcqMax: 2,
+      essayScore: 0,
+      essayMax: 5,
+      totalScore: 2,
+      maxScore: 7,
+      percentage: 29,
+      gradingStatus: "PENDING_REVIEW",
+      overallFeedback: "",
+      elapsedSeconds: 180,
+      submittedAt: pastDate(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("exam_results").doc("sub_1").set({
+      examId: "exam_1",
+      examTitle: "امتحان الفصل الأول",
+      subject: "فيزياء",
+      courseId: "course_seq_1",
+      courseTitle: "فيزياء متسلسلة",
+      userId: ALICE_UID,
+      mcqScore: 2,
+      mcqMax: 2,
+      essayScore: 0,
+      essayMax: 5,
+      totalScore: 2,
+      maxScore: 7,
+      percentage: 29,
+      gradingStatus: "PENDING_REVIEW",
+      overallFeedback: "",
+      elapsedSeconds: 180,
+      submittedAt: pastDate(1000),
+    })
+  );
+
+  // Other student (Bob) cannot read Alice's submission or exam_results
+  await assertFails(bobDb.collection("exams").doc("exam_1").collection("submissions").doc("sub_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("exam_results").get());
+
+  // Student cannot mark own submission as MANUAL_GRADED
+  await assertFails(
+    aliceDb.collection("exams").doc("exam_1").collection("submissions").doc("sub_1").update({
+      gradingStatus: "MANUAL_GRADED",
+      essayScore: 5,
+      totalScore: 7,
+      percentage: 100,
+    })
+  );
+
+  // Admin can grade submission (MANUAL_GRADED) and sync exam_results summary
+  await assertSucceeds(
+    ownerDb.collection("exams").doc("exam_1").collection("submissions").doc("sub_1").update({
+      gradingStatus: "MANUAL_GRADED",
+      essayScore: 4,
+      totalScore: 6,
+      percentage: 86,
+      overallFeedback: "إجابة ممتازة",
+      gradedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("users").doc(ALICE_UID).collection("exam_results").doc("sub_1").update({
+      gradingStatus: "MANUAL_GRADED",
+      essayScore: 4,
+      totalScore: 6,
+      percentage: 86,
+      overallFeedback: "إجابة ممتازة",
+      gradedAt: pastDate(500),
+    })
+  );
 });
 
 

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
@@ -832,15 +833,17 @@ fun InstructorCard(name: String, bio: String, verified: Boolean = true) {
     }
 }
 
-/** شريط تنقل أقسام الكورس (المنهج / الملفات / عن الكورس) على شكل segmented control. */
+/** شريط تنقل أقسام الكورس (المنهج / الامتحانات / الملفات / عن الكورس) على شكل segmented control. */
 @Composable
 fun CourseSectionNav(
     selected: Int,
     onSelect: (Int) -> Unit,
     filesCount: Int = 0,
+    examsCount: Int = 0,
 ) {
     val labels = listOf(
         Triple("المنهج", Icons.Filled.PlayCircle, 0),
+        Triple(if (examsCount > 0) "امتحانات ($examsCount)" else "الامتحانات", Icons.Filled.Quiz, 3),
         Triple(if (filesCount > 0) "الملفات ($filesCount)" else "الملفات", Icons.Filled.AttachFile, 1),
         Triple("عن الكورس", Icons.Filled.Info, 2),
     )
@@ -1190,9 +1193,11 @@ fun LessonListRow(
     isCompleted: Boolean = false,
     progressFraction: Float = 0f,
     isUpNext: Boolean = false,
+    isLocked: Boolean = false,
     onDelete: (() -> Unit)? = null,
 ) {
     val activeAccent = when {
+        isLocked -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
         isCompleted -> Color(0xFF10B981)
         isUpNext -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
@@ -1201,10 +1206,10 @@ fun LessonListRow(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (isUpNext && !isCompleted) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-        } else {
-            MaterialTheme.colorScheme.surface
+        color = when {
+            isLocked -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+            isUpNext && !isCompleted -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            else -> MaterialTheme.colorScheme.surface
         },
         border = BorderStroke(
             width = if (isUpNext || isCompleted) 1.2.dp else 1.dp,
@@ -1225,6 +1230,7 @@ fun LessonListRow(
                         .size(36.dp)
                         .background(
                             when {
+                                isLocked -> MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
                                 isCompleted -> Color(0xFF10B981).copy(alpha = 0.14f)
                                 isUpNext -> MaterialTheme.colorScheme.primary
                                 else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
@@ -1233,7 +1239,14 @@ fun LessonListRow(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (isCompleted) {
+                    if (isLocked) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "درس مقفول",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    } else if (isCompleted) {
                         Icon(
                             imageVector = Icons.Filled.CheckCircle,
                             contentDescription = "تمت المشاهدة",
@@ -1285,7 +1298,14 @@ fun LessonListRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (isCompleted) {
+                        if (isLocked) {
+                            Text(
+                                text = "أكمل المحاضرة السابقة أولاً",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        } else if (isCompleted) {
                             Text(
                                 text = "تمت المشاهدة",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1316,16 +1336,23 @@ fun LessonListRow(
                     modifier = Modifier
                         .size(34.dp)
                         .background(
-                            if (isCompleted) Color(0xFF10B981).copy(alpha = 0.12f)
-                            else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            when {
+                                isLocked -> MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                                isCompleted -> Color(0xFF10B981).copy(alpha = 0.12f)
+                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            },
                             CircleShape,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.PlayCircle,
-                        contentDescription = "تشغيل الدرس",
-                        tint = if (isCompleted) Color(0xFF059669) else MaterialTheme.colorScheme.primary,
+                        imageVector = if (isLocked) Icons.Filled.Lock else Icons.Filled.PlayCircle,
+                        contentDescription = if (isLocked) "مقفول" else "تشغيل الدرس",
+                        tint = when {
+                            isLocked -> MaterialTheme.colorScheme.onSurfaceVariant
+                            isCompleted -> Color(0xFF059669)
+                            else -> MaterialTheme.colorScheme.primary
+                        },
                         modifier = Modifier.size(20.dp),
                     )
                 }

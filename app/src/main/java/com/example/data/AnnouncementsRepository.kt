@@ -359,16 +359,22 @@ class AnnouncementsRepository(
         requireUid()
         val postRef = collection.document(postId)
         val commentRef = postRef.collection("comments").document(commentId)
-        val batch = db.batch()
-        batch.delete(commentRef)
-        batch.update(
-            postRef,
-            mapOf(
-                "commentCount" to FieldValue.increment(-1L),
-                "updatedAt" to FieldValue.serverTimestamp(),
-            ),
-        )
-        batch.commit().await()
+        db.runTransaction { tx ->
+            val postSnap = tx.get(postRef)
+            tx.delete(commentRef)
+            if (postSnap.exists()) {
+                val current = postSnap.getLong("commentCount") ?: 0L
+                if (current > 0L) {
+                    tx.update(
+                        postRef,
+                        mapOf(
+                            "commentCount" to (current - 1L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+            }
+        }.await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e

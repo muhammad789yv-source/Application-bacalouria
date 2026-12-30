@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -92,6 +93,7 @@ fun AdminCoursesSection(
         purchaseContact: String,
     ) -> Unit,
     onUpdateCoursePricing: (VideoCourse, Boolean, String, String) -> Unit,
+    onToggleSequentialLock: (VideoCourse, Boolean) -> Unit = { _, _ -> },
     onGenerateCourseCodes: (String, Int, Int, String, String) -> Unit,
     onToggleCodeActive: (CourseAccessCode) -> Unit,
     onDeleteCourseCode: (CourseAccessCode) -> Unit,
@@ -470,6 +472,44 @@ fun AdminCoursesSection(
 
                         if (isExpanded) {
                             HorizontalDivider()
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (course.sequentialLock) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                        contentDescription = null,
+                                        tint = if (course.sequentialLock) Color(0xFF4F46E5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "قفل الفيديوهات بالتسلسل",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            text = "لازم الطالب يكمّل المحاضرة السابقة قبل ما يفتح الدرس التالي",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = course.sequentialLock,
+                                        onCheckedChange = { locked -> onToggleSequentialLock(course, locked) },
+                                        modifier = Modifier.testTag("course_seq_lock_switch_${course.id}"),
+                                    )
+                                }
+                            }
                             CourseAccessCodesAdminCard(
                                 course = course,
                                 codes = courseCodes.filter { it.courseId == course.id },

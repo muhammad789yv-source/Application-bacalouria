@@ -94,6 +94,7 @@ import com.example.data.BookSource
 import com.example.data.CommunityRepository
 import com.example.data.ChallengeRepository
 import com.example.data.CompetitionRepository
+import com.example.data.ExamRepository
 import com.example.data.FileBlobRepository
 import com.example.data.LessonPriority
 import com.example.data.LessonStatus
@@ -112,13 +113,16 @@ import com.example.ui.screens.AnnouncementsChannelScreen
 import com.example.ui.screens.BacklogScreen
 import com.example.ui.screens.CompetitionsScreen
 import com.example.ui.screens.ControlPanelScreen
+import com.example.ui.screens.ExamsScreen
 import com.example.ui.screens.FocusTimerScreen
 import com.example.ui.screens.ChallengesScreen
 import com.example.ui.screens.ForceUpdateScreen
 import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HomeDashboardScreen
+import com.example.ui.screens.LegalInfoScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.LiveArenaScreen
+import com.example.ui.screens.MyResultsScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.SavedItemsScreen
 import com.example.ui.screens.ScheduleScreen
@@ -132,6 +136,7 @@ import com.example.ui.viewmodel.AnnouncementsViewModel
 import com.example.ui.viewmodel.CommunityViewModel
 import com.example.ui.viewmodel.ChallengeViewModel
 import com.example.ui.viewmodel.CompetitionViewModel
+import com.example.ui.viewmodel.ExamViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.LiveMatchViewModel
 import com.example.ui.viewmodel.MainViewModel
@@ -404,6 +409,29 @@ fun AppRoot(
     val resourcesState by mainViewModel.resourcesState.collectAsStateWithLifecycle()
     val allUsersState by mainViewModel.allUsersState.collectAsStateWithLifecycle()
     val isAdmin by mainViewModel.isAdmin.collectAsStateWithLifecycle()
+    val examViewModel: ExamViewModel = viewModel(
+        key = "exam_${currentUserId}_$isAdmin",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = ExamRepository(FirebaseFirestore.getInstance(databaseId))
+                ExamViewModel(
+                    examRepository = repo,
+                    aiRepository = aiRepository,
+                    currentUserId = currentUserId,
+                    isAdmin = isAdmin,
+                    onNotify = { msg -> mainViewModel.showMessage(msg) },
+                )
+            }
+        },
+    )
+    val examsState by examViewModel.examsState.collectAsStateWithLifecycle()
+    val myExamResultsState by examViewModel.myResultsState.collectAsStateWithLifecycle()
+    val allExamsList = (examsState as? UiState.Success)?.data.orEmpty()
+    val myExamResultsList = (myExamResultsState as? UiState.Success)?.data.orEmpty()
     // آخر رسالة من شاشة الفيديوهات — بتتعرض جوه شيت الإدارة كمان.
     val videoMessage by videoViewModel.lastMessage.collectAsStateWithLifecycle()
     val videoCoursesError by videoViewModel.coursesError.collectAsStateWithLifecycle()
@@ -598,6 +626,11 @@ fun AppRoot(
     var showNotifications by remember { mutableStateOf(false) }
     var showSupportCenter by remember { mutableStateOf(false) }
     var showAnnouncements by remember { mutableStateOf(false) }
+    var showExams by remember { mutableStateOf(false) }
+    var examsCourseFilterId by remember { mutableStateOf<String?>(null) }
+    var showMyResults by remember { mutableStateOf(false) }
+    var showLegalInfo by remember { mutableStateOf(false) }
+    var legalInitialTab by remember { mutableIntStateOf(0) }
     var supportInitialTab by remember { mutableIntStateOf(0) }
     val openDirectSupport: () -> Unit = {
         supportInitialTab = if (unreadSupportForUser > 0) 1 else 0
@@ -682,6 +715,56 @@ fun AppRoot(
                     mainViewModel.showMessage(msg)
                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                 },
+            )
+        }
+        return
+    }
+
+    // قسم الامتحانات (اختياري ومقالي وتصحيح AI) — شاشة كاملة فوق التطبيق.
+    if (showExams) {
+        OverlayWithSnackbar(snackbarHostState) {
+            ExamsScreen(
+                viewModel = examViewModel,
+                courses = videoCourses,
+                currentUserName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+                currentUserTrack = profile?.studentTrack ?: "علمي علوم",
+                isAdmin = isAdmin,
+                initialCourseFilterId = examsCourseFilterId,
+                onClose = {
+                    showExams = false
+                    examsCourseFilterId = null
+                },
+                onNotify = { msg ->
+                    mainViewModel.showMessage(msg)
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                },
+            )
+        }
+        return
+    }
+
+    // شاشة نتائجي داخل حسابي — شاشة كاملة فوق التطبيق.
+    if (showMyResults) {
+        OverlayWithSnackbar(snackbarHostState) {
+            MyResultsScreen(
+                resultsState = myExamResultsState,
+                onOpenExams = {
+                    showMyResults = false
+                    examsCourseFilterId = null
+                    showExams = true
+                },
+                onClose = { showMyResults = false },
+            )
+        }
+        return
+    }
+
+    // شاشة سياسة الاستخدام ومن نحن والخصوصية — شاشة كاملة فوق التطبيق.
+    if (showLegalInfo) {
+        OverlayWithSnackbar(snackbarHostState) {
+            LegalInfoScreen(
+                initialTab = legalInitialTab,
+                onClose = { showLegalInfo = false },
             )
         }
         return
@@ -874,6 +957,10 @@ fun AppRoot(
                 onOpenLiveArena = { showLiveArena = true },
                 onGoToLibrary = { currentTab = AppTab.LIBRARY },
                 onGoToVideos = { currentTab = AppTab.VIDEOS },
+                onOpenExams = {
+                    examsCourseFilterId = null
+                    showExams = true
+                },
                 onGoToWhiteboard = { showWhiteboard = true },
                 onGoToSavedItems = { showSavedItems = true },
                 onGoToAiTutor = { currentTab = AppTab.AI },
@@ -1062,6 +1149,12 @@ fun AppRoot(
                     },
                     onRedeemFreeCoupon = { courseId, rawCode, cb ->
                         videoViewModel.redeemFreeCoupon(courseId, rawCode, cb)
+                    },
+                    exams = allExamsList,
+                    myExamResults = myExamResultsList,
+                    onOpenExamsForCourse = { courseId ->
+                        examsCourseFilterId = courseId
+                        showExams = true
                     },
                     onOpenSupport = openDirectSupport,
                 )
@@ -1351,6 +1444,9 @@ fun AppRoot(
                 onUpdateCoursePricing = { course, paid, price, contact ->
                     videoViewModel.updateCoursePricing(course, paid, price, contact)
                 },
+                onToggleSequentialLock = { course, locked ->
+                    videoViewModel.setCourseSequentialLock(course, locked)
+                },
                 courseCodes = selectedCourseCodes,
                 codesError = videoCodesError,
                 onObserveCourseCodes = { courseId -> videoViewModel.observeCodesForCourse(courseId) },
@@ -1386,6 +1482,10 @@ fun AppRoot(
                 onReloadSupportTickets = { supportViewModel.reloadTickets() },
                 onOpenSupport = openDirectSupport,
                 onOpenWhiteboard = { showWhiteboard = true },
+                onOpenExams = {
+                    examsCourseFilterId = null
+                    showExams = true
+                },
                 liveConfigState = liveConfigState,
                 resourcesState = resourcesState,
                 allUsersState = allUsersState,
@@ -1552,6 +1652,11 @@ fun AppRoot(
                 onOpenLibrary = { currentTab = AppTab.LIBRARY },
                 onOpenVideos = { currentTab = AppTab.VIDEOS },
                 onOpenWhiteboard = { showWhiteboard = true },
+                onOpenMyResults = { showMyResults = true },
+                onOpenLegalInfo = { tab ->
+                    legalInitialTab = tab
+                    showLegalInfo = true
+                },
                 onOpenNotifications = { showNotifications = true },
                 unreadNotificationsCount = unreadNotifCount,
                 onOpenCompetitions = { currentTab = AppTab.COMPETITIONS },

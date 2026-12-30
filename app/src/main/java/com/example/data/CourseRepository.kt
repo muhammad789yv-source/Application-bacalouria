@@ -58,6 +58,8 @@ data class VideoCourse(
     val priceLabel: String = "",
     /** وسيلة التواصل أو تعليمات الحصول على كود التفعيل. */
     val purchaseContact: String = "",
+    /** قفل الدروس بالتسلسل: لا يفتح الدرس التالي قبل إتمام المحاضرة السابقة. */
+    val sequentialLock: Boolean = false,
 )
 
 class CourseRepository(private val db: FirebaseFirestore) {
@@ -116,6 +118,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
                         paid = doc.getBoolean("paid") ?: false,
                         priceLabel = doc.getString("priceLabel").orEmpty(),
                         purchaseContact = doc.getString("purchaseContact").orEmpty(),
+                        sequentialLock = doc.getBoolean("sequentialLock") ?: false,
                     )
                 }.getOrNull()
             }.sortedWith(compareBy({ it.order }, { it.title }))
@@ -153,6 +156,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
         paid: Boolean = false,
         priceLabel: String = "",
         purchaseContact: String = "",
+        sequentialLock: Boolean = false,
     ): Result<String> = try {
         val cleanCoverData = coverData?.trim().orEmpty()
         require(cleanCoverData.length <= 500_000) {
@@ -177,6 +181,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
             if (!teacherBio.isNullOrBlank()) put("teacherBio", teacherBio.trim().take(600))
             if (attachments.isNotEmpty()) put("files", attachments.take(100).map { it.toFirestoreMap() })
             put("paid", paid)
+            put("sequentialLock", sequentialLock)
             if (priceLabel.isNotBlank()) put("priceLabel", priceLabel.trim().take(80))
             if (purchaseContact.isNotBlank()) put("purchaseContact", purchaseContact.trim().take(400))
             put("createdAt", FieldValue.serverTimestamp())
@@ -204,6 +209,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
         paid: Boolean? = null,
         priceLabel: String? = null,
         purchaseContact: String? = null,
+        sequentialLock: Boolean? = null,
     ): Result<Unit> = try {
         val payload = buildMap<String, Any> {
             if (title != null) put("title", title.trim().take(160))
@@ -229,6 +235,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
             if (teacherName != null) put("teacherName", teacherName.trim().take(100))
             if (teacherBio != null) put("teacherBio", teacherBio.trim().take(600))
             if (paid != null) put("paid", paid)
+            if (sequentialLock != null) put("sequentialLock", sequentialLock)
             if (priceLabel != null) put("priceLabel", priceLabel.trim().take(80))
             if (purchaseContact != null) put("purchaseContact", purchaseContact.trim().take(400))
             put("updatedAt", FieldValue.serverTimestamp())

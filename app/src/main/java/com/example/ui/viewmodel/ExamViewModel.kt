@@ -1,0 +1,360 @@
+package com.example.ui.viewmodel
+
+import android.graphics.Bitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.AiRepository
+import com.example.data.EssayGrade
+import com.example.data.Exam
+import com.example.data.ExamAnswer
+import com.example.data.ExamGradingStatus
+import com.example.data.ExamQuestion
+import com.example.data.ExamRepository
+import com.example.data.ExamSubmission
+import com.example.data.StudentExamResult
+import com.example.data.UiState
+import com.example.data.friendlyAiError
+import com.example.data.friendlyArabicFirestoreError
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+class ExamViewModel(
+    private val examRepository: ExamRepository,
+    private val aiRepository: AiRepository,
+    private val currentUserId: String,
+    private val isAdmin: Boolean,
+    private val onNotify: (String) -> Unit,
+) : ViewModel() {
+
+    private val _examsState = MutableStateFlow<UiState<List<Exam>>>(UiState.Loading)
+    val examsState: StateFlow<UiState<List<Exam>>> = _examsState.asStateFlow()
+
+    private val _myResultsState = MutableStateFlow<UiState<List<StudentExamResult>>>(UiState.Loading)
+    val myResultsState: StateFlow<UiState<List<StudentExamResult>>> = _myResultsState.asStateFlow()
+
+    private val _submissionsState = MutableStateFlow<UiState<List<ExamSubmission>>>(UiState.Success(emptyList()))
+    val submissionsState: StateFlow<UiState<List<ExamSubmission>>> = _submissionsState.asStateFlow()
+
+    private val _isSaving = MutableStateFlow(false)
+    val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    private val _isGenerating = MutableStateFlow(false)
+    val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
+
+    private val _isGradingAi = MutableStateFlow(false)
+    val isGradingAi: StateFlow<Boolean> = _isGradingAi.asStateFlow()
+
+    private var examsJob: Job? = null
+    private var resultsJob: Job? = null
+    private var submissionsJob: Job? = null
+
+    init {
+        startObservers()
+    }
+
+    fun startObservers() {
+        examsJob?.cancel()
+        examsJob = viewModelScope.launch {
+            examRepository.observeExams(isAdmin).collect { _examsState.value = it }
+        }
+        resultsJob?.cancel()
+        resultsJob = viewModelScope.launch {
+            examRepository.observeMyResults(currentUserId).collect { _myResultsState.value = it }
+        }
+    }
+
+    fun observeSubmissions(examId: String) {
+        submissionsJob?.cancel()
+        _submissionsState.value = UiState.Loading
+        submissionsJob = viewModelScope.launch {
+            examRepository.observeExamSubmissions(examId).collect { _submissionsState.value = it }
+        }
+    }
+
+    fun stopObservingSubmissions() {
+        submissionsJob?.cancel()
+        _submissionsState.value = UiState.Success(emptyList())
+    }
+
+    fun saveExam(
+        examId: String? = null,
+        title: String,
+        subject: String,
+        description: String,
+        courseId: String,
+        courseTitle: String,
+        unitId: String = "",
+        timeLimitMinutes: Int,
+        passingPercent: Int,
+        allowRetake: Boolean,
+        published: Boolean,
+        questions: List<ExamQuestion>,
+        authorName: String,
+        onSaved: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            examRepository.saveExam(
+                examId = examId,
+                title = title,
+                subject = subject,
+                description = description,
+                courseId = courseId,
+                courseTitle = courseTitle,
+                unitId = unitId,
+                timeLimitMinutes = timeLimitMinutes,
+                passingPercent = passingPercent,
+                allowRetake = allowRetake,
+                published = published,
+                questions = questions,
+                authorName = authorName,
+            ).onSuccess { id ->
+                onNotify(if (examId.isNullOrBlank()) "تم إنشاء الامتحان ونشره بنجاح." else "تم حفظ تعديلات الامتحان.")
+                onSaved(id)
+            }.onFailure { err ->
+                onNotify(friendlyArabicFirestoreError(err))
+            }
+            _isSaving.value = false
+        }
+    }
+
+    fun deleteExam(examId: String) {
+        viewModelScope.launch {
+            examRepository.deleteExam(examId)
+                .onSuccess { onNotify("تم حذف الامتحان.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun togglePublished(exam: Exam) {
+        viewModelScope.launch {
+            examRepository.togglePublished(exam.id, !exam.published)
+                .onSuccess { onNotify(if (!exam.published) "تم نشر الامتحان للطلاب." else "تم إخفاء الامتحان مؤقتاً.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun generateExamWithAi(
+        subject: String,
+        examTitle: String,
+        mcqCount: Int,
+        essayCount: Int,
+        textContent: String = "",
+        fileBytes: ByteArray? = null,
+        mimeType: String = "",
+        bitmap: Bitmap? = null,
+        onResult: (List<ExamQuestion>) -> Unit,
+        onError: (String) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isGenerating.value = true
+            try {
+                aiRepository.generateExamFromFile(
+                    subject = subject,
+                    examTitle = examTitle,
+                    mcqCount = mcqCount,
+                    essayCount = essayCount,
+                    textContent = textContent,
+                    fileBytes = fileBytes,
+                    mimeType = mimeType,
+                    bitmap = bitmap,
+                ).onSuccess { questions ->
+                    onNotify("تم تجهيز ${questions.size} سؤال بالذكاء الاصطناعي — راجعها ثم احفظ الامتحان.")
+                    onResult(questions)
+                }.onFailure { err ->
+                    val msg = friendlyAiError(err)
+                    onError(msg)
+                    onNotify(msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isGenerating.value = false
+            }
+        }
+    }
+
+    fun submitExam(
+        exam: Exam,
+        userName: String,
+        studentTrack: String,
+        selectedOptions: Map<String, Int>,
+        essayTexts: Map<String, String>,
+        elapsedSeconds: Int,
+        autoGradeEssaysWithAi: Boolean = false,
+        onSubmitted: (StudentExamResult) -> Unit,
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            try {
+                val aiGrades = mutableMapOf<String, EssayGrade>()
+                if (autoGradeEssaysWithAi && exam.hasEssay) {
+                    _isGradingAi.value = true
+                    exam.questions.forEachIndexed { idx, q ->
+                        if (q.isEssay) {
+                            val qId = q.id.ifBlank { "q_${idx + 1}" }
+                            val ans = essayTexts[qId].orEmpty()
+                            val res = aiRepository.gradeEssayAnswer(
+                                question = q.question,
+                                keyPoints = q.keyPoints,
+                                modelAnswer = q.modelAnswer,
+                                studentAnswer = ans,
+                            )
+                            res.getOrNull()?.let { aiGrades[qId] = it }
+                        }
+                    }
+                    _isGradingAi.value = false
+                }
+                examRepository.submitExam(
+                    exam = exam,
+                    userName = userName,
+                    studentTrack = studentTrack,
+                    selectedOptions = selectedOptions,
+                    essayTexts = essayTexts,
+                    elapsedSeconds = elapsedSeconds,
+                    preGradedAiEssays = aiGrades,
+                ).onSuccess { result ->
+                    val msg = when (result.statusEnum) {
+                        ExamGradingStatus.PENDING_REVIEW -> "تم تسليم الامتحان! الاختياري اتصحّح والمقالي بانتظار المراجعة."
+                        ExamGradingStatus.AI_GRADED -> "تم تسليم الامتحان وتصحيح المقالي بالذكاء الاصطناعي."
+                        else -> "تم تسليم الامتحان وحساب درجتك: ${result.totalScore}/${result.maxScore}"
+                    }
+                    onNotify(msg)
+                    onSubmitted(result)
+                }.onFailure { err ->
+                    onNotify(friendlyArabicFirestoreError(err))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isGradingAi.value = false
+                _isSaving.value = false
+            }
+        }
+    }
+
+    fun gradeSingleEssayWithAi(
+        answer: ExamAnswer,
+        onGraded: (Int, String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            _isGradingAi.value = true
+            try {
+                aiRepository.gradeEssayAnswer(
+                    question = answer.questionText,
+                    keyPoints = answer.keyPoints,
+                    modelAnswer = answer.modelAnswer,
+                    studentAnswer = answer.essayText,
+                ).onSuccess { grade ->
+                    val scaled = ((grade.score / grade.maxScore.coerceAtLeast(1).toFloat()) * answer.maxPoints)
+                        .roundToInt()
+                        .coerceIn(0, answer.maxPoints)
+                    val feedback = buildString {
+                        if (grade.verdict.isNotBlank()) append(grade.verdict)
+                        if (grade.missing.isNotEmpty()) {
+                            if (isNotEmpty()) append(" • ")
+                            append("ناقص: ${grade.missing.joinToString("، ")}")
+                        }
+                    }
+                    onGraded(scaled, feedback)
+                    onNotify("تم التصحيح بالذكاء الاصطناعي: $scaled/${answer.maxPoints}")
+                }.onFailure { err ->
+                    onNotify(friendlyAiError(err))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isGradingAi.value = false
+            }
+        }
+    }
+
+    fun gradeAllEssaysWithAiAndSave(
+        submission: ExamSubmission,
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isGradingAi.value = true
+            _isSaving.value = true
+            try {
+                val updated = submission.answers.map { ans ->
+                    if (!ans.isEssay) {
+                        ans
+                    } else {
+                        val grade = aiRepository.gradeEssayAnswer(
+                            question = ans.questionText,
+                            keyPoints = ans.keyPoints,
+                            modelAnswer = ans.modelAnswer,
+                            studentAnswer = ans.essayText,
+                        ).getOrNull()
+                        if (grade != null) {
+                            val scaled = ((grade.score / grade.maxScore.coerceAtLeast(1).toFloat()) * ans.maxPoints)
+                                .roundToInt()
+                                .coerceIn(0, ans.maxPoints)
+                            val fb = buildString {
+                                if (grade.verdict.isNotBlank()) append(grade.verdict)
+                                if (grade.missing.isNotEmpty()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append("ناقص: ${grade.missing.joinToString("، ")}")
+                                }
+                            }.take(800)
+                            ans.copy(earnedPoints = scaled, feedback = fb, gradedBy = "AI")
+                        } else {
+                            ans
+                        }
+                    }
+                }
+                val anyGraded = updated.any { it.isEssay && it.gradedBy == "AI" }
+                if (!anyGraded && updated.any { it.isEssay }) {
+                    onNotify("تعذر الاتصال بالذكاء الاصطناعي للتصحيح، جرّب التصحيح اليدوي أو أعد المحاولة.")
+                    return@launch
+                }
+                examRepository.saveSubmissionGrades(
+                    submission = submission,
+                    updatedAnswers = updated,
+                    overallFeedback = submission.overallFeedback.ifBlank { "تم تصحيح الأسئلة المقالية بالذكاء الاصطناعي." },
+                    gradingStatus = ExamGradingStatus.AI_GRADED,
+                ).onSuccess {
+                    onNotify("تم تصحيح جميع الأسئلة المقالية بالذكاء الاصطناعي وحفظ النتيجة للطالب.")
+                    onDone()
+                }.onFailure { err ->
+                    onNotify(friendlyArabicFirestoreError(err))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                _isGradingAi.value = false
+                _isSaving.value = false
+            }
+        }
+    }
+
+    fun saveManualGrades(
+        submission: ExamSubmission,
+        updatedAnswers: List<ExamAnswer>,
+        overallFeedback: String,
+        status: ExamGradingStatus = ExamGradingStatus.MANUAL_GRADED,
+        onDone: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            examRepository.saveSubmissionGrades(
+                submission = submission,
+                updatedAnswers = updatedAnswers,
+                overallFeedback = overallFeedback,
+                gradingStatus = status,
+            ).onSuccess {
+                onNotify("تم حفظ التصحيح وإرسال النتيجة إلى «نتائجي» للطالب.")
+                onDone()
+            }.onFailure { err ->
+                onNotify(friendlyArabicFirestoreError(err))
+            }
+            _isSaving.value = false
+        }
+    }
+}
