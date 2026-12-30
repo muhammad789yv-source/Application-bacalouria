@@ -496,6 +496,9 @@ class ExamRepository(private val db: FirebaseFirestore) {
         gradingStatus: ExamGradingStatus,
     ): Result<Unit> = try {
         requireUid()
+        require(submission.examId.isNotBlank() && submission.id.isNotBlank() && submission.userId.isNotBlank()) {
+            "بيانات التسليم غير مكتملة."
+        }
         val mcqScore = updatedAnswers.filter { !it.isEssay }.sumOf { it.earnedPoints }
         val mcqMax = updatedAnswers.filter { !it.isEssay }.sumOf { it.maxPoints }
         val essayScore = updatedAnswers.filter { it.isEssay }.sumOf { it.earnedPoints }
@@ -515,7 +518,9 @@ class ExamRepository(private val db: FirebaseFirestore) {
             mapOf(
                 "answers" to updatedAnswers.map { it.toMap() },
                 "mcqScore" to mcqScore,
+                "mcqMax" to mcqMax,
                 "essayScore" to essayScore,
+                "essayMax" to essayMax,
                 "totalScore" to totalScore,
                 "maxScore" to maxScore,
                 "percentage" to percentage,
@@ -542,7 +547,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
                 "percentage" to percentage,
                 "gradingStatus" to gradingStatus.key,
                 "overallFeedback" to cleanFeedback,
-                "elapsedSeconds" to submission.elapsedSeconds,
+                "elapsedSeconds" to submission.elapsedSeconds.coerceIn(0, 86400),
                 "submittedAt" to (submission.submittedAt ?: FieldValue.serverTimestamp()),
                 "gradedAt" to FieldValue.serverTimestamp(),
             ),
@@ -557,12 +562,25 @@ class ExamRepository(private val db: FirebaseFirestore) {
     }
 
     /**
-     * Allows a student who already submitted an essay exam to request AI grading on their own
-     * submission and store it cleanly only via admin — OR for admins it persists via saveSubmissionGrades.
+     * Atomically deletes a student's submission and its mirrored entry in users/{userId}/exam_results.
      */
-    suspend fun deleteSubmission(examId: String, submissionId: String): Result<Unit> = try {
+    suspend fun deleteSubmission(
+        examId: String,
+        submissionId: String,
+        userId: String = "",
+    ): Result<Unit> = try {
         requireUid()
-        examsCol.document(examId).collection("submissions").document(submissionId).delete().await()
+        require(examId.isNotBlank() && submissionId.isNotBlank()) { "معرف التسليم غير صالح." }
+        val subRef = examsCol.document(examId).collection("submissions").document(submissionId)
+        val resolvedUserId = userId.ifBlank {
+            runCatching { subRef.get().await().getString("userId").orEmpty() }.getOrDefault("")
+        }
+        val batch = db.batch()
+        batch.delete(subRef)
+        if (resolvedUserId.isNotBlank()) {
+            batch.delete(db.collection("users").document(resolvedUserId).collection("exam_results").document(submissionId))
+        }
+        batch.commit().await()
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e

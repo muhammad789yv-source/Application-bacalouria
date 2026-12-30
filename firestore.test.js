@@ -1999,6 +1999,140 @@ test("Sequential course lock, exams, submissions, and personal exam_results rule
       gradedAt: pastDate(500),
     })
   );
+
+  // Forged score exceeding maxScore or mismatched totalPoints is rejected
+  await assertFails(
+    aliceDb.collection("exams").doc("exam_1").collection("submissions").doc("sub_forged_1").set({
+      examId: "exam_1",
+      examTitle: "امتحان الفصل الأول",
+      userId: ALICE_UID,
+      answers: [],
+      mcqScore: 2,
+      mcqMax: 2,
+      essayScore: 100,
+      essayMax: 5,
+      totalScore: 102,
+      maxScore: 7,
+      percentage: 100,
+      gradingStatus: "AI_GRADED",
+      elapsedSeconds: 10,
+      submittedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("exams").doc("exam_1").collection("submissions").doc("sub_forged_2").set({
+      examId: "exam_1",
+      examTitle: "امتحان الفصل الأول",
+      userId: ALICE_UID,
+      answers: [],
+      mcqScore: 1,
+      mcqMax: 1,
+      essayScore: 0,
+      essayMax: 0,
+      totalScore: 1,
+      maxScore: 1,
+      percentage: 100,
+      gradingStatus: "AUTO_GRADED",
+      elapsedSeconds: 10,
+      submittedAt: pastDate(500),
+    })
+  );
+
+  // Submitting to an unpublished draft exam is rejected
+  await assertFails(
+    aliceDb.collection("exams").doc("exam_draft").collection("submissions").doc("sub_draft").set({
+      examId: "exam_draft",
+      examTitle: "مسودة",
+      userId: ALICE_UID,
+      answers: [],
+      mcqScore: 2,
+      mcqMax: 2,
+      essayScore: 0,
+      essayMax: 5,
+      totalScore: 2,
+      maxScore: 7,
+      percentage: 29,
+      gradingStatus: "PENDING_REVIEW",
+      elapsedSeconds: 10,
+      submittedAt: pastDate(500),
+    })
+  );
+
+  // Forged exam_results entry with broken score arithmetic is rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("exam_results").doc("res_forged").set({
+      examId: "exam_1",
+      examTitle: "امتحان الفصل الأول",
+      userId: ALICE_UID,
+      mcqScore: 7,
+      mcqMax: 2,
+      essayScore: 0,
+      essayMax: 5,
+      totalScore: 7,
+      maxScore: 7,
+      percentage: 100,
+      gradingStatus: "AUTO_GRADED",
+      elapsedSeconds: 5,
+      submittedAt: pastDate(500),
+    })
+  );
+
+  // Admin cannot update exam with empty questions or zero duration
+  await assertFails(
+    ownerDb.collection("exams").doc("exam_1").update({
+      questions: [],
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("exams").doc("exam_1").update({
+      timeLimitMinutes: 0,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Course missing required title/subject is rejected even for admin
+  await assertFails(
+    ownerDb.collection("courses").doc("course_empty").set({
+      paid: true,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Private course file blob cannot be created by students or read by other students
+  await assertFails(
+    aliceDb.collection("file_blobs").doc("blob_priv_1").set({
+      ownerId: ALICE_UID,
+      kind: "PRIVATE_COURSE_FILE",
+      name: "secret.pdf",
+      mime: "application/pdf",
+      chunkCount: 1,
+      totalBytes: 1000,
+      createdAt: pastDate(200),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("file_blobs").doc("blob_priv_owner").set({
+      ownerId: OWNER_UID,
+      kind: "PRIVATE_COURSE_FILE",
+      name: "secret.pdf",
+      mime: "application/pdf",
+      chunkCount: 1,
+      totalBytes: 1000,
+      createdAt: pastDate(200),
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("file_blobs").doc("blob_priv_owner").collection("chunks").doc("0").set({
+      ownerId: OWNER_UID,
+      index: 0,
+      data: "AAAA",
+      createdAt: pastDate(200),
+    })
+  );
+  await assertFails(aliceDb.collection("file_blobs").doc("blob_priv_owner").get());
+  await assertFails(aliceDb.collection("file_blobs").doc("blob_priv_owner").collection("chunks").doc("0").get());
+  await assertSucceeds(ownerDb.collection("file_blobs").doc("blob_priv_owner").collection("chunks").doc("0").get());
 });
 
 

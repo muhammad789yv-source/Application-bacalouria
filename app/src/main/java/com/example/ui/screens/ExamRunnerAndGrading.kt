@@ -81,9 +81,12 @@ fun ExamRunnerDialog(
 ) {
     val selectedOptions = remember(exam.id) { mutableStateMapOf<String, Int>() }
     val essayTexts = remember(exam.id) { mutableStateMapOf<String, String>() }
+    val flaggedIds = remember(exam.id) { mutableStateMapOf<String, Boolean>() }
     var elapsedSec by remember(exam.id) { mutableIntStateOf(0) }
     var autoAiGrade by remember(exam.id) { mutableStateOf(false) }
+    var confirmUnansweredCount by remember { mutableIntStateOf(0) }
     val totalLimitSec = (exam.timeLimitMinutes * 60).coerceAtLeast(60)
+    val scrollState = rememberScrollState()
 
     LaunchedEffect(exam.id) {
         while (elapsedSec < totalLimitSec) {
@@ -96,29 +99,73 @@ fun ExamRunnerDialog(
     val remaining = (totalLimitSec - elapsedSec).coerceAtLeast(0)
     val mins = remaining / 60
     val secs = remaining % 60
+    val totalQ = exam.questions.size.coerceAtLeast(1)
+    val answeredCount = exam.questions.indices.count { idx ->
+        val q = exam.questions[idx]
+        val qId = q.id.ifBlank { "q_${idx + 1}" }
+        if (q.isEssay) !essayTexts[qId].isNullOrBlank() else selectedOptions.containsKey(qId)
+    }
+    val flaggedCount = flaggedIds.values.count { it }
+
+    if (confirmUnansweredCount > 0) {
+        AlertDialog(
+            onDismissRequest = { confirmUnansweredCount = 0 },
+            title = { Text("تأكيد تسليم الامتحان", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "لديك $confirmUnansweredCount سؤال لم تُجب عليه بعد" +
+                        (if (flaggedCount > 0) " و$flaggedCount سؤال معلّم للمراجعة" else "") +
+                        ". هل تريد تسليم الامتحان الآن؟",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmUnansweredCount = 0
+                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), elapsedSec, autoAiGrade)
+                    },
+                ) { Text("تسليم الآن") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUnansweredCount = 0 }) { Text("العودة للمراجعة") }
+            },
+        )
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(exam.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (remaining < 60) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Text(exam.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (remaining < 60) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
                     ) {
-                        Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Text("%02d:%02d".format(mins, secs), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Text("%02d:%02d".format(mins, secs), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { (answeredCount.toFloat() / totalQ.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = "تمت الإجابة: $answeredCount من $totalQ" + if (flaggedCount > 0) " • معلّم للمراجعة: $flaggedCount" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         },
         text = {
@@ -126,28 +173,78 @@ fun ExamRunnerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 if (exam.description.isNotBlank()) {
                     Text(exam.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                // Compact status pills for each question
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    exam.questions.forEachIndexed { idx, q ->
+                        val qId = q.id.ifBlank { "q_${idx + 1}" }
+                        val isAnswered = if (q.isEssay) !essayTexts[qId].isNullOrBlank() else selectedOptions.containsKey(qId)
+                        val isFlagged = flaggedIds[qId] == true
+                        val pillColor = when {
+                            isFlagged -> Color(0xFFD97706).copy(alpha = 0.22f)
+                            isAnswered -> Color(0xFF059669).copy(alpha = 0.2f)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        val pillText = when {
+                            isFlagged -> Color(0xFFB45309)
+                            isAnswered -> Color(0xFF047857)
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = pillColor,
+                        ) {
+                            Text(
+                                text = if (isFlagged) "${idx + 1}★" else "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = pillText,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
                 exam.questions.forEachIndexed { idx, q ->
                     val qId = q.id.ifBlank { "q_${idx + 1}" }
+                    val isFlagged = flaggedIds[qId] == true
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        border = if (isFlagged) BorderStroke(1.dp, Color(0xFFD97706)) else null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "${idx + 1}. ${q.question} (${q.points} د)",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. ${q.question} (${q.points} د)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { flaggedIds[qId] = !isFlagged },
+                                ) {
+                                    Text(
+                                        text = if (isFlagged) "★ مراجعة" else "☆ علّم",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isFlagged) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                             if (q.isEssay) {
                                 OutlinedTextField(
                                     value = essayTexts[qId].orEmpty(),
@@ -210,7 +307,14 @@ fun ExamRunnerDialog(
         confirmButton = {
             Button(
                 enabled = !isSubmitting,
-                onClick = { onSubmit(selectedOptions.toMap(), essayTexts.toMap(), elapsedSec, autoAiGrade) },
+                onClick = {
+                    val unanswered = totalQ - answeredCount
+                    if (unanswered > 0) {
+                        confirmUnansweredCount = unanswered
+                    } else {
+                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), elapsedSec, autoAiGrade)
+                    }
+                },
                 modifier = Modifier.testTag("exam_submit_button"),
             ) {
                 if (isSubmitting) {
@@ -225,6 +329,76 @@ fun ExamRunnerDialog(
         dismissButton = {
             TextButton(enabled = !isSubmitting, onClick = onDismiss) { Text("خروج") }
         },
+    )
+}
+
+@Composable
+fun ExamAnswerReviewDialog(
+    exam: Exam,
+    selectedOptions: Map<String, Int>,
+    essayTexts: Map<String, String>,
+    scoreSummary: String,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("مراجعة الإجابات النموذجية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(scoreSummary, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                exam.questions.forEachIndexed { idx, q ->
+                    val qId = q.id.ifBlank { "q_${idx + 1}" }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("${idx + 1}. ${q.question}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            if (q.isEssay) {
+                                Text("إجابتك: ${essayTexts[qId].orEmpty().ifBlank { "(بدون إجابة)" }}", style = MaterialTheme.typography.labelSmall)
+                                if (q.modelAnswer.isNotBlank()) {
+                                    Text(
+                                        "الإجابة النموذجية: ${q.modelAnswer}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF047857),
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            } else {
+                                val chosen = selectedOptions[qId] ?: -1
+                                val isRight = chosen == q.correctIndex
+                                val chosenText = q.options.getOrNull(chosen) ?: "(لم تختر)"
+                                val rightText = q.options.getOrNull(q.correctIndex).orEmpty()
+                                Text(
+                                    text = "إجابتك: $chosenText ${if (isRight) "✓" else "✕"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isRight) Color(0xFF047857) else MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (!isRight && rightText.isNotBlank()) {
+                                    Text("الصحيحة: $rightText", style = MaterialTheme.typography.labelSmall, color = Color(0xFF047857))
+                                }
+                                if (q.explanation.isNotBlank()) {
+                                    Text("التفسير: ${q.explanation}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { Button(onClick = onDismiss) { Text("تم") } },
     )
 }
 

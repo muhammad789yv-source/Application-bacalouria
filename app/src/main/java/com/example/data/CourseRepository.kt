@@ -158,6 +158,8 @@ class CourseRepository(private val db: FirebaseFirestore) {
         purchaseContact: String = "",
         sequentialLock: Boolean = false,
     ): Result<String> = try {
+        val cleanTitle = title.trim().take(160)
+        require(cleanTitle.isNotEmpty()) { "اكتب عنوان الكورس أولاً." }
         val cleanCoverData = coverData?.trim().orEmpty()
         require(cleanCoverData.length <= 500_000) {
             "صورة غلاف الكورس كبيرة جداً. اختر صورة أصغر ثم حاول مرة أخرى."
@@ -171,7 +173,7 @@ class CourseRepository(private val db: FirebaseFirestore) {
         }
         val doc = coursesCollection.document()
         val payload = buildMap<String, Any> {
-            put("title", title.trim().take(160))
+            put("title", cleanTitle)
             put("subject", subject.trim().take(80))
             if (!description.isNullOrBlank()) put("description", description.trim().take(2000))
             put("order", order.coerceAtLeast(0))

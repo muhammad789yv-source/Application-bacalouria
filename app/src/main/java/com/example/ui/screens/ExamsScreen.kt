@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FactCheck
@@ -37,8 +38,10 @@ import androidx.compose.material.icons.filled.Grading
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -97,8 +100,10 @@ fun ExamsScreen(
     val isGradingAi by viewModel.isGradingAi.collectAsStateWithLifecycle()
 
     var kindFilter by remember { mutableStateOf("ALL") }
+    var searchQuery by remember { mutableStateOf("") }
     var courseFilterId by remember(initialCourseFilterId) { mutableStateOf(initialCourseFilterId) }
     var runningExam by remember { mutableStateOf<Exam?>(null) }
+    var reviewSnapshot by remember { mutableStateOf<Pair<Exam, Triple<Map<String, Int>, Map<String, String>, String>>?>(null) }
     var editingExam by remember { mutableStateOf<Exam?>(null) }
     var showCreateEditor by remember { mutableStateOf(false) }
     var prefillQuestions by remember { mutableStateOf<List<ExamQuestion>>(emptyList()) }
@@ -109,7 +114,8 @@ fun ExamsScreen(
 
     val myResults = (myResultsState as? UiState.Success)?.data.orEmpty()
     val allExams = (examsState as? UiState.Success)?.data.orEmpty()
-    val filteredExams = remember(allExams, kindFilter, courseFilterId) {
+    val filteredExams = remember(allExams, kindFilter, courseFilterId, searchQuery) {
+        val q = searchQuery.trim().lowercase()
         allExams.filter { exam ->
             val matchesKind = when (kindFilter) {
                 "MCQ" -> exam.kindEnum == ExamKind.MCQ_ONLY
@@ -119,7 +125,11 @@ fun ExamsScreen(
                 else -> true
             }
             val matchesCourse = courseFilterId.isNullOrBlank() || exam.courseId == courseFilterId
-            matchesKind && matchesCourse
+            val matchesSearch = q.isEmpty() ||
+                exam.title.lowercase().contains(q) ||
+                exam.subject.lowercase().contains(q) ||
+                exam.courseTitle.lowercase().contains(q)
+            matchesKind && matchesCourse && matchesSearch
         }
     }
 
@@ -250,9 +260,18 @@ fun ExamsScreen(
                 }
             }
 
-            // Filter Chips
+            // Search + Filter Chips
             item(key = "exams_filters") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("ابحث عن امتحان أو مادة أو كورس...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("exams_search_input"),
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             "ALL" to "الكل",
@@ -347,6 +366,13 @@ fun ExamsScreen(
                                     prefillSubject = exam.subject
                                     showCreateEditor = true
                                 },
+                                onDuplicate = {
+                                    editingExam = null
+                                    prefillQuestions = exam.questions
+                                    prefillTitle = "${exam.title} (نسخة)"
+                                    prefillSubject = exam.subject
+                                    showCreateEditor = true
+                                },
                                 onTogglePublish = { viewModel.togglePublished(exam) },
                                 onDelete = { viewModel.deleteExam(exam.id) },
                             )
@@ -372,9 +398,26 @@ fun ExamsScreen(
                     essayTexts = essays,
                     elapsedSeconds = elapsedSec,
                     autoGradeEssaysWithAi = autoAi,
-                    onSubmitted = { runningExam = null },
+                    onSubmitted = { res ->
+                        runningExam = null
+                        reviewSnapshot = exam to Triple(
+                            selectedOpts,
+                            essays,
+                            "درجتك: ${res.totalScore}/${res.maxScore} (${res.percentage}%) • ${res.statusEnum.labelAr}",
+                        )
+                    },
                 )
             },
+        )
+    }
+
+    reviewSnapshot?.let { (revExam, data) ->
+        ExamAnswerReviewDialog(
+            exam = revExam,
+            selectedOptions = data.first,
+            essayTexts = data.second,
+            scoreSummary = data.third,
+            onDismiss = { reviewSnapshot = null },
         )
     }
 
@@ -464,6 +507,7 @@ fun ExamCard(
     onStart: () -> Unit,
     onOpenGrading: () -> Unit,
     onEdit: () -> Unit,
+    onDuplicate: () -> Unit = {},
     onTogglePublish: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -597,6 +641,9 @@ fun ExamCard(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    IconButton(onClick = onDuplicate) {
+                        Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ الامتحان")
+                    }
                     IconButton(onClick = onEdit) {
                         Icon(Icons.Filled.Edit, contentDescription = "تعديل الامتحان")
                     }

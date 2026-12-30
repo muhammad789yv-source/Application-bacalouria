@@ -134,9 +134,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.example.data.AiRepository
+import com.example.data.AiStudyMode
 import com.example.data.FileBlobRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -154,6 +157,7 @@ private val StudioBorder = Color(0x28FFFFFF)
 fun WhiteboardScreen(
     onBack: () -> Unit,
     onNotify: (String) -> Unit,
+    aiRepository: AiRepository? = null,
 ) {
     val context = LocalContext.current
     val currentView = LocalView.current
@@ -178,11 +182,19 @@ fun WhiteboardScreen(
     // Recording preferences (persisted)
     var recConfig by remember { mutableStateOf(loadWhiteboardRecordingConfig(context)) }
 
-    // Live drawing states
+    // Live drawing states (mutable backing buffers avoid O(n^2) list copies on every touch sample)
     var activeStroke by remember { mutableStateOf<StrokeElement?>(null) }
+    val activeStrokePoints = remember { ArrayList<NormalizedPoint>(256) }
+    var drawRevision by remember { mutableIntStateOf(0) }
     var activeShape by remember { mutableStateOf<ShapeElement?>(null) }
     var laserPoints by remember { mutableStateOf<List<LaserPoint>>(emptyList()) }
     var laserTick by remember { mutableLongStateOf(0L) }
+    val laserBuffer = remember { ArrayDeque<LaserPoint>(48) }
+    var showBoardAiDialog by remember { mutableStateOf(false) }
+    var boardAiPrompt by remember { mutableStateOf("اشرح ما على السبورة وحل المسألة خطوة بخطوة") }
+    var boardAiReply by remember { mutableStateOf("") }
+    var boardAiLoading by remember { mutableStateOf(false) }
+    var boardAiError by remember { mutableStateOf<String?>(null) }
 
     // Optional imported worksheet bitmaps cached per slideId
     val slideBitmaps = remember { mutableMapOf<String, Bitmap>() }
@@ -394,13 +406,19 @@ fun WhiteboardScreen(
         targetValue = if (isRecording && !isPaused) Color(0xFFDC2626) else Color(0xFFB45309),
         label = "rec_pulse",
     )
-    val infiniteTransition = rememberInfiniteTransition(label = "rec_blink")
-    val blinkAlpha by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-        label = "blink",
-    )
+    // Only run the infinite blinking animation while actively recording (saves GPU/CPU when idle).
+    val blinkAlpha = if (isRecording && !isPaused) {
+        val infiniteTransition = rememberInfiniteTransition(label = "rec_blink")
+        val animated by infiniteTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+            label = "blink",
+        )
+        animated
+    } else {
+        1f
+    }
 
     val effectiveMicOn = recConfig.withAudio && micGranted
 
@@ -648,6 +666,35 @@ fun WhiteboardScreen(
                                 }
                             },
                         )
+                        if (aiRepository != null) {
+                            DropdownMenuItem(
+                                text = { Text("اسأل AI عن السبورة") },
+                                leadingIcon = { Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = StudioAccent) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    boardAiError = null
+                                    boardAiReply = ""
+                                    showBoardAiDialog = true
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("نسخ الشريحة الحالية (تكرار)") },
+                            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                            onClick = {
+                                showOverflowMenu = false
+                                val copy = WhiteboardSlide(
+                                    background = currentSlide.background,
+                                    elements = currentSlide.elements.toList(),
+                                )
+                                slideBitmaps[currentSlide.id]?.takeUnless { it.isRecycled }?.let { bmp ->
+                                    slideBitmaps[copy.id] = bmp
+                                }
+                                slides.add(safeIndex + 1, copy)
+                                currentSlideIndex = safeIndex + 1
+                                onNotify("تم تكرار الشريحة (${slides.size} شرائح)")
+                            },
+                        )
                         DropdownMenuItem(
                             text = { Text("مسح الشريحة الحالية") },
                             leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
@@ -884,30 +931,38 @@ fun WhiteboardScreen(
 
                             when (tool) {
                                 WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER -> {
+                                    activeStrokePoints.clear()
+                                    activeStrokePoints.add(startPt)
                                     activeStroke = StrokeElement(
-                                        points = listOf(startPt),
+                                        points = activeStrokePoints,
                                         color = color,
                                         widthRatio = widthRatio,
                                         isHighlighter = tool == WhiteboardTool.HIGHLIGHTER,
                                         isEraser = false,
                                     )
+                                    drawRevision++
                                 }
                                 WhiteboardTool.ERASER -> {
                                     eraserCursor = startPt
                                     if (currentEraserMode == EraserMode.OBJECT) {
                                         eraseObjectsAlong(startPt, startPt)
                                     } else {
+                                        activeStrokePoints.clear()
+                                        activeStrokePoints.add(startPt)
                                         activeStroke = StrokeElement(
-                                            points = listOf(startPt),
+                                            points = activeStrokePoints,
                                             color = color,
                                             widthRatio = (currentEraserRadius * 2.1f).coerceAtLeast(0.032f),
                                             isHighlighter = false,
                                             isEraser = true,
                                         )
+                                        drawRevision++
                                     }
                                 }
                                 WhiteboardTool.LASER -> {
-                                    laserPoints = (laserPoints + LaserPoint(startPt, System.currentTimeMillis())).takeLast(45)
+                                    if (laserBuffer.size >= 45) laserBuffer.removeFirst()
+                                    laserBuffer.addLast(LaserPoint(startPt, System.currentTimeMillis()))
+                                    laserPoints = laserBuffer.toList()
                                 }
                                 WhiteboardTool.LINE, WhiteboardTool.RECTANGLE, WhiteboardTool.CIRCLE, WhiteboardTool.ARROW -> {
                                     activeShape = ShapeElement(
@@ -929,7 +984,11 @@ fun WhiteboardScreen(
                                 )
                                 when (tool) {
                                     WhiteboardTool.PEN, WhiteboardTool.HIGHLIGHTER -> {
-                                        activeStroke = activeStroke?.let { it.copy(points = it.points + np) }
+                                        val last = activeStrokePoints.lastOrNull()
+                                        if (last == null || kotlin.math.abs(np.x - last.x) + kotlin.math.abs(np.y - last.y) >= 0.0018f) {
+                                            activeStrokePoints.add(np)
+                                            drawRevision++
+                                        }
                                     }
                                     WhiteboardTool.ERASER -> {
                                         eraserCursor = np
@@ -937,12 +996,15 @@ fun WhiteboardScreen(
                                             eraseObjectsAlong(lastErasePt, np)
                                         } else {
                                             val interp = interpolatePoints(lastErasePt, np, 0.012f)
-                                            activeStroke = activeStroke?.let { it.copy(points = it.points + interp) }
+                                            activeStrokePoints.addAll(interp)
+                                            drawRevision++
                                         }
                                         lastErasePt = np
                                     }
                                     WhiteboardTool.LASER -> {
-                                        laserPoints = (laserPoints + LaserPoint(np, System.currentTimeMillis())).takeLast(45)
+                                        if (laserBuffer.size >= 45) laserBuffer.removeFirst()
+                                        laserBuffer.addLast(LaserPoint(np, System.currentTimeMillis()))
+                                        laserPoints = laserBuffer.toList()
                                     }
                                     WhiteboardTool.LINE, WhiteboardTool.RECTANGLE, WhiteboardTool.CIRCLE, WhiteboardTool.ARROW -> {
                                         activeShape = activeShape?.copy(end = np)
@@ -965,15 +1027,18 @@ fun WhiteboardScreen(
                                 }
                             } else if (dragged) {
                                 activeStroke?.let { st ->
+                                    val finalized = st.copy(points = activeStrokePoints.toList())
                                     updateSlide {
                                         it.copy(
-                                            elements = it.elements + st,
+                                            elements = it.elements + finalized,
                                             undoHistory = (it.undoHistory + listOf(snapshotBeforeGesture)).takeLast(40),
                                             redoHistory = emptyList(),
                                             redoStack = emptyList(),
                                         )
                                     }
                                     activeStroke = null
+                                    activeStrokePoints.clear()
+                                    drawRevision++
                                 }
                                 activeShape?.let { sh ->
                                     updateSlide {
@@ -988,9 +1053,10 @@ fun WhiteboardScreen(
                                 }
                             } else {
                                 activeStroke?.let { st ->
+                                    val finalized = st.copy(points = activeStrokePoints.toList())
                                     updateSlide {
                                         it.copy(
-                                            elements = it.elements + st,
+                                            elements = it.elements + finalized,
                                             undoHistory = (it.undoHistory + listOf(snapshotBeforeGesture)).takeLast(40),
                                             redoHistory = emptyList(),
                                             redoStack = emptyList(),
@@ -998,7 +1064,9 @@ fun WhiteboardScreen(
                                     }
                                 }
                                 activeStroke = null
+                                activeStrokePoints.clear()
                                 activeShape = null
+                                drawRevision++
                             }
                         }
                     },
@@ -1007,6 +1075,8 @@ fun WhiteboardScreen(
                     val nowMs = if (laserTick > 0L) laserTick else System.currentTimeMillis()
                     @Suppress("UNUSED_EXPRESSION")
                     bitmapVersion
+                    @Suppress("UNUSED_EXPRESSION")
+                    drawRevision
                     val snap = WhiteboardRenderSnapshot(
                         slide = currentSlide,
                         activeStroke = activeStroke,
@@ -1654,6 +1724,111 @@ fun WhiteboardScreen(
                 ) {
                     Text("إلغاء والخروج")
                 }
+            },
+        )
+    }
+
+    if (showBoardAiDialog && aiRepository != null) {
+        AlertDialog(
+            onDismissRequest = { if (!boardAiLoading) showBoardAiDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.AutoFixHigh, contentDescription = null, tint = StudioAccent)
+                    Text("اسأل الذكاء الاصطناعي عن السبورة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = boardAiPrompt,
+                        onValueChange = { boardAiPrompt = it },
+                        label = { Text("ماذا تريد من المساعد؟") },
+                        minLines = 2,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (boardAiLoading) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("جارٍ قراءة السبورة والحل...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    if (!boardAiError.isNullOrBlank()) {
+                        Text(boardAiError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (boardAiReply.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = boardAiReply,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !boardAiLoading && boardAiPrompt.isNotBlank(),
+                    onClick = {
+                        boardAiError = null
+                        boardAiReply = ""
+                        boardAiLoading = true
+                        val snap = currentSnapshot()
+                        scope.launch {
+                            val bmp = withContext(Dispatchers.Default) {
+                                runCatching {
+                                    val w = 1080
+                                    val h = if (lastCanvasIsLandscape) 608 else 1440
+                                    val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                    val c = android.graphics.Canvas(b)
+                                    renderWhiteboardFrame(c, w, h, snap, System.currentTimeMillis())
+                                    b
+                                }.getOrNull()
+                            }
+                            try {
+                                aiRepository.streamChatReply(
+                                    history = emptyList(),
+                                    userMessage = boardAiPrompt.trim(),
+                                    studyMode = AiStudyMode.EXPLAIN,
+                                    imageBitmap = bmp,
+                                    fastMode = false,
+                                ).catch { e ->
+                                    boardAiError = e.localizedMessage ?: "تعذر الاتصال بالمساعد الذكي."
+                                }.collect { accumulated ->
+                                    boardAiReply = accumulated
+                                }
+                            } catch (e: Exception) {
+                                boardAiError = e.localizedMessage ?: "حدث خطأ أثناء التحليل."
+                            } finally {
+                                runCatching { bmp?.recycle() }
+                                boardAiLoading = false
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("whiteboard_ai_analyze_button"),
+                ) {
+                    Text(if (boardAiLoading) "جارٍ التحليل..." else "تحليل السبورة")
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !boardAiLoading, onClick = { showBoardAiDialog = false }) { Text("إغلاق") }
             },
         )
     }

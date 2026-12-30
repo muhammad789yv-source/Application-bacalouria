@@ -715,6 +715,7 @@ fun AppRoot(
                     mainViewModel.showMessage(msg)
                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
                 },
+                aiRepository = aiRepository,
             )
         }
         return

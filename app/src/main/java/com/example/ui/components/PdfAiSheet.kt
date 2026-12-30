@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,6 +99,14 @@ private val PDF_QUICK_ACTIONS = listOf(
         label = "خريطة ذهنية",
         prompt = "رتب أفكار هذه الصفحة على شكل خريطة ذهنية نصية متدرجة تساعدني على التذكر السريع.",
     ),
+    PdfQuickAction(
+        label = "أسئلة مقالية",
+        prompt = "اقترح 3 أسئلة مقالية بأسلوب امتحان البكالوريا من هذه الصفحة مع الإجابة النموذجية والنقاط الأساسية لكل سؤال.",
+    ),
+    PdfQuickAction(
+        label = "ترجمة وشرح",
+        prompt = "ترجم أي مصطلحات أو نصوص أجنبية في هذه الصفحة إلى العربية مع شرح مبسط لكل مصطلح.",
+    ),
 )
 
 /**
@@ -116,6 +125,7 @@ fun PdfAiSheet(
     pageBitmap: Bitmap?,
     onDismiss: () -> Unit,
     onContinueInFullAi: ((String) -> Unit)? = null,
+    onSaveToVault: ((title: String, body: String, subject: String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -275,8 +285,9 @@ fun PdfAiSheet(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
+                    val pct = if (pageCount > 0) ((pageNumber * 100) / pageCount).coerceIn(0, 100) else 0
                     Text(
-                        text = "يقرأ صفحة $pageNumber${if (pageCount > 0) " من $pageCount" else ""} • $bookTitle",
+                        text = "يقرأ صفحة $pageNumber${if (pageCount > 0) " من $pageCount ($pct%)" else ""} • $bookTitle",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -446,6 +457,25 @@ fun PdfAiSheet(
                                                         text = if (copiedMessageId == msg.id) "تم النسخ" else "نسخ",
                                                         style = MaterialTheme.typography.labelSmall,
                                                     )
+                                                }
+                                                if (onSaveToVault != null) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            onSaveToVault(
+                                                                "$bookTitle - ص$pageNumber",
+                                                                msg.text,
+                                                                subject ?: "عام",
+                                                            )
+                                                        },
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Save,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(14.dp),
+                                                        )
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("حفظ", style = MaterialTheme.typography.labelSmall)
+                                                    }
                                                 }
                                                 if (onContinueInFullAi != null) {
                                                     TextButton(

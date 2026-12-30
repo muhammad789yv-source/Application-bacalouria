@@ -191,13 +191,21 @@ service cloud.firestore {
 
     function isValidFileBlob(data) {
       return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
-        data.kind in ['IMAGE', 'FILE', 'AUDIO', 'BOOK_COVER', 'BOOK_PDF', 'VIDEO', 'PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO'] &&
+        data.kind in ['IMAGE', 'FILE', 'AUDIO', 'BOOK_COVER', 'BOOK_PDF', 'VIDEO', 'PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO', 'PRIVATE_COURSE_FILE'] &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
         data.mime is string && data.mime.size() >= 1 && data.mime.size() <= 100 &&
         data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 200 &&
         data.totalBytes is int && data.totalBytes >= 1 && data.totalBytes <= 52428800 &&
+        data.totalBytes <= data.chunkCount * 600000 &&
         (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600)) &&
         data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function canReadBlobChunks(blobId) {
+      let blob = get(/databases/$(database)/documents/file_blobs/$(blobId)).data;
+      return !(blob.kind in ['PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO', 'PRIVATE_COURSE_FILE']) ||
+        blob.ownerId == request.auth.uid ||
+        isAdmin();
     }
 
     function isValidChatMessage(data) {
@@ -402,8 +410,9 @@ service cloud.firestore {
     }
 
     function isValidCourse(data) {
-      return (!('title' in data) || (data.title is string && data.title.size() >= 1 && data.title.size() <= 160)) &&
-        (!('subject' in data) || (data.subject is string && data.subject.size() <= 80)) &&
+      return data.keys().hasAll(['title', 'subject', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.subject is string && data.subject.size() <= 80 &&
         (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
         (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 800 && (data.coverUrl.size() == 0 || data.coverUrl.matches('^https?://.+')))) &&
         (!('coverData' in data) || (data.coverData is string && data.coverData.size() <= 550000)) &&
@@ -416,15 +425,38 @@ service cloud.firestore {
         (!('priceLabel' in data) || (data.priceLabel is string && data.priceLabel.size() <= 80)) &&
         (!('purchaseContact' in data) || (data.purchaseContact is string && data.purchaseContact.size() <= 400)) &&
         (!('createdAt' in data) || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
-        (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidVideoUnit(data) {
-      return (!('title' in data) || (data.title is string && data.title.size() >= 1 && data.title.size() <= 160)) &&
+      return data.keys().hasAll(['title', 'updatedAt']) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         (!('subject' in data) || (data.subject is string && data.subject.size() <= 80)) &&
         (!('courseId' in data) || (data.courseId is string && data.courseId.size() <= 128)) &&
         (!('order' in data) || (data.order is int && data.order >= 0 && data.order <= 10000)) &&
-        (!('updatedAt' in data) || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidExamDoc(data) {
+      return data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+        data.published is bool &&
+        data.kind in ['MIXED', 'MCQ_ONLY', 'ESSAY_ONLY'] &&
+        data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 60 &&
+        data.timeLimitMinutes is int && data.timeLimitMinutes >= 1 && data.timeLimitMinutes <= 240 &&
+        data.passingPercent is int && data.passingPercent >= 1 && data.passingPercent <= 100 &&
+        data.totalPoints is int && data.totalPoints >= 1 && data.totalPoints <= 6000;
+    }
+
+    function isValidExamScoreBreakdown(d) {
+      return d.mcqScore is int && d.mcqScore >= 0 &&
+        d.mcqMax is int && d.mcqMax >= 0 && d.mcqScore <= d.mcqMax &&
+        d.essayScore is int && d.essayScore >= 0 &&
+        d.essayMax is int && d.essayMax >= 0 && d.essayScore <= d.essayMax &&
+        d.totalScore is int && d.totalScore == d.mcqScore + d.essayScore &&
+        d.maxScore is int && d.maxScore >= 1 && d.maxScore == d.mcqMax + d.essayMax &&
+        d.totalScore <= d.maxScore &&
+        d.percentage is int && d.percentage >= 0 && d.percentage <= 100 &&
+        (!('elapsedSeconds' in d) || (d.elapsedSeconds is int && d.elapsedSeconds >= 0 && d.elapsedSeconds <= 86400));
     }
 
     // --- Admin Registry (managed exclusively by Primary Owner) ---
@@ -632,16 +664,28 @@ service cloud.firestore {
       // Personal Exam Results Summary (synced on submit and when graded by AI/Teacher)
       match /exam_results/{resultId} {
         allow get, list: if isOwner(userId) || isAdmin();
-        allow create: if (isOwner(userId) || isAdmin()) &&
-          isValidId(resultId) &&
-          request.resource.data.userId == userId &&
-          request.resource.data.examId is string &&
-          request.resource.data.examTitle is string &&
-          request.resource.data.totalScore is int && request.resource.data.totalScore >= 0 &&
-          request.resource.data.maxScore is int && request.resource.data.maxScore >= 1 &&
-          request.resource.data.percentage is int && request.resource.data.percentage >= 0 && request.resource.data.percentage <= 100 &&
-          request.resource.data.gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED', 'MANUAL_GRADED'];
-        allow update, delete: if isAdmin() && isValidId(resultId);
+        allow create: if isValidId(resultId) &&
+          incoming().userId == userId &&
+          incoming().examId is string && isValidId(incoming().examId) &&
+          incoming().examTitle is string && incoming().examTitle.size() >= 1 && incoming().examTitle.size() <= 140 &&
+          isValidExamScoreBreakdown(incoming()) &&
+          incoming().submittedAt is timestamp && incoming().submittedAt <= request.time && (
+            (isAdmin() &&
+              incoming().gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED', 'MANUAL_GRADED']) ||
+            (isOwner(userId) &&
+              isUserActiveForCommunity() &&
+              incoming().gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED'] &&
+              exists(/databases/$(database)/documents/exams/$(incoming().examId)) &&
+              get(/databases/$(database)/documents/exams/$(incoming().examId)).data.published == true &&
+              incoming().maxScore == get(/databases/$(database)/documents/exams/$(incoming().examId)).data.totalPoints)
+          );
+        allow update: if isAdmin() && isValidId(resultId) &&
+          incoming().userId == existing().userId &&
+          incoming().examId == existing().examId &&
+          isValidExamScoreBreakdown(incoming()) &&
+          incoming().gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED', 'MANUAL_GRADED'] &&
+          (!('gradedAt' in incoming()) || (incoming().gradedAt is timestamp && incoming().gradedAt <= request.time));
+        allow delete: if isAdmin() && isValidId(resultId);
       }
     }
 
@@ -1021,17 +1065,18 @@ service cloud.firestore {
     // --- الكورسات: كورس ← وحدة ← درس (فيديوهات) ---
     // القراءة لأي مستخدم نشط، والكتابة للأدمن فقط — من غير الاعتماد على الواجهة.
     match /courses/{courseId} {
-      allow get: if isSignedIn() && isValidId(courseId);
-      allow list: if isSignedIn() && isUserActiveForCommunity();
+      allow get: if isSignedIn() && (isUserActiveForCommunity() || isAdmin()) && isValidId(courseId);
+      allow list: if isSignedIn() && (isUserActiveForCommunity() || isAdmin());
       allow create: if isAdmin() && isValidId(courseId) && isValidCourse(incoming());
-      allow update: if isAdmin() && isValidId(courseId) && isValidCourse(incoming());
+      allow update: if isAdmin() && isValidId(courseId) && isValidCourse(incoming()) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt);
       allow delete: if isAdmin() && isValidId(courseId);
     }
 
     // --- وحدات الكورسات: كل وحدة بتنتمي لكورس بحقل courseId ---
     match /video_units/{unitId} {
-      allow get: if isSignedIn() && isValidId(unitId);
-      allow list: if isSignedIn() && isUserActiveForCommunity();
+      allow get: if isSignedIn() && (isUserActiveForCommunity() || isAdmin()) && isValidId(unitId);
+      allow list: if isSignedIn() && (isUserActiveForCommunity() || isAdmin());
       allow create: if isAdmin() && isValidId(unitId) && isValidVideoUnit(incoming());
       allow update: if isAdmin() && isValidId(unitId) && isValidVideoUnit(incoming());
       allow delete: if isAdmin() && isValidId(unitId);
@@ -1095,7 +1140,7 @@ service cloud.firestore {
     // --- Chunked File Blobs (large images, PDFs, voice notes, videos, book covers & books) ---
     match /file_blobs/{blobId} {
       allow get: if isSignedIn() && isValidId(blobId) &&
-        (resource == null || !(resource.data.kind in ['PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO']) || resource.data.ownerId == request.auth.uid || isAdmin());
+        (resource == null || !(resource.data.kind in ['PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO', 'PRIVATE_COURSE_FILE']) || resource.data.ownerId == request.auth.uid || isAdmin());
       allow list: if false;
 
       allow create: if isSignedIn() &&
@@ -1104,7 +1149,7 @@ service cloud.firestore {
         incoming().ownerId == request.auth.uid &&
         incoming().keys().hasAll(['ownerId', 'kind', 'name', 'mime', 'chunkCount', 'totalBytes', 'createdAt']) &&
         incoming().keys().hasOnly(['ownerId', 'kind', 'name', 'mime', 'chunkCount', 'totalBytes', 'durationSec', 'createdAt']) &&
-        (!(incoming().kind in ['BOOK_COVER', 'BOOK_PDF']) || isAdmin()) &&
+        (!(incoming().kind in ['BOOK_COVER', 'BOOK_PDF', 'PRIVATE_COURSE_FILE']) || isAdmin()) &&
         isValidFileBlob(incoming());
 
       allow update: if false;
@@ -1113,11 +1158,7 @@ service cloud.firestore {
         (existing().ownerId == request.auth.uid || isAdmin());
 
       match /chunks/{chunkIndex} {
-        allow get, list: if isSignedIn() && isValidId(blobId) && (
-          !(get(/databases/$(database)/documents/file_blobs/$(blobId)).data.kind in ['PRIVATE_NOTE_IMAGE', 'PRIVATE_NOTE_AUDIO']) ||
-          get(/databases/$(database)/documents/file_blobs/$(blobId)).data.ownerId == request.auth.uid ||
-          isAdmin()
-        );
+        allow get, list: if isSignedIn() && isValidId(blobId) && canReadBlobChunks(blobId);
 
         allow create: if isSignedIn() &&
           isValidId(blobId) &&
@@ -1176,6 +1217,7 @@ service cloud.firestore {
             existing().usedBy is list &&
             !(request.auth.uid in existing().usedBy) &&
             incoming().usedBy is list &&
+            incoming().usedBy.size() <= 5000 &&
             incoming().usedCount == existing().usedCount + 1 &&
             incoming().usedBy.size() == existing().usedBy.size() + 1 &&
             request.auth.uid in incoming().usedBy &&
@@ -1269,6 +1311,7 @@ service cloud.firestore {
             existing().usedBy is list &&
             !(request.auth.uid in existing().usedBy) &&
             incoming().usedBy is list &&
+            incoming().usedBy.size() <= 10000 &&
             incoming().usedCount == existing().usedCount + 1 &&
             incoming().usedBy.size() == existing().usedBy.size() + 1 &&
             request.auth.uid in incoming().usedBy &&
@@ -1927,19 +1970,14 @@ service cloud.firestore {
       allow list: if isSignedIn() &&
         (resource.data.published == true || isAdmin());
       allow create: if isAdmin() && isValidId(examId) &&
-        request.resource.data.title is string && request.resource.data.title.size() >= 2 && request.resource.data.title.size() <= 140 &&
-        request.resource.data.published is bool &&
-        request.resource.data.kind in ['MIXED', 'MCQ_ONLY', 'ESSAY_ONLY'] &&
-        request.resource.data.questions is list && request.resource.data.questions.size() >= 1 && request.resource.data.questions.size() <= 60 &&
-        request.resource.data.timeLimitMinutes is int && request.resource.data.timeLimitMinutes >= 1 && request.resource.data.timeLimitMinutes <= 240 &&
-        request.resource.data.passingPercent is int && request.resource.data.passingPercent >= 1 && request.resource.data.passingPercent <= 100 &&
-        request.resource.data.totalPoints is int && request.resource.data.totalPoints >= 1 &&
-        request.resource.data.createdBy == request.auth.uid &&
-        request.resource.data.createdAt is timestamp && request.resource.data.createdAt <= request.time &&
-        request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+        isValidExamDoc(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow update: if isAdmin() && isValidId(examId) &&
-        request.resource.data.createdBy == resource.data.createdBy &&
-        request.resource.data.updatedAt is timestamp && request.resource.data.updatedAt <= request.time;
+        isValidExamDoc(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isAdmin() && isValidId(examId);
 
       match /submissions/{subId} {
@@ -1949,18 +1987,21 @@ service cloud.firestore {
           (resource.data.userId == request.auth.uid || isAdmin());
         allow create: if isSignedIn() && isUserActiveForCommunity() &&
           isValidId(examId) && isValidId(subId) &&
-          request.resource.data.examId == examId &&
-          request.resource.data.userId == request.auth.uid &&
-          request.resource.data.answers is list && request.resource.data.answers.size() <= 60 &&
-          request.resource.data.totalScore is int && request.resource.data.totalScore >= 0 &&
-          request.resource.data.maxScore is int && request.resource.data.maxScore >= 1 &&
-          request.resource.data.percentage is int && request.resource.data.percentage >= 0 && request.resource.data.percentage <= 100 &&
-          request.resource.data.gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED'] &&
-          request.resource.data.submittedAt is timestamp && request.resource.data.submittedAt <= request.time;
+          exists(/databases/$(database)/documents/exams/$(examId)) &&
+          (get(/databases/$(database)/documents/exams/$(examId)).data.published == true || isAdmin()) &&
+          incoming().examId == examId &&
+          incoming().userId == request.auth.uid &&
+          incoming().answers is list && incoming().answers.size() <= 60 &&
+          isValidExamScoreBreakdown(incoming()) &&
+          incoming().maxScore == get(/databases/$(database)/documents/exams/$(examId)).data.totalPoints &&
+          incoming().gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED'] &&
+          incoming().submittedAt is timestamp && incoming().submittedAt <= request.time;
         allow update: if isAdmin() && isValidId(examId) && isValidId(subId) &&
-          request.resource.data.userId == resource.data.userId &&
-          request.resource.data.examId == resource.data.examId &&
-          request.resource.data.gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED', 'MANUAL_GRADED'];
+          incoming().userId == existing().userId &&
+          incoming().examId == existing().examId &&
+          isValidExamScoreBreakdown(incoming()) &&
+          incoming().gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED', 'MANUAL_GRADED'] &&
+          (!('gradedAt' in incoming()) || (incoming().gradedAt is timestamp && incoming().gradedAt <= request.time));
         allow delete: if isAdmin() && isValidId(examId) && isValidId(subId);
       }
     }
