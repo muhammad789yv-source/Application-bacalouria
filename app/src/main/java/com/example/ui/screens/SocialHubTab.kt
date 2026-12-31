@@ -67,8 +67,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,17 +113,25 @@ import com.example.data.UserRole
 import com.example.data.UsernameRecord
 import com.example.data.VerificationPlanOption
 import com.example.data.VerificationRequest
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.ui.draw.shadow
 import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.GlowingActionCircle
+import com.example.ui.components.GlowingFilterChip
 import com.example.ui.components.PremiumAnimatedGradientBox
 import com.example.ui.components.PremiumNameRow
 import com.example.ui.components.PremiumStylePickerDialog
 import com.example.ui.components.VerificationPaymentDialog
 import com.example.ui.components.VerifiedStarBadge
 import com.example.ui.components.formatArabicRelativeTime
+import com.example.ui.components.glowAura
+import com.example.ui.theme.HeroGradientEnd
+import com.example.ui.theme.HeroGradientMid
+import com.example.ui.theme.HeroGradientStart
 
-private val WhatsAppEmerald = Color(0xFF0F766E)
+private val WhatsAppEmerald = Color(0xFF00A896)
 private val WhatsAppTeal = Color(0xFF0D9488)
-private val ChannelViolet = Color(0xFF6366F1)
+private val ChannelViolet = Color(0xFF5B4CFF)
 
 @Composable
 fun SocialHubTab(
@@ -132,6 +143,7 @@ fun SocialHubTab(
     blobRepository: FileBlobRepository?,
     autoDownloadMedia: Boolean = true,
     onOpenSettings: (() -> Unit)? = null,
+    onOpenGlobalSpamBot: () -> Unit = {},
     myDirectory: DirectoryUser?,
     directoryState: UiState<List<DirectoryUser>>,
     blockedUsersState: UiState<List<UserBlock>>,
@@ -235,6 +247,7 @@ fun SocialHubTab(
     var friendCodeInput by remember { mutableStateOf("") }
     var usernameSearchInput by remember { mutableStateOf("") }
     var directorySearch by remember { mutableStateOf("") }
+    var hubSearchQuery by remember { mutableStateOf("") }
     var adminSearchQuery by remember { mutableStateOf("") }
     var pendingDeleteSpace by remember { mutableStateOf<SocialSpace?>(null) }
 
@@ -300,6 +313,44 @@ fun SocialHubTab(
     val myTheme = myDirectory?.effectiveTheme ?: PremiumThemePreset.ROYAL_GOLD
     val myEmoji = myDirectory?.effectiveStatusEmoji.orEmpty().ifBlank { if (isMeOwner) "👑" else if (isMeVerified) "⭐" else "" }
 
+    val normalizedHubQuery = hubSearchQuery.trim()
+    val visibleDirectChats = remember(directChats, normalizedHubQuery, currentUserId) {
+        if (normalizedHubQuery.isEmpty()) directChats
+        else directChats.filter {
+            it.otherName(currentUserId).contains(normalizedHubQuery, ignoreCase = true) ||
+                it.lastMessageText.contains(normalizedHubQuery, ignoreCase = true) ||
+                it.otherTrack(currentUserId).contains(normalizedHubQuery, ignoreCase = true)
+        }
+    }
+    val spacesToShow = remember(subFilter, mySpaces, myGroups, myChannels, normalizedHubQuery) {
+        val base = when (subFilter) {
+            0 -> mySpaces
+            2 -> myGroups
+            3 -> myChannels
+            else -> emptyList()
+        }
+        if (normalizedHubQuery.isEmpty()) base
+        else base.filter {
+            it.name.contains(normalizedHubQuery, ignoreCase = true) ||
+                it.username.contains(normalizedHubQuery, ignoreCase = true) ||
+                it.description.contains(normalizedHubQuery, ignoreCase = true) ||
+                it.lastMessageText.contains(normalizedHubQuery, ignoreCase = true)
+        }
+    }
+    val filteredDiscover = remember(discoverSpaces, subFilter, normalizedHubQuery) {
+        val base = when (subFilter) {
+            2 -> discoverSpaces.filter { it.isGroup }
+            3 -> discoverSpaces.filter { it.isChannel }
+            else -> discoverSpaces
+        }
+        if (normalizedHubQuery.isEmpty()) base
+        else base.filter {
+            it.name.contains(normalizedHubQuery, ignoreCase = true) ||
+                it.username.contains(normalizedHubQuery, ignoreCase = true) ||
+                it.subject.contains(normalizedHubQuery, ignoreCase = true)
+        }
+    }
+
     LaunchedEffect(mySpaces, publicSpaces, allAdminSpaces) {
         val uniqueSpaces = (mySpaces + publicSpaces + allAdminSpaces).distinctBy { it.id }
         val expiredNeedingFlag = uniqueSpaces.filter {
@@ -325,46 +376,183 @@ fun SocialHubTab(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 100.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 104.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Telegram-style quick actions bar
+            // Aurora Telegram-style Quick Action & Live Search Header
             item(key = "social_quick_actions") {
-                Row(
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.Transparent,
+                    shadowElevation = 6.dp,
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    SocialQuickActionPill(
-                        label = "جروب / قناة",
-                        icon = Icons.Filled.GroupAdd,
-                        color = WhatsAppEmerald,
-                        modifier = Modifier.weight(1f).testTag("social_create_space_btn"),
-                        onClick = {
-                            createInitialKind = SocialConstants.KIND_GROUP
-                            showCreateDialog = true
-                        },
-                    )
-                    SocialQuickActionPill(
-                        label = "انضمام برابط",
-                        icon = Icons.Filled.Link,
-                        color = ChannelViolet,
-                        modifier = Modifier.weight(1f).testTag("social_join_invite_btn"),
-                        onClick = {
-                            onClearInviteLookup()
-                            showJoinDialog = true
-                        },
-                    )
-                    SocialQuickActionPill(
-                        label = "إضافة / @بحث",
-                        icon = Icons.Filled.PersonAdd,
-                        color = Color(0xFF0284C7),
-                        modifier = Modifier.weight(1f).testTag("social_add_friend_btn"),
-                        onClick = {
-                            onClearFriendLookup()
-                            onClearUsernameLookup()
-                            showAddFriendDialog = true
-                        },
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(HeroGradientStart, HeroGradientMid, HeroGradientEnd),
+                                ),
+                            )
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column {
+                                Text(
+                                    text = "القنوات والجروبات",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    text = "${directChats.size} محادثة • ${myGroups.size} جروب • ${myChannels.size} قناة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                GlowingActionCircle(
+                                    icon = Icons.Filled.GroupAdd,
+                                    contentDescription = "إنشاء جروب أو قناة",
+                                    accent = Color(0xFF4DF0D4),
+                                    onClick = {
+                                        createInitialKind = SocialConstants.KIND_GROUP
+                                        showCreateDialog = true
+                                    },
+                                    modifier = Modifier.testTag("social_create_space_btn"),
+                                )
+                                GlowingActionCircle(
+                                    icon = Icons.Filled.Link,
+                                    contentDescription = "انضمام برابط",
+                                    accent = Color(0xFFA29BFE),
+                                    onClick = {
+                                        onClearInviteLookup()
+                                        showJoinDialog = true
+                                    },
+                                    modifier = Modifier.testTag("social_join_invite_btn"),
+                                )
+                                GlowingActionCircle(
+                                    icon = Icons.Filled.PersonAdd,
+                                    contentDescription = "إضافة صديق أو بحث باليوزرنيم",
+                                    accent = Color(0xFF38BDF8),
+                                    onClick = {
+                                        onClearFriendLookup()
+                                        onClearUsernameLookup()
+                                        showAddFriendDialog = true
+                                    },
+                                    modifier = Modifier.testTag("social_add_friend_btn"),
+                                )
+                            }
+                        }
+
+                        // Inline live search bar
+                        OutlinedTextField(
+                            value = hubSearchQuery,
+                            onValueChange = { hubSearchQuery = it },
+                            placeholder = {
+                                Text(
+                                    "ابحث في المحادثات، الجروبات، أو @القنوات...",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = Color.White.copy(alpha = 0.9f)) },
+                            trailingIcon = if (hubSearchQuery.isNotBlank()) {
+                                {
+                                    IconButton(onClick = { hubSearchQuery = "" }) {
+                                        Icon(Icons.Filled.Close, contentDescription = "مسح البحث", tint = Color.White)
+                                    }
+                                }
+                            } else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = Color.White.copy(alpha = 0.55f),
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                focusedContainerColor = Color.White.copy(alpha = 0.16f),
+                                unfocusedContainerColor = Color.White.copy(alpha = 0.13f),
+                                cursorColor = Color.White,
+                            ),
+                            modifier = Modifier.fillMaxWidth().testTag("social_hub_search_input"),
+                        )
+                    }
+                }
+            }
+
+            // Pinned Global Private Chat with «بوت سبام 🤖» for EVERYONE
+            item(key = "pinned_global_spambot_chat") {
+                Surface(
+                    onClick = onOpenGlobalSpamBot,
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 4.dp,
+                    border = BorderStroke(1.4.dp, Color(0xFF0284C7).copy(alpha = 0.48f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .shadow(8.dp, RoundedCornerShape(22.dp), ambientColor = Color(0xFF0284C7).copy(alpha = 0.35f), spotColor = Color(0xFF5B4CFF).copy(alpha = 0.3f))
+                        .testTag("open_global_spambot_card"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .glowAura(Color(0xFF0284C7), alpha = 0.45f, radiusMultiplier = 0.72f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Brush.linearGradient(listOf(Color(0xFF0284C7), Color(0xFF5B4CFF)))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = "بوت سبام 🤖",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Icon(Icons.Filled.Verified, contentDescription = "موثّق", tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                                Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFF0284C7).copy(alpha = 0.14f)) {
+                                    Text(
+                                        text = "مثبّت",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF0284C7),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "محادثة خاصة للجميع • فحص سبام، استرجاع الحسابات والبلاغات",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF10B981)),
+                        )
+                    }
                 }
             }
 
@@ -482,7 +670,7 @@ fun SocialHubTab(
                 }
             }
 
-            // Sub-filter chips
+            // Glowing animated folder tabs
             item(key = "social_sub_filters") {
                 val filters = buildList {
                     add(Triple(0, "الكل", directChats.size + mySpaces.size))
@@ -490,22 +678,33 @@ fun SocialHubTab(
                     add(Triple(2, "جروبات", myGroups.size))
                     add(Triple(3, "قنوات", myChannels.size))
                     add(Triple(4, "الأصدقاء", acceptedFriends.size + incomingPending.size))
-                    if (isAdmin) add(Triple(5, "إدارة الكل", allAdminSpaces.size))
+                    if (isAdmin) add(Triple(5, "إدارة", allAdminSpaces.size))
                 }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filters) { (idx, title, count) ->
-                        FilterChip(
+                        val chipAccent = when (idx) {
+                            1 -> Color(0xFF0284C7)
+                            2 -> WhatsAppEmerald
+                            3 -> ChannelViolet
+                            4 -> Color(0xFFEC4899)
+                            5 -> Color(0xFFF59E0B)
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        val chipIcon = when (idx) {
+                            1 -> Icons.Filled.Forum
+                            2 -> Icons.Filled.Groups
+                            3 -> Icons.Filled.Campaign
+                            4 -> Icons.Filled.PersonAdd
+                            5 -> Icons.Filled.Shield
+                            else -> null
+                        }
+                        GlowingFilterChip(
+                            label = title,
                             selected = subFilter == idx,
+                            accent = chipAccent,
+                            icon = chipIcon,
+                            count = count,
                             onClick = { subFilter = idx },
-                            leadingIcon = if (idx == 5) {
-                                { Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                            } else null,
-                            label = {
-                                Text(
-                                    text = if (count > 0) "$title ($count)" else title,
-                                    fontWeight = if (subFilter == idx) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            },
                             modifier = Modifier.testTag("social_filter_$idx"),
                         )
                     }
@@ -544,7 +743,10 @@ fun SocialHubTab(
                                     Text("لا توجد طلبات توثيق أو دفع حالياً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 } else {
                                     allVerificationRequests.take(15).forEach { req ->
-                                        val receiptBmp = remember(req.receiptBase64) { decodeReceiptBitmap(req.receiptBase64) }
+                                        val receiptBmp by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = req.receiptBase64) {
+                                            value = if (req.receiptBase64.isNullOrBlank()) null
+                                            else withContext(Dispatchers.IO) { decodeReceiptBitmap(req.receiptBase64) }
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
                                             color = MaterialTheme.colorScheme.surface,
@@ -806,19 +1008,19 @@ fun SocialHubTab(
                 }
             }
 
-            // Direct chats
+            // Direct chats (filtered live by hubSearchQuery)
             if (subFilter == 0 || subFilter == 1) {
-                if (directChats.isNotEmpty()) {
+                if (visibleDirectChats.isNotEmpty()) {
                     item(key = "dm_header") {
                         Text(
-                            text = "المحادثات الخاصة",
+                            text = "المحادثات الخاصة (${visibleDirectChats.size})",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                     }
-                    items(directChats, key = { "dm_${it.id}" }) { chat ->
+                    items(visibleDirectChats, key = { "dm_${it.id}" }) { chat ->
                         DirectChatRowCard(
                             chat = chat,
                             myUid = currentUserId,
@@ -839,25 +1041,19 @@ fun SocialHubTab(
                 }
             }
 
-            // Groups & Channels joined by user
-            val spacesToShow = when (subFilter) {
-                0 -> mySpaces
-                2 -> myGroups
-                3 -> myChannels
-                else -> emptyList()
-            }
+            // Groups & Channels joined by user (filtered live by hubSearchQuery)
             if (subFilter in listOf(0, 2, 3)) {
                 if (spacesToShow.isNotEmpty()) {
                     item(key = "spaces_header") {
                         Text(
                             text = when (subFilter) {
-                                2 -> "جروباتي"
-                                3 -> "قنواتي"
-                                else -> "الجروبات والقنوات"
+                                2 -> "جروباتي (${spacesToShow.size})"
+                                3 -> "قنواتي (${spacesToShow.size})"
+                                else -> "الجروبات والقنوات (${spacesToShow.size})"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.padding(horizontal = 4.dp),
                         )
                     }
@@ -891,13 +1087,8 @@ fun SocialHubTab(
                 }
             }
 
-            // Discover public channels & groups
+            // Discover public channels & groups (filtered live)
             if (subFilter in listOf(0, 2, 3) && discoverSpaces.isNotEmpty()) {
-                val filteredDiscover = when (subFilter) {
-                    2 -> discoverSpaces.filter { it.isGroup }
-                    3 -> discoverSpaces.filter { it.isChannel }
-                    else -> discoverSpaces
-                }
                 if (filteredDiscover.isNotEmpty()) {
                     item(key = "discover_header") {
                         Text(
@@ -1521,28 +1712,54 @@ private fun DirectChatRowCard(
     val preview = if (isBlocked) "مستخدم محظور" else chat.lastMessageText.ifBlank { "اضغط لبدء المحادثة الخاصة…" }
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, if (isBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 2.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
         modifier = Modifier.fillMaxWidth().testTag("dm_row_${chat.id}"),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            AuthorAvatarCircle(name = name, size = 48.dp)
+            Box(
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            if (isBlocked) listOf(MaterialTheme.colorScheme.error.copy(alpha = 0.5f), MaterialTheme.colorScheme.error.copy(alpha = 0.25f))
+                            else listOf(ChannelViolet.copy(alpha = 0.7f), WhatsAppEmerald.copy(alpha = 0.7f)),
+                        ),
+                    )
+                    .padding(2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AuthorAvatarCircle(name = name, size = 48.dp)
+            }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                     Text(
                         text = chat.lastMessageAt?.let { formatArabicRelativeTime(it) }.orEmpty(),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
                 Text(
@@ -1552,7 +1769,20 @@ private fun DirectChatRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text("محادثة خاصة • $track", style = MaterialTheme.typography.labelSmall, color = WhatsAppEmerald)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = WhatsAppEmerald.copy(alpha = 0.12f),
+                    ) {
+                        Text(
+                            text = if (track.isNotBlank()) "خاص • $track" else "محادثة خاصة",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WhatsAppEmerald,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -1567,54 +1797,68 @@ private fun SocialSpaceRowCard(
     onJoin: () -> Unit,
 ) {
     val isExpired = space.isSubscriptionExpired()
-    val accent = if (space.suspended || isExpired) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelViolet else WhatsAppTeal
+    val isVerified = space.isVerifiedActive()
+    val accent = when {
+        space.suspended || isExpired -> MaterialTheme.colorScheme.error
+        space.isChannel -> ChannelViolet
+        else -> WhatsAppEmerald
+    }
+    val avatarGradient = when {
+        space.suspended || isExpired -> listOf(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.error.copy(alpha = 0.7f))
+        space.isChannel -> listOf(Color(0xFF4F46E5), Color(0xFF8B5CF6))
+        else -> listOf(Color(0xFF00A896), Color(0xFF06B6D4))
+    }
     Surface(
         onClick = onOpen,
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(if (space.isVerifiedActive()) 1.5.dp else 1.dp, if (space.isVerifiedActive()) Color(0xFF0284C7).copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = if (isVerified) 4.dp else 2.dp,
+        border = BorderStroke(
+            width = if (isVerified) 1.5.dp else 1.dp,
+            color = if (isVerified) Color(0xFF0284C7).copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+        ),
         modifier = Modifier.fillMaxWidth().testTag("space_row_${space.id}"),
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(accent, accent.copy(alpha = 0.7f)))),
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Brush.linearGradient(avatarGradient)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (space.isChannel) Icons.Filled.Campaign else Icons.Filled.Groups,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(25.dp),
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PremiumNameRow(
                         name = space.name,
-                        isVerified = space.isVerifiedActive(),
-                        statusEmoji = if (space.isVerifiedActive()) space.verifiedEmoji else "",
+                        isVerified = isVerified,
+                        statusEmoji = if (isVerified) space.verifiedEmoji else "",
                         badgeSize = 15.dp,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Surface(shape = RoundedCornerShape(6.dp), color = accent.copy(alpha = 0.14f)) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = accent.copy(alpha = 0.13f)) {
                         Text(
                             text = when {
-                                isExpired -> "منتهي • محظور"
+                                isExpired -> "منتهي"
                                 space.suspended -> "موقوف"
                                 space.isChannel -> "قناة"
                                 else -> "جروب"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = accent,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                         )
                     }
                 }
@@ -1632,26 +1876,34 @@ private fun SocialSpaceRowCard(
                 Text(
                     text = buildString {
                         append("${space.memberCount} عضو")
-                        if (space.isVerifiedActive() && space.remainingVerificationDays() > 0) {
+                        if (isVerified && space.remainingVerificationDays() > 0) {
                             append(" • موثّق (${space.remainingVerificationDays()}ي)")
                         }
                         if (space.username.isNotBlank()) append(" • @${space.username}")
-                        else append(" • كود: ${space.inviteCode}")
+                        else append(" • ${space.inviteCode}")
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = accent,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
             if (isMember) {
-                IconButton(onClick = onShareInvite) {
-                    Icon(Icons.Filled.Share, contentDescription = "مشاركة رابط الدعوة", tint = accent, modifier = Modifier.size(20.dp))
+                Surface(
+                    onClick = onShareInvite,
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.11f),
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Share, contentDescription = "مشاركة رابط الدعوة", tint = accent, modifier = Modifier.size(19.dp))
+                    }
                 }
             } else {
                 Button(
                     onClick = onJoin,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = accent),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                     modifier = Modifier.height(48.dp),
                 ) { Text("انضم", fontWeight = FontWeight.Bold) }
             }

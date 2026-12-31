@@ -110,6 +110,52 @@ suspend fun encodeQuestionHeaderImage(context: Context, uri: Uri): Result<String
     }
 }
 
+/**
+ * Compact JPEG Base64 encoder for MCQ choice images, exam question photos, and student essay uploads.
+ * Keeps individual images small (~60–90 KB decoded) so multi-image exams stay well below Firestore's 1 MiB limit.
+ */
+suspend fun encodeCompactExamImage(
+    context: Context,
+    uri: Uri,
+    maxDimension: Int = 720,
+    maxBytes: Int = 85_000,
+): Result<String> = withContext(Dispatchers.IO) {
+    runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            error("تعذّر قراءة الصورة المختارة.")
+        }
+        var sample = 1
+        while (bounds.outWidth / sample > maxDimension * 2 || bounds.outHeight / sample > maxDimension * 2) {
+            sample *= 2
+        }
+        val decoded = context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+        } ?: error("تعذّر فتح ملف الصورة.")
+
+        var current = scaleBitmapToFit(decoded, maxDimension)
+        var quality = 72
+        var bytes = compressJpeg(current, quality)
+        while (bytes.size > maxBytes) {
+            when {
+                quality > 34 -> {
+                    quality -= 12
+                    bytes = compressJpeg(current, quality)
+                }
+                maxOf(current.width, current.height) > 320 -> {
+                    current = scaleBitmapToFit(current, (maxOf(current.width, current.height) * 3) / 4)
+                    bytes = compressJpeg(current, quality)
+                }
+                else -> error("حجم الصورة كبير جداً، اختر صورة أصغر.")
+            }
+        }
+        Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+}
+
 private fun scaleBitmapToFit(source: Bitmap, maxDimension: Int): Bitmap {
     val longest = maxOf(source.width, source.height)
     if (longest <= maxDimension) return source

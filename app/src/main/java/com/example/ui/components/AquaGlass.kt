@@ -159,23 +159,10 @@ fun rememberAquaGlassColors(): AquaGlassColors {
 fun AquaAmbientBackdrop(
     colors: AquaGlassColors,
     modifier: Modifier = Modifier,
-    animated: Boolean = true,
+    animated: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val transition = rememberInfiniteTransition(label = "aqua_ambient")
-    val drift by if (animated) {
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 16000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "aqua_drift",
-        )
-    } else {
-        remember { androidx.compose.runtime.mutableFloatStateOf(0.15f) }
-    }
+    val drift = 0.15f
 
     Box(
         modifier = modifier
@@ -441,16 +428,7 @@ fun AquaVerifiedBadge(
  */
 @Composable
 fun AquaHeroWaveOverlay(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "hero_wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "hero_wave_phase",
-    )
+    val phase = 0.35f
 
     Canvas(modifier = modifier) {
         val w = size.width

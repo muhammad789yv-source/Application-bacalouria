@@ -187,6 +187,7 @@ class ExamViewModel(
         essayTexts: Map<String, String>,
         elapsedSeconds: Int,
         autoGradeEssaysWithAi: Boolean = false,
+        essayImages: Map<String, String> = emptyMap(),
         onSubmitted: (StudentExamResult) -> Unit,
     ) {
         viewModelScope.launch {
@@ -199,13 +200,15 @@ class ExamViewModel(
                         if (q.isEssay) {
                             val qId = q.id.ifBlank { "q_${idx + 1}" }
                             val ans = essayTexts[qId].orEmpty()
-                            val res = aiRepository.gradeEssayAnswer(
-                                question = q.question,
-                                keyPoints = q.keyPoints,
-                                modelAnswer = q.modelAnswer,
-                                studentAnswer = ans,
-                            )
-                            res.getOrNull()?.let { aiGrades[qId] = it }
+                            if (ans.isNotBlank()) {
+                                val res = aiRepository.gradeEssayAnswer(
+                                    question = q.question,
+                                    keyPoints = q.keyPoints,
+                                    modelAnswer = q.modelAnswer,
+                                    studentAnswer = ans,
+                                )
+                                res.getOrNull()?.let { aiGrades[qId] = it }
+                            }
                         }
                     }
                     _isGradingAi.value = false
@@ -218,6 +221,7 @@ class ExamViewModel(
                     essayTexts = essayTexts,
                     elapsedSeconds = elapsedSeconds,
                     preGradedAiEssays = aiGrades,
+                    essayImages = essayImages,
                 ).onSuccess { result ->
                     val msg = when (result.statusEnum) {
                         ExamGradingStatus.PENDING_REVIEW -> "تم تسليم الامتحان! الاختياري اتصحّح والمقالي بانتظار المراجعة."

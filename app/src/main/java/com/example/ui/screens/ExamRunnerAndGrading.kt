@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -23,13 +24,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -52,6 +56,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +74,10 @@ import com.example.data.ExamQuestionType
 import com.example.data.ExamSubmission
 import com.example.data.UiState
 import com.example.data.VideoCourse
+import com.example.ui.components.QuestionHeaderImage
+import com.example.ui.components.encodeCompactExamImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun ExamRunnerDialog(
@@ -77,23 +85,45 @@ fun ExamRunnerDialog(
     isSubmitting: Boolean,
     isGradingAi: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (Map<String, Int>, Map<String, String>, Int, Boolean) -> Unit,
+    onSubmit: (Map<String, Int>, Map<String, String>, Map<String, String>, Int, Boolean) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val selectedOptions = remember(exam.id) { mutableStateMapOf<String, Int>() }
     val essayTexts = remember(exam.id) { mutableStateMapOf<String, String>() }
+    val essayImages = remember(exam.id) { mutableStateMapOf<String, String>() }
     val flaggedIds = remember(exam.id) { mutableStateMapOf<String, Boolean>() }
     var elapsedSec by remember(exam.id) { mutableIntStateOf(0) }
     var autoAiGrade by remember(exam.id) { mutableStateOf(false) }
     var confirmUnansweredCount by remember { mutableIntStateOf(0) }
+    var pendingEssayPhotoQId by remember(exam.id) { mutableStateOf<String?>(null) }
+    var encodingEssayQId by remember(exam.id) { mutableStateOf<String?>(null) }
+    var imagePickError by remember(exam.id) { mutableStateOf<String?>(null) }
     val totalLimitSec = (exam.timeLimitMinutes * 60).coerceAtLeast(60)
     val scrollState = rememberScrollState()
+
+    val essayImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        val targetQId = pendingEssayPhotoQId
+        pendingEssayPhotoQId = null
+        if (uri == null || targetQId.isNullOrBlank()) return@rememberLauncherForActivityResult
+        imagePickError = null
+        encodingEssayQId = targetQId
+        scope.launch {
+            encodeCompactExamImage(context, uri, maxDimension = 720, maxBytes = 85_000)
+                .onSuccess { b64 -> essayImages[targetQId] = b64 }
+                .onFailure { err -> imagePickError = err.message ?: "تعذر تجهيز الصورة." }
+            encodingEssayQId = null
+        }
+    }
 
     LaunchedEffect(exam.id) {
         while (elapsedSec < totalLimitSec) {
             delay(1000L)
             elapsedSec += 1
         }
-        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), elapsedSec, autoAiGrade)
+        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade)
     }
 
     val remaining = (totalLimitSec - elapsedSec).coerceAtLeast(0)
@@ -103,7 +133,11 @@ fun ExamRunnerDialog(
     val answeredCount = exam.questions.indices.count { idx ->
         val q = exam.questions[idx]
         val qId = q.id.ifBlank { "q_${idx + 1}" }
-        if (q.isEssay) !essayTexts[qId].isNullOrBlank() else selectedOptions.containsKey(qId)
+        if (q.isEssay) {
+            !essayTexts[qId].isNullOrBlank() || !essayImages[qId].isNullOrBlank()
+        } else {
+            selectedOptions.containsKey(qId)
+        }
     }
     val flaggedCount = flaggedIds.values.count { it }
 
@@ -123,7 +157,7 @@ fun ExamRunnerDialog(
                 Button(
                     onClick = {
                         confirmUnansweredCount = 0
-                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), elapsedSec, autoAiGrade)
+                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade)
                     },
                 ) { Text("تسليم الآن") }
             },
@@ -186,7 +220,11 @@ fun ExamRunnerDialog(
                 ) {
                     exam.questions.forEachIndexed { idx, q ->
                         val qId = q.id.ifBlank { "q_${idx + 1}" }
-                        val isAnswered = if (q.isEssay) !essayTexts[qId].isNullOrBlank() else selectedOptions.containsKey(qId)
+                        val isAnswered = if (q.isEssay) {
+                            !essayTexts[qId].isNullOrBlank() || !essayImages[qId].isNullOrBlank()
+                        } else {
+                            selectedOptions.containsKey(qId)
+                        }
                         val isFlagged = flaggedIds[qId] == true
                         val pillColor = when {
                             isFlagged -> Color(0xFFD97706).copy(alpha = 0.22f)
@@ -245,19 +283,96 @@ fun ExamRunnerDialog(
                                     )
                                 }
                             }
+                            if (q.imageBase64.isNotBlank() || q.imageUrl.isNotBlank()) {
+                                QuestionHeaderImage(
+                                    imageBase64 = q.imageBase64,
+                                    imageUrl = q.imageUrl,
+                                    maxHeight = 190.dp,
+                                )
+                            }
                             if (q.isEssay) {
                                 OutlinedTextField(
                                     value = essayTexts[qId].orEmpty(),
                                     onValueChange = { essayTexts[qId] = it },
-                                    label = { Text("إجابتك المقالية") },
+                                    label = { Text("إجابتك المقالية (أو ارفع صورة بالأسفل)") },
                                     minLines = 3,
                                     maxLines = 6,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                                val attachedPhoto = essayImages[qId].orEmpty()
+                                val isEncodingThis = encodingEssayQId == qId
+                                if (attachedPhoto.isNotBlank()) {
+                                    QuestionHeaderImage(
+                                        imageBase64 = attachedPhoto,
+                                        maxHeight = 180.dp,
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        OutlinedButton(
+                                            enabled = !isEncodingThis,
+                                            onClick = {
+                                                pendingEssayPhotoQId = qId
+                                                essayImagePicker.launch(
+                                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("تغيير الصورة", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        TextButton(
+                                            enabled = !isEncodingThis,
+                                            onClick = { essayImages.remove(qId) },
+                                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        ) {
+                                            Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف صورة الإجابة", modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("حذف", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        enabled = encodingEssayQId == null,
+                                        onClick = {
+                                            pendingEssayPhotoQId = qId
+                                            essayImagePicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                            )
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("exam_essay_upload_photo_$qId"),
+                                    ) {
+                                        if (isEncodingThis) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("جارٍ تجهيز الصورة...", style = MaterialTheme.typography.labelMedium)
+                                        } else {
+                                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("رفع صورة الإجابة (اختياري)", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                                if (imagePickError != null && pendingEssayPhotoQId == null && encodingEssayQId == null) {
+                                    Text(
+                                        text = imagePickError.orEmpty(),
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
                             } else {
                                 q.options.forEachIndexed { optIdx, optText ->
                                     val chosen = selectedOptions[qId] == optIdx
+                                    val optImg = q.optionImages.getOrNull(optIdx).orEmpty()
                                     Surface(
                                         onClick = { selectedOptions[qId] = optIdx },
                                         shape = RoundedCornerShape(10.dp),
@@ -268,12 +383,21 @@ fun ExamRunnerDialog(
                                         ),
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            RadioButton(selected = chosen, onClick = { selectedOptions[qId] = optIdx })
-                                            Text(optText, style = MaterialTheme.typography.bodySmall)
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                RadioButton(selected = chosen, onClick = { selectedOptions[qId] = optIdx })
+                                                Text(optText, style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            if (optImg.isNotBlank()) {
+                                                QuestionHeaderImage(
+                                                    imageBase64 = optImg,
+                                                    maxHeight = 120.dp,
+                                                    modifier = Modifier.padding(horizontal = 4.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -312,7 +436,7 @@ fun ExamRunnerDialog(
                     if (unanswered > 0) {
                         confirmUnansweredCount = unanswered
                     } else {
-                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), elapsedSec, autoAiGrade)
+                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade)
                     }
                 },
                 modifier = Modifier.testTag("exam_submit_button"),
@@ -337,6 +461,7 @@ fun ExamAnswerReviewDialog(
     exam: Exam,
     selectedOptions: Map<String, Int>,
     essayTexts: Map<String, String>,
+    essayImages: Map<String, String> = emptyMap(),
     scoreSummary: String,
     onDismiss: () -> Unit,
 ) {
@@ -363,10 +488,21 @@ fun ExamAnswerReviewDialog(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("${idx + 1}. ${q.question}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                            if (q.imageBase64.isNotBlank() || q.imageUrl.isNotBlank()) {
+                                QuestionHeaderImage(
+                                    imageBase64 = q.imageBase64,
+                                    imageUrl = q.imageUrl,
+                                    maxHeight = 140.dp,
+                                )
+                            }
                             if (q.isEssay) {
-                                Text("إجابتك: ${essayTexts[qId].orEmpty().ifBlank { "(بدون إجابة)" }}", style = MaterialTheme.typography.labelSmall)
+                                val eImg = essayImages[qId].orEmpty()
+                                Text("إجابتك: ${essayTexts[qId].orEmpty().ifBlank { if (eImg.isNotBlank()) "(إجابة مرفقة كصورة)" else "(بدون إجابة)" }}", style = MaterialTheme.typography.labelSmall)
+                                if (eImg.isNotBlank()) {
+                                    QuestionHeaderImage(imageBase64 = eImg, maxHeight = 160.dp)
+                                }
                                 if (q.modelAnswer.isNotBlank()) {
                                     Text(
                                         "الإجابة النموذجية: ${q.modelAnswer}",
@@ -380,14 +516,22 @@ fun ExamAnswerReviewDialog(
                                 val isRight = chosen == q.correctIndex
                                 val chosenText = q.options.getOrNull(chosen) ?: "(لم تختر)"
                                 val rightText = q.options.getOrNull(q.correctIndex).orEmpty()
+                                val chosenImg = q.optionImages.getOrNull(chosen).orEmpty()
+                                val rightImg = q.optionImages.getOrNull(q.correctIndex).orEmpty()
                                 Text(
                                     text = "إجابتك: $chosenText ${if (isRight) "✓" else "✕"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isRight) Color(0xFF047857) else MaterialTheme.colorScheme.error,
                                     fontWeight = FontWeight.SemiBold,
                                 )
-                                if (!isRight && rightText.isNotBlank()) {
+                                if (chosenImg.isNotBlank()) {
+                                    QuestionHeaderImage(imageBase64 = chosenImg, maxHeight = 100.dp)
+                                }
+                                if (!isRight && (rightText.isNotBlank() || rightImg.isNotBlank())) {
                                     Text("الصحيحة: $rightText", style = MaterialTheme.typography.labelSmall, color = Color(0xFF047857))
+                                    if (rightImg.isNotBlank()) {
+                                        QuestionHeaderImage(imageBase64 = rightImg, maxHeight = 100.dp)
+                                    }
                                 }
                                 if (q.explanation.isNotBlank()) {
                                     Text("التفسير: ${q.explanation}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -599,6 +743,8 @@ fun ExamEditorDialog(
         }
     }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var qDraftText by remember { mutableStateOf("") }
     var qDraftEssay by remember { mutableStateOf(false) }
     var qDraftOpt0 by remember { mutableStateOf("") }
@@ -608,6 +754,38 @@ fun ExamEditorDialog(
     var qDraftCorrect by remember { mutableIntStateOf(0) }
     var qDraftModelAns by remember { mutableStateOf("") }
     var qDraftPoints by remember { mutableStateOf("2") }
+    var qDraftImageBase64 by remember { mutableStateOf("") }
+    val qDraftOptImages = remember { mutableStateListOf("", "", "", "") }
+    var pendingPickTarget by remember { mutableStateOf<String?>(null) }
+    var isEncodingDraftImage by remember { mutableStateOf(false) }
+    var draftImageError by remember { mutableStateOf<String?>(null) }
+    var saveSizeWarning by remember { mutableStateOf<String?>(null) }
+
+    val draftImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        val target = pendingPickTarget
+        pendingPickTarget = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        draftImageError = null
+        isEncodingDraftImage = true
+        val maxDim = if (target == "question") 720 else 560
+        val maxB = if (target == "question") 85_000 else 55_000
+        scope.launch {
+            encodeCompactExamImage(context, uri, maxDimension = maxDim, maxBytes = maxB)
+                .onSuccess { b64 ->
+                    when (target) {
+                        "question" -> qDraftImageBase64 = b64
+                        else -> {
+                            val idx = target.removePrefix("opt_").toIntOrNull()
+                            if (idx != null && idx in 0..3) qDraftOptImages[idx] = b64
+                        }
+                    }
+                }
+                .onFailure { err -> draftImageError = err.message ?: "تعذر تجهيز الصورة." }
+            isEncodingDraftImage = false
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
@@ -707,8 +885,13 @@ fun ExamEditorDialog(
                             modifier = Modifier.padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val hasAnyImg = q.imageBase64.isNotBlank() || q.imageUrl.isNotBlank() || q.optionImages.any { it.isNotBlank() }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("${idx + 1}. [${q.typeEnum.labelAr}] ${q.question}", style = MaterialTheme.typography.bodySmall, maxLines = 2)
+                                Text(
+                                    text = "${idx + 1}. [${q.typeEnum.labelAr}] ${q.question}" + if (hasAnyImg) " 📷" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 2,
+                                )
                                 Text("${q.points} درجة", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = { questions.removeAt(idx) }) {
@@ -731,6 +914,55 @@ fun ExamEditorDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // Question image picker
+                if (qDraftImageBase64.isNotBlank()) {
+                    QuestionHeaderImage(imageBase64 = qDraftImageBase64, maxHeight = 140.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !isEncodingDraftImage,
+                            onClick = {
+                                pendingPickTarget = "question"
+                                draftImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("تغيير صورة السؤال", style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(
+                            onClick = { qDraftImageBase64 = "" },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف صورة السؤال", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إزالة", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = !isEncodingDraftImage,
+                        onClick = {
+                            pendingPickTarget = "question"
+                            draftImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("exam_editor_pick_question_image"),
+                    ) {
+                        if (isEncodingDraftImage) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text("جارٍ ضغط الصورة...", style = MaterialTheme.typography.labelSmall)
+                        } else {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("إرفاق صورة للسؤال (اختياري)", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                if (draftImageError != null) {
+                    Text(draftImageError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                }
                 if (qDraftEssay) {
                     OutlinedTextField(
                         value = qDraftModelAns,
@@ -747,16 +979,53 @@ fun ExamEditorDialog(
                         2 to (qDraftOpt2 to { v: String -> qDraftOpt2 = v }),
                         3 to (qDraftOpt3 to { v: String -> qDraftOpt3 = v }),
                     ).forEach { (i, pair) ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = qDraftCorrect == i, onClick = { qDraftCorrect = i })
-                            OutlinedTextField(
-                                value = pair.first,
-                                onValueChange = pair.second,
-                                label = { Text("اختيار ${i + 1}") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f),
-                            )
+                        val optImg = qDraftOptImages[i]
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(selected = qDraftCorrect == i, onClick = { qDraftCorrect = i })
+                                OutlinedTextField(
+                                    value = pair.first,
+                                    onValueChange = pair.second,
+                                    label = { Text("اختيار ${i + 1}") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    enabled = !isEncodingDraftImage,
+                                    onClick = {
+                                        pendingPickTarget = "opt_$i"
+                                        draftImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    modifier = Modifier.testTag("exam_editor_pick_opt_image_$i"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AddPhotoAlternate,
+                                        contentDescription = "إرفاق صورة للاختيار ${i + 1}",
+                                        tint = if (optImg.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (optImg.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 40.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    QuestionHeaderImage(
+                                        imageBase64 = optImg,
+                                        maxHeight = 84.dp,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = { qDraftOptImages[i] = "" }) {
+                                        Icon(
+                                            Icons.Filled.DeleteOutline,
+                                            contentDescription = "حذف صورة الاختيار ${i + 1}",
+                                            tint = MaterialTheme.colorScheme.error,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -771,19 +1040,44 @@ fun ExamEditorDialog(
                         modifier = Modifier.width(90.dp),
                     )
                     FilledTonalButton(
+                        enabled = !isEncodingDraftImage,
                         onClick = {
                             if (qDraftText.isBlank()) return@FilledTonalButton
-                            val opts = listOf(qDraftOpt0, qDraftOpt1, qDraftOpt2, qDraftOpt3).map { it.trim() }.filter { it.isNotBlank() }
-                            if (!qDraftEssay && opts.size < 2) return@FilledTonalButton
+                            val rawTexts = listOf(qDraftOpt0, qDraftOpt1, qDraftOpt2, qDraftOpt3)
+                            val paired = rawTexts.mapIndexedNotNull { idx, txt ->
+                                val cleanTxt = txt.trim()
+                                val img = qDraftOptImages[idx]
+                                if (cleanTxt.isNotBlank() || img.isNotBlank()) {
+                                    (cleanTxt.ifBlank { "صورة ${idx + 1}" }) to img
+                                } else null
+                            }
+                            if (!qDraftEssay && paired.size < 2) return@FilledTonalButton
+                            val finalOpts = if (qDraftEssay) emptyList() else paired.map { it.first }
+                            val finalOptImgs = if (qDraftEssay) emptyList() else paired.map { it.second }
+                            val remappedCorrect = if (qDraftEssay) {
+                                0
+                            } else {
+                                val rawCorrectIdx = qDraftCorrect.coerceIn(0, 3)
+                                var mapped = 0
+                                var seen = 0
+                                rawTexts.forEachIndexed { idx, txt ->
+                                    val present = txt.trim().isNotBlank() || qDraftOptImages[idx].isNotBlank()
+                                    if (idx == rawCorrectIdx && present) mapped = seen
+                                    if (present) seen += 1
+                                }
+                                mapped.coerceIn(0, (finalOpts.size - 1).coerceAtLeast(0))
+                            }
                             questions.add(
                                 ExamQuestion(
                                     id = "q_${questions.size + 1}_${System.currentTimeMillis() % 1000}",
                                     type = if (qDraftEssay) ExamQuestionType.ESSAY.key else ExamQuestionType.MCQ.key,
                                     question = qDraftText.trim(),
-                                    options = if (qDraftEssay) emptyList() else opts,
-                                    correctIndex = if (qDraftEssay) 0 else qDraftCorrect.coerceIn(0, (opts.size - 1).coerceAtLeast(0)),
+                                    options = finalOpts,
+                                    correctIndex = remappedCorrect,
                                     modelAnswer = qDraftModelAns.trim(),
                                     points = (qDraftPoints.toIntOrNull() ?: 1).coerceIn(1, 100),
+                                    imageBase64 = qDraftImageBase64,
+                                    optionImages = if (finalOptImgs.any { it.isNotBlank() }) finalOptImgs else emptyList(),
                                 ),
                             )
                             qDraftText = ""
@@ -792,6 +1086,9 @@ fun ExamEditorDialog(
                             qDraftOpt2 = ""
                             qDraftOpt3 = ""
                             qDraftModelAns = ""
+                            qDraftImageBase64 = ""
+                            for (i in 0..3) qDraftOptImages[i] = ""
+                            saveSizeWarning = null
                         },
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -799,12 +1096,27 @@ fun ExamEditorDialog(
                         Text("إضافة السؤال")
                     }
                 }
+                if (saveSizeWarning != null) {
+                    Text(
+                        text = saveSizeWarning.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                enabled = !isSaving && title.trim().length >= 2 && questions.isNotEmpty(),
+                enabled = !isSaving && !isEncodingDraftImage && title.trim().length >= 2 && questions.isNotEmpty(),
                 onClick = {
+                    val approxImageChars = questions.sumOf { q ->
+                        q.imageBase64.length + q.optionImages.sumOf { it.length }
+                    }
+                    if (approxImageChars > 780_000) {
+                        saveSizeWarning = "مجموع حجم الصور في الامتحان كبير جداً للحفظ السحابي. قلّل عدد الصور أو استبدلها بصور أصغر."
+                        return@Button
+                    }
+                    saveSizeWarning = null
                     val cTitle = courses.firstOrNull { it.id == selectedCourseId }?.title.orEmpty()
                     onSave(
                         title.trim(),
@@ -871,8 +1183,29 @@ fun ExamSubmissionsGradingDialog(
                         ) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("${idx + 1}. ${ans.questionText}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                if (ans.questionImageBase64.isNotBlank()) {
+                                    QuestionHeaderImage(
+                                        imageBase64 = ans.questionImageBase64,
+                                        maxHeight = 140.dp,
+                                    )
+                                }
                                 if (ans.isEssay) {
-                                    Text("إجابة الطالب: ${ans.essayText.ifBlank { "(فارغة)" }}", style = MaterialTheme.typography.bodySmall)
+                                    Text(
+                                        "إجابة الطالب: ${ans.essayText.ifBlank { if (ans.essayImageBase64.isNotBlank()) "(إجابة مرفقة كصورة)" else "(فارغة)" }}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    if (ans.essayImageBase64.isNotBlank()) {
+                                        Text(
+                                            "صورة إجابة الطالب (اضغط للتكبير):",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        QuestionHeaderImage(
+                                            imageBase64 = ans.essayImageBase64,
+                                            maxHeight = 200.dp,
+                                        )
+                                    }
                                     if (ans.modelAnswer.isNotBlank()) {
                                         Text("الإجابة النموذجية: ${ans.modelAnswer}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }

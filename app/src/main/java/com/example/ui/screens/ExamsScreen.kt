@@ -79,6 +79,14 @@ import com.example.data.UiState
 import com.example.data.VideoCourse
 import com.example.ui.viewmodel.ExamViewModel
 
+private data class ExamReviewSnapshot(
+    val exam: Exam,
+    val selectedOptions: Map<String, Int>,
+    val essayTexts: Map<String, String>,
+    val essayImages: Map<String, String>,
+    val scoreSummary: String,
+)
+
 @Composable
 fun ExamsScreen(
     viewModel: ExamViewModel,
@@ -103,7 +111,7 @@ fun ExamsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var courseFilterId by remember(initialCourseFilterId) { mutableStateOf(initialCourseFilterId) }
     var runningExam by remember { mutableStateOf<Exam?>(null) }
-    var reviewSnapshot by remember { mutableStateOf<Pair<Exam, Triple<Map<String, Int>, Map<String, String>, String>>?>(null) }
+    var reviewSnapshot by remember { mutableStateOf<ExamReviewSnapshot?>(null) }
     var editingExam by remember { mutableStateOf<Exam?>(null) }
     var showCreateEditor by remember { mutableStateOf(false) }
     var prefillQuestions by remember { mutableStateOf<List<ExamQuestion>>(emptyList()) }
@@ -389,21 +397,24 @@ fun ExamsScreen(
             isSubmitting = isSaving,
             isGradingAi = isGradingAi,
             onDismiss = { runningExam = null },
-            onSubmit = { selectedOpts, essays, elapsedSec, autoAi ->
+            onSubmit = { selectedOpts, essays, essayImgs, elapsedSec, autoAi ->
                 viewModel.submitExam(
                     exam = exam,
                     userName = currentUserName,
                     studentTrack = currentUserTrack,
                     selectedOptions = selectedOpts,
                     essayTexts = essays,
+                    essayImages = essayImgs,
                     elapsedSeconds = elapsedSec,
                     autoGradeEssaysWithAi = autoAi,
                     onSubmitted = { res ->
                         runningExam = null
-                        reviewSnapshot = exam to Triple(
-                            selectedOpts,
-                            essays,
-                            "درجتك: ${res.totalScore}/${res.maxScore} (${res.percentage}%) • ${res.statusEnum.labelAr}",
+                        reviewSnapshot = ExamReviewSnapshot(
+                            exam = exam,
+                            selectedOptions = selectedOpts,
+                            essayTexts = essays,
+                            essayImages = essayImgs,
+                            scoreSummary = "درجتك: ${res.totalScore}/${res.maxScore} (${res.percentage}%) • ${res.statusEnum.labelAr}",
                         )
                     },
                 )
@@ -411,12 +422,13 @@ fun ExamsScreen(
         )
     }
 
-    reviewSnapshot?.let { (revExam, data) ->
+    reviewSnapshot?.let { snap ->
         ExamAnswerReviewDialog(
-            exam = revExam,
-            selectedOptions = data.first,
-            essayTexts = data.second,
-            scoreSummary = data.third,
+            exam = snap.exam,
+            selectedOptions = snap.selectedOptions,
+            essayTexts = snap.essayTexts,
+            essayImages = snap.essayImages,
+            scoreSummary = snap.scoreSummary,
             onDismiss = { reviewSnapshot = null },
         )
     }

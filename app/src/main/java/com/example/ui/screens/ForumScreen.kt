@@ -128,7 +128,7 @@ fun ForumScreen(
 ) {
     val hasSocial = socialContent != null
     var selectedTab by remember(hasSocial) {
-        mutableIntStateOf(if (hasSocial && openSocialInitially) 0 else if (hasSocial) 0 else 1)
+        mutableIntStateOf(if (hasSocial && openSocialInitially) 0 else 1)
     }
     LaunchedEffect(openSocialInitially, hasSocial) {
         if (hasSocial && openSocialInitially) {
@@ -211,9 +211,9 @@ fun ForumScreen(
             // Compact entry strip to the verified Announcements broadcast channel
             Surface(
                 onClick = onOpenAnnouncements,
-                color = Color(0xFF0F766E).copy(alpha = 0.1f),
-                border = BorderStroke(1.dp, Color(0xFF0F766E).copy(alpha = 0.28f)),
-                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.1f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f)),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -226,7 +226,7 @@ fun ForumScreen(
                     Icon(
                         imageVector = Icons.Filled.Campaign,
                         contentDescription = null,
-                        tint = Color(0xFF0F766E),
+                        tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
@@ -259,7 +259,7 @@ fun ForumScreen(
                         Text(
                             text = "فتح",
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF0F766E),
+                            color = MaterialTheme.colorScheme.secondary,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -316,20 +316,20 @@ fun ForumScreen(
                             add(
                                 Triple(
                                     0,
-                                    if (pendingFriendRequestsCount > 0) "واتس ($pendingFriendRequestsCount)" else "واتس",
+                                    if (pendingFriendRequestsCount > 0) "القنوات ($pendingFriendRequestsCount)" else "القنوات",
                                     Icons.Filled.Chat,
                                 ),
                             )
                         }
                         add(Triple(1, "الغرف", Icons.Filled.Forum))
                         add(Triple(2, if (totalPostsCount > 0) "الأسئلة ($totalPostsCount)" else "الأسئلة", Icons.Filled.QuestionAnswer))
-                        add(Triple(3, if (pinnedPosts.isNotEmpty()) "المثبّت" else "المثبّت", Icons.Filled.PushPin))
+                        add(Triple(3, "المثبّت", Icons.Filled.PushPin))
                     }
                     tabItems.forEach { (idx, label, icon) ->
                         val active = selectedTab == idx
                         Surface(
                             onClick = { selectedTab = idx },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                             modifier = Modifier
                                 .weight(1f)

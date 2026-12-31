@@ -95,32 +95,27 @@ fun VerifiedStarBadge(
     statusEmoji: String = "",
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "verified_shimmer")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "phase",
-    )
-    val badgeColor = if (isOwner) {
-        if (phase < 0.5f) Color(0xFFF59E0B) else Color(0xFFFDE047)
-    } else {
-        if (phase < 0.5f) Color(0xFF38BDF8) else Color(0xFF818CF8)
-    }
+    val badgeColor = if (isOwner) Color(0xFFFBBF24) else Color(0xFF38BDF8)
+    val haloColor = if (isOwner) Color(0xFFF59E0B).copy(alpha = 0.22f) else Color(0xFF6366F1).copy(alpha = 0.22f)
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Icon(
-            imageVector = if (isOwner) Icons.Filled.AutoAwesome else Icons.Filled.Verified,
-            contentDescription = if (isOwner) "مالك موثّق رسمياً" else "حساب موثّق",
-            tint = badgeColor,
-            modifier = Modifier.size(size),
-        )
+        Box(
+            modifier = Modifier
+                .size(size + 4.dp)
+                .clip(CircleShape)
+                .background(haloColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (isOwner) Icons.Filled.AutoAwesome else Icons.Filled.Verified,
+                contentDescription = if (isOwner) "مالك موثّق رسمياً" else "حساب موثّق",
+                tint = badgeColor,
+                modifier = Modifier.size(size),
+            )
+        }
         if (statusEmoji.isNotBlank()) {
             Text(text = statusEmoji, fontSize = (size.value * 0.85f).sp)
         }
@@ -134,19 +129,25 @@ fun VerifiedStarBadge(
 fun PremiumAnimatedGradientBox(
     theme: PremiumThemePreset,
     cornerRadius: Dp = 26.dp,
+    animate: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val transition = rememberInfiniteTransition(label = "premium_aura")
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.283185f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "angle",
-    )
+    val angle = if (animate) {
+        val transition = rememberInfiniteTransition(label = "premium_aura")
+        val animVal by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 6.283185f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 8000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "angle",
+        )
+        animVal
+    } else {
+        0.9f
+    }
     val c1 = Color(theme.colorStartHex)
     val c2 = Color(theme.colorMidHex)
     val c3 = Color(theme.colorEndHex)

@@ -6,6 +6,13 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -22,8 +29,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
@@ -31,12 +45,14 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MenuBook
@@ -109,6 +125,10 @@ import com.example.data.UserRole
 import com.example.data.LiveMatchRepository
 import com.example.data.VideoRepository
 import com.example.ui.auth.signOutFromGoogle
+import com.example.ui.components.FloatingNavItem
+import com.example.ui.components.FloatingPillNavBar
+import com.example.ui.components.QuickToolEntry
+import com.example.ui.components.QuickToolsLauncherSheet
 import com.example.ui.screens.AiTutorScreen
 import com.example.ui.screens.AnnouncementsChannelScreen
 import com.example.ui.screens.BacklogScreen
@@ -129,6 +149,7 @@ import com.example.ui.screens.SavedItemsScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SocialHubTab
+import com.example.ui.screens.GlobalSpamBotChatOverlay
 import com.example.ui.screens.SupportCenterScreen
 import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VideosScreen
@@ -177,7 +198,8 @@ enum class AppTab(
     LIBRARY("library", "المكتبة", Icons.Filled.MenuBook, Icons.Outlined.MenuBook, "nav_library"),
     VIDEOS("videos", "الفيديوهات", Icons.Filled.PlayCircle, Icons.Outlined.PlayCircleOutline, "nav_videos"),
     SCHEDULE("schedule", "الجدول", Icons.Filled.Schedule, Icons.Outlined.Schedule, "nav_schedule"),
-    FORUM("forum", "المنتدى", Icons.Filled.Groups, Icons.Outlined.Groups, "nav_forum"),
+    GROUPS("groups", "الجروبات", Icons.Filled.Groups, Icons.Outlined.Groups, "nav_groups"),
+    FORUM("forum", "المنتدى", Icons.Filled.Forum, Icons.Outlined.Forum, "nav_forum"),
     COMPETITIONS("competitions", "المسابقات", Icons.Filled.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_competitions"),
     AI("ai", "الذكي", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
     FOCUS("focus", "التركيز", Icons.Filled.Timer, Icons.Outlined.Timer, "nav_focus"),
@@ -678,7 +700,7 @@ fun AppRoot(
     }
     LaunchedEffect(initialJoinCode) {
         if (!initialJoinCode.isNullOrBlank()) {
-            currentTab = AppTab.FORUM
+            currentTab = AppTab.GROUPS
         }
     }
     var showChallenges by remember { mutableStateOf(false) }
@@ -689,6 +711,8 @@ fun AppRoot(
     var showSupportCenter by remember { mutableStateOf(false) }
     var showAnnouncements by remember { mutableStateOf(false) }
     var showExams by remember { mutableStateOf(false) }
+    var showQuickToolsMenu by remember { mutableStateOf(false) }
+    var showGlobalSpamBot by remember { mutableStateOf(false) }
     var examsCourseFilterId by remember { mutableStateOf<String?>(null) }
     var showMyResults by remember { mutableStateOf(false) }
     var showLegalInfo by remember { mutableStateOf(false) }
@@ -981,6 +1005,7 @@ fun AppRoot(
             AppTab.LIBRARY,
             AppTab.VIDEOS,
             AppTab.SCHEDULE,
+            AppTab.GROUPS,
             AppTab.FORUM,
             AppTab.COMPETITIONS,
             AppTab.AI,
@@ -1006,7 +1031,19 @@ fun AppRoot(
     }
 
     val screenContent: @Composable () -> Unit = {
-        when (currentTab) {
+        AnimatedContent(
+            targetState = currentTab,
+            transitionSpec = {
+                val forward = targetState.ordinal >= initialState.ordinal
+                (fadeIn(animationSpec = tween(190)) + slideInHorizontally(animationSpec = tween(210)) { width ->
+                    if (forward) width / 18 else -width / 18
+                }) togetherWith (fadeOut(animationSpec = tween(150)) + slideOutHorizontally(animationSpec = tween(180)) { width ->
+                    if (forward) -width / 22 else width / 22
+                })
+            },
+            label = "app_tab_transition",
+        ) { activeTab ->
+            when (activeTab) {
             AppTab.HOME -> HomeDashboardScreen(
                 profileState = profileState,
                 lessonsState = lessonsState,
@@ -1400,7 +1437,7 @@ fun AppRoot(
                 onOpenAnnouncements = { showAnnouncements = true },
                 unreadAnnouncementsCount = unreadAnnouncementsCount,
                 pendingFriendRequestsCount = incomingFriendRequestsCount,
-                openSocialInitially = !initialJoinCode.isNullOrBlank(),
+                openSocialInitially = false,
                 onStartDirectChat = { uid, name, track ->
                     socialViewModel.startDirectChat(
                         myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
@@ -1409,6 +1446,7 @@ fun AppRoot(
                         otherName = name,
                         otherTrack = track,
                     )
+                    currentTab = AppTab.GROUPS
                 },
                 onAddFriend = { uid, name, track ->
                     socialViewModel.sendFriendRequest(
@@ -1419,156 +1457,30 @@ fun AppRoot(
                         toTrack = track,
                     )
                 },
-                socialContent = {
-                    val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
-                    val myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم"
-                    SocialHubTab(
-                        currentUserId = currentUserId,
-                        myName = myName,
-                        myTrack = myTrack,
-                        myRole = callerRole,
-                        isAdmin = isAdmin,
-                        blobRepository = fileBlobRepository,
-                        autoDownloadMedia = appSettings.autoDownloadForumMedia,
-                        onOpenSettings = { currentTab = AppTab.SETTINGS },
-                        myDirectory = myDirectory,
-                        directoryState = directoryState,
-                        blockedUsersState = blockedUsersState,
-                        friendRequestsState = friendRequestsState,
-                        directChatsState = directChatsState,
-                        mySpacesState = mySpacesState,
-                        publicChannelsState = publicChannelsState,
-                        allSpacesAdminState = allSpacesAdminState,
-                        activeDirectChat = activeDirectChat,
-                        activeDirectMessagesState = activeDirectMessagesState,
-                        activeSpaceId = activeSpaceId,
-                        activeSpaceMessagesState = activeSpaceMessagesState,
-                        inviteLookupState = inviteLookupState,
-                        friendLookupState = friendLookupState,
-                        usernameLookupState = usernameLookupState,
-                        initialJoinCode = initialJoinCode,
-                        onConsumeInitialJoinCode = onConsumeJoinCode,
-                        onClaimUsername = { handle -> socialViewModel.claimUsername(handle, myName, myTrack) },
-                        onSavePrivacy = { allowSearch, allowDm, bio -> socialViewModel.updatePrivacy(allowSearch, allowDm, bio) },
-                        onLookupUsername = { socialViewModel.lookupUsername(it) },
-                        onClearUsernameLookup = { socialViewModel.clearUsernameLookup() },
-                        onBlockUser = { uid, name, uname, track -> socialViewModel.blockUser(uid, name, uname, track) },
-                        onUnblockUser = { uid, name -> socialViewModel.unblockUser(uid, name) },
-                        onReport = { type, id, parentSpaceId, authorId, authorName, snippet, reason ->
-                            communityViewModel.submitReport(
-                                reporterName = myName,
-                                targetType = type,
-                                targetId = id,
-                                parentPostId = parentSpaceId,
-                                targetAuthorId = authorId,
-                                targetAuthorName = authorName,
-                                targetSnippet = snippet,
-                                reason = reason,
-                            )
-                        },
-                        onOpenDirectChat = { socialViewModel.openDirectChat(it) },
-                        onStartDirectChat = { otherUid, otherName, otherTrack ->
-                            socialViewModel.startDirectChat(myName, myTrack, otherUid, otherName, otherTrack)
-                        },
-                        onSendDirectMessage = { chat, text, replyTo, attachment ->
-                            socialViewModel.sendDirectMessage(chat, myName, text, replyTo, attachment)
-                        },
-                        onEditDirectMessage = { chatId, msgId, newText ->
-                            socialViewModel.editDirectMessage(chatId, msgId, newText)
-                        },
-                        onDeleteDirectMessage = { chatId, msgId ->
-                            socialViewModel.deleteDirectMessage(chatId, msgId)
-                        },
-                        onOpenSpace = { socialViewModel.openSpace(it) },
-                        onCreateSpace = { kind, name, desc, subject, username, publicSpace, onlyAdminsPost, slowModeSeconds ->
-                            socialViewModel.createSpace(
-                                kind = kind,
-                                name = name,
-                                description = desc,
-                                subject = subject,
-                                username = username,
-                                publicSpace = publicSpace,
-                                onlyAdminsPost = onlyAdminsPost,
-                                slowModeSeconds = slowModeSeconds,
-                                ownerName = myName,
-                            )
-                        },
-                        onLookupInvite = { socialViewModel.lookupInvite(it) },
-                        onClearInviteLookup = { socialViewModel.clearInviteLookup() },
-                        onJoinByInvite = { socialViewModel.joinSpaceByInvite(it, myName) },
-                        onJoinPublicSpace = { socialViewModel.joinPublicSpace(it, myName) },
-                        onLeaveSpace = { socialViewModel.leaveSpace(it) },
-                        onUpdateSpaceSettings = { space, name, desc, username, onlyAdminsPost, inviteEnabled, publicSpace, slowModeSeconds ->
-                            socialViewModel.updateSpaceSettings(space, name, desc, username, onlyAdminsPost, inviteEnabled, publicSpace, slowModeSeconds)
-                        },
-                        onPromoteSpaceAdmin = { space, uid, name -> socialViewModel.promoteSpaceAdmin(space, uid, name) },
-                        onDemoteSpaceAdmin = { space, uid, name -> socialViewModel.demoteSpaceAdmin(space, uid, name) },
-                        onKickSpaceMember = { space, uid, name -> socialViewModel.kickMemberFromSpace(space, uid, name) },
-                        onBanSpaceMember = { space, uid, name -> socialViewModel.banMemberFromSpace(space, uid, name) },
-                        onUnbanSpaceMember = { space, uid -> socialViewModel.unbanMemberFromSpace(space, uid) },
-                        onToggleSpaceSuspended = { spaceId, suspended -> socialViewModel.setSpaceSuspended(spaceId, suspended) },
-                        onRegenerateInvite = { socialViewModel.regenerateInviteCode(it) },
-                        onDeleteSpace = { socialViewModel.deleteSpace(it) },
-                        onSendSpaceMessage = { space, text, replyTo, attachment ->
-                            socialViewModel.sendSpaceMessage(space, myName, myTrack, callerRole, text, replyTo, attachment)
-                        },
-                        onCreatePoll = { space, question, options ->
-                            socialViewModel.sendSpacePoll(space, myName, myTrack, callerRole, question, options)
-                        },
-                        onVotePoll = { spaceId, msgId, idx -> socialViewModel.voteInPoll(spaceId, msgId, idx) },
-                        onToggleReaction = { spaceId, msg, emoji -> socialViewModel.toggleSpaceReaction(spaceId, msg, emoji) },
-                        onToggleSpaceLike = { _, msg ->
-                            val sid = activeSpaceId ?: return@SocialHubTab
-                            socialViewModel.toggleSpaceMessageLike(sid, msg)
-                        },
-                        onToggleSpacePin = { _, msg ->
-                            val sid = activeSpaceId ?: return@SocialHubTab
-                            socialViewModel.toggleSpaceMessagePin(sid, msg)
-                        },
-                        onEditSpaceMessage = { spaceId, msgId, newText -> socialViewModel.editSpaceMessage(spaceId, msgId, newText) },
-                        onDeleteSpaceMessage = { spaceId, msgId ->
-                            socialViewModel.deleteSpaceMessage(spaceId, msgId)
-                        },
-                        onMarkMessageViewed = { spaceId, msgId -> socialViewModel.markMessageViewed(spaceId, msgId) },
-                        onLookupFriendCode = { socialViewModel.lookupFriendCode(it) },
-                        onClearFriendLookup = { socialViewModel.clearFriendLookup() },
-                        onSendFriendRequest = { toUid, toName, toTrack ->
-                            socialViewModel.sendFriendRequest(myName, myTrack, toUid, toName, toTrack)
-                        },
-                        onRespondFriendRequest = { reqId, accept ->
-                            socialViewModel.respondToFriendRequest(reqId, accept)
-                        },
-                        onRemoveFriendship = { socialViewModel.removeFriendship(it) },
-                        onRetryAll = { socialViewModel.retryAll() },
-                        onNotify = { mainViewModel.showMessage(it) },
-                        myVerificationRequestsState = myVerificationRequestsState,
-                        allVerificationRequestsState = allVerificationRequestsState,
-                        activeSpaceAppealsState = activeSpaceAppealsState,
-                        paymentInstructions = liveConfig.bannerMessage.ifBlank { com.example.data.SocialConstants.DEFAULT_PAYMENT_INFO },
-                        onSavePremiumStyle = { themeKey, statusEmoji ->
-                            socialViewModel.updateMyPremiumStyle(themeKey, statusEmoji)
-                        },
-                        onSubmitVerification = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
-                            socialViewModel.submitVerificationRequest(myName, targetType, targetId, targetName, plan, method, ref, receipt, notes)
-                        },
-                        onResolveVerification = { req, approve ->
-                            socialViewModel.resolveVerificationRequest(req, approve)
-                        },
-                        onGrantManualVerification = { targetType, targetId, days, label, emoji ->
-                            socialViewModel.grantManualVerification(targetType, targetId, days, label, emoji)
-                        },
-                        onRevokeVerification = { targetType, targetId, suspendSpace ->
-                            socialViewModel.revokeVerification(targetType, targetId, suspendSpace)
-                        },
-                        onEnforceExpiredSpaces = { spaces -> socialViewModel.enforceExpiredSpaces(spaces) },
-                        onToggleSpamBot = { spaceId, enabled -> socialViewModel.toggleSpaceSpamBot(spaceId, enabled) },
-                        onSendBotMessage = { space, text -> socialViewModel.sendSpaceBotMessage(space, myName, myTrack, callerRole, text) },
-                        onSubmitSpamBotAppeal = { space, type, reason -> socialViewModel.submitSpamBotAppeal(space, myName, type, reason) },
-                        onResolveSpamBotAppeal = { appeal, space, approve -> socialViewModel.resolveSpamBotAppeal(appeal, space, approve, myName) },
-                        onRestoreAllBanned = { space, appeals -> socialViewModel.restoreAllBannedAccounts(space, appeals, myName, myTrack, callerRole) },
-                    )
-                },
+                socialContent = null,
             )
+
+            AppTab.GROUPS -> {
+                val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
+                val myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم"
+                GroupsTabHost(
+                    currentUserId = currentUserId,
+                    myName = myName,
+                    myTrack = myTrack,
+                    callerRole = callerRole,
+                    isAdmin = isAdmin,
+                    fileBlobRepository = fileBlobRepository,
+                    autoDownloadForumMedia = appSettings.autoDownloadForumMedia,
+                    initialJoinCode = initialJoinCode,
+                    paymentInstructions = liveConfig.bannerMessage,
+                    socialViewModel = socialViewModel,
+                    communityViewModel = communityViewModel,
+                    mainViewModel = mainViewModel,
+                    onConsumeJoinCode = onConsumeJoinCode,
+                    onOpenSettings = { currentTab = AppTab.SETTINGS },
+                    onOpenGlobalSpamBot = { showGlobalSpamBot = true },
+                )
+            }
 
             AppTab.COMPETITIONS -> CompetitionsScreen(
                 competitionsState = competitionsState,
@@ -1975,6 +1887,7 @@ fun AppRoot(
                     mainViewModel.toggleDarkMode(dark)
                 },
             )
+            }
         }
     }
 
@@ -2033,57 +1946,29 @@ fun AppRoot(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shadowElevation = 8.dp,
-                    ) {
-                        Column {
-                            HorizontalDivider(
-                                thickness = 0.7.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant,
-                            )
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surface,
-                                tonalElevation = 0.dp,
-                            ) {
-                                // Show 5 crisp items on phone bar; User hosts profile, tools, settings & owner control panel
-                                val compactTabs = listOf(AppTab.HOME, AppTab.BACKLOG, AppTab.FORUM, AppTab.AI, AppTab.USER)
-                                compactTabs.forEach { tab ->
-                                    val selected = currentTab == tab ||
-                                        ((currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY || currentTab == AppTab.VIDEOS) && tab == AppTab.HOME) ||
-                                        (currentTab == AppTab.COMPETITIONS && tab == AppTab.FORUM) ||
-                                        ((currentTab == AppTab.CONTROL || currentTab == AppTab.SETTINGS) && tab == AppTab.USER)
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { currentTab = tab },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        ),
-                                        icon = {
-                                            NavTabIcon(
-                                                tab = tab,
-                                                selected = selected,
-                                                showBadge = tab == AppTab.USER && isAdmin && openReportsCount > 0,
-                                            )
-                                        },
-                                        label = {
-                                            Text(
-                                                text = tab.labelAr,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.labelSmall,
-                                            )
-                                        },
-                                        modifier = Modifier.testTag(tab.testTag),
-                                    )
-                                }
-                            }
-                        }
+                    val compactTabs = listOf(AppTab.HOME, AppTab.GROUPS, AppTab.FORUM, AppTab.AI, AppTab.USER)
+                    val navItems = compactTabs.map { tab ->
+                        val selected = currentTab == tab ||
+                            ((currentTab == AppTab.BACKLOG || currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY || currentTab == AppTab.VIDEOS) && tab == AppTab.HOME) ||
+                            (currentTab == AppTab.COMPETITIONS && tab == AppTab.FORUM) ||
+                            ((currentTab == AppTab.CONTROL || currentTab == AppTab.SETTINGS) && tab == AppTab.USER)
+                        FloatingNavItem(
+                            id = tab.route,
+                            label = tab.labelAr,
+                            selectedIcon = tab.selectedIcon,
+                            unselectedIcon = tab.unselectedIcon,
+                            selected = selected,
+                            showBadge = (tab == AppTab.USER && isAdmin && openReportsCount > 0) ||
+                                (tab == AppTab.GROUPS && incomingFriendRequestsCount > 0),
+                            testTag = tab.testTag,
+                            onClick = { currentTab = tab },
+                        )
                     }
+                    FloatingPillNavBar(
+                        items = navItems,
+                        onOpenQuickMenu = { showQuickToolsMenu = true },
+                        quickMenuBadge = unreadNotifCount > 0 || unreadAnnouncementsCount > 0 || unreadSupportForUser > 0,
+                    )
                 },
             ) { innerPadding ->
                 Box(
@@ -2096,6 +1981,82 @@ fun AppRoot(
                 }
             }
         }
+    }
+
+    if (showQuickToolsMenu) {
+        val scheme = MaterialTheme.colorScheme
+        val quickEntries = buildList {
+            add(QuickToolEntry("spambot", "بوت سبام 🤖", "أمان واسترجاع", Icons.Filled.SmartToy, androidx.compose.ui.graphics.Color(0xFF0284C7), testTag = "quick_spambot") { showGlobalSpamBot = true })
+            add(QuickToolEntry("backlog", "المتراكم", "مهام ودروس", Icons.Filled.Book, androidx.compose.ui.graphics.Color(0xFF6366F1), testTag = "quick_backlog") { currentTab = AppTab.BACKLOG })
+            add(QuickToolEntry("videos", "الفيديوهات", "كورسات وشرح", Icons.Filled.PlayCircle, androidx.compose.ui.graphics.Color(0xFF3B82F6), testTag = "quick_videos") { currentTab = AppTab.VIDEOS })
+            add(QuickToolEntry("library", "المكتبة", "كتب وملفات PDF", Icons.Filled.MenuBook, androidx.compose.ui.graphics.Color(0xFF8B5CF6), testTag = "quick_library") { currentTab = AppTab.LIBRARY })
+            add(QuickToolEntry("exams", "الامتحانات", "اختياري ومقالي", Icons.Filled.Quiz, androidx.compose.ui.graphics.Color(0xFFEF4444), testTag = "quick_exams") { examsCourseFilterId = null; showExams = true })
+            add(QuickToolEntry("groups", "الجروبات", "قنوات ومحادثات", Icons.Filled.Groups, scheme.secondary, badgeCount = incomingFriendRequestsCount, testTag = "quick_groups") { currentTab = AppTab.GROUPS })
+            add(QuickToolEntry("schedule", "الجدول", "مواعيد المذاكرة", Icons.Filled.Schedule, androidx.compose.ui.graphics.Color(0xFFF59E0B), testTag = "quick_schedule") { currentTab = AppTab.SCHEDULE })
+            add(QuickToolEntry("focus", "التركيز", "مؤقت بومودورو", Icons.Filled.Timer, androidx.compose.ui.graphics.Color(0xFF06B6D4), testTag = "quick_focus") { currentTab = AppTab.FOCUS })
+            add(QuickToolEntry("whiteboard", "السبورة", "رسم وشرح حر", Icons.Filled.Draw, androidx.compose.ui.graphics.Color(0xFFEC4899), testTag = "quick_whiteboard") { showWhiteboard = true })
+            add(QuickToolEntry("saved", "المحفوظات", "ملاحظاتك الخاصة", Icons.Filled.Bookmark, androidx.compose.ui.graphics.Color(0xFF059669), testTag = "quick_saved") { showSavedItems = true })
+            add(QuickToolEntry("arena", "الساحة", "تحديات مباشرة", Icons.Filled.LiveTv, androidx.compose.ui.graphics.Color(0xFFF97316), testTag = "quick_arena") { showLiveArena = true })
+            add(QuickToolEntry("announcements", "الإعلانات", "أخبار المنصة", Icons.Filled.Campaign, scheme.primary, badgeCount = unreadAnnouncementsCount, testTag = "quick_announcements") { showAnnouncements = true })
+            add(QuickToolEntry("notifications", "الإشعارات", "تنبيهاتك", Icons.Filled.Notifications, androidx.compose.ui.graphics.Color(0xFF0284C7), badgeCount = unreadNotifCount, testTag = "quick_notifications") { showNotifications = true })
+            add(QuickToolEntry("support", "الدعم الفني", "تواصل مباشر", Icons.Filled.SupportAgent, androidx.compose.ui.graphics.Color(0xFF10B981), badgeCount = unreadSupportForUser, testTag = "quick_support") { openDirectSupport() })
+            add(QuickToolEntry("settings", "الإعدادات", "المظهر والحساب", Icons.Filled.Settings, androidx.compose.ui.graphics.Color(0xFF64748B), testTag = "quick_settings") { currentTab = AppTab.SETTINGS })
+            if (isAdmin) {
+                add(QuickToolEntry("control", "لوحة التحكم", "إدارة المالك", Icons.Filled.Dashboard, androidx.compose.ui.graphics.Color(0xFF7C3AED), badgeCount = openReportsCount, testTag = "quick_control") { currentTab = AppTab.CONTROL })
+            }
+        }
+        QuickToolsLauncherSheet(
+            entries = quickEntries,
+            onDismiss = { showQuickToolsMenu = false },
+        )
+    }
+
+    if (showGlobalSpamBot) {
+        val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
+        val myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم"
+        val myCode = myDirectory?.friendCode?.ifBlank {
+            com.example.data.SocialConstants.generateFriendCode(currentUserId)
+        } ?: com.example.data.SocialConstants.generateFriendCode(currentUserId)
+        val blockedCount = (blockedUsersState as? UiState.Success)?.data?.size ?: 0
+        val mySpaces = (mySpacesState as? UiState.Success)?.data.orEmpty()
+        val allAdminSpaces = (allSpacesAdminState as? UiState.Success)?.data.orEmpty()
+        GlobalSpamBotChatOverlay(
+            currentUserId = currentUserId,
+            myName = myName,
+            myUsername = myDirectory?.username.orEmpty(),
+            myFriendCode = myCode,
+            myDirectory = myDirectory,
+            isOwnerOrAdmin = isAdmin,
+            blockedCount = blockedCount,
+            mySpaces = mySpaces,
+            allAdminSpaces = allAdminSpaces,
+            onBack = { showGlobalSpamBot = false },
+            onSubmitAppeal = { space, reason ->
+                val appealType = when {
+                    space.isBanned(currentUserId) -> "UNBAN"
+                    space.suspended -> "UNSUSPEND"
+                    else -> "ACCOUNT_RESTORE"
+                }
+                socialViewModel.submitSpamBotAppeal(space, myName, appealType, reason)
+            },
+            onSubmitGeneralReport = { reason ->
+                communityViewModel.submitReport(
+                    reporterName = myName,
+                    targetType = "SPAM_BOT_REPORT",
+                    targetId = currentUserId,
+                    parentPostId = null,
+                    targetAuthorId = currentUserId,
+                    targetAuthorName = myName,
+                    targetSnippet = reason.take(120),
+                    reason = reason,
+                )
+            },
+            onRestoreAllBannedInSpace = { space ->
+                val appeals = (activeSpaceAppealsState as? UiState.Success)?.data.orEmpty()
+                socialViewModel.restoreAllBannedAccounts(space, appeals, myName, myTrack, callerRole)
+            },
+            onNotify = { mainViewModel.showMessage(it) },
+        )
     }
 }
 

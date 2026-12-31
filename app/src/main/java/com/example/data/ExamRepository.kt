@@ -28,12 +28,16 @@ class ExamRepository(private val db: FirebaseFirestore) {
             val qText = (m["question"] as? String).orEmpty().trim()
             if (qText.isBlank()) return@mapIndexedNotNull null
             val opts = (m["options"] as? List<*>)?.mapNotNull { it as? String }?.take(4).orEmpty()
+            val optImgs = (m["optionImages"] as? List<*>)?.map { (it as? String).orEmpty() }?.take(4).orEmpty()
             val kps = (m["keyPoints"] as? List<*>)?.mapNotNull { it as? String }?.take(8).orEmpty()
             ExamQuestion(
                 id = (m["id"] as? String).orEmpty().ifBlank { "q_${idx + 1}" },
                 type = (m["type"] as? String).orEmpty().ifBlank { ExamQuestionType.MCQ.key },
                 question = qText,
+                imageBase64 = (m["imageBase64"] as? String).orEmpty(),
+                imageUrl = (m["imageUrl"] as? String).orEmpty(),
                 options = opts,
+                optionImages = optImgs,
                 correctIndex = ((m["correctIndex"] as? Number)?.toInt() ?: 0).coerceIn(0, 3),
                 explanation = (m["explanation"] as? String).orEmpty(),
                 modelAnswer = (m["modelAnswer"] as? String).orEmpty(),
@@ -52,10 +56,12 @@ class ExamRepository(private val db: FirebaseFirestore) {
             ExamAnswer(
                 questionId = (m["questionId"] as? String).orEmpty(),
                 questionText = (m["questionText"] as? String).orEmpty(),
+                questionImageBase64 = (m["questionImageBase64"] as? String).orEmpty(),
                 type = (m["type"] as? String).orEmpty().ifBlank { ExamQuestionType.MCQ.key },
                 selectedOption = (m["selectedOption"] as? Number)?.toInt() ?: -1,
                 correctOption = (m["correctOption"] as? Number)?.toInt() ?: -1,
                 essayText = (m["essayText"] as? String).orEmpty(),
+                essayImageBase64 = (m["essayImageBase64"] as? String).orEmpty(),
                 modelAnswer = (m["modelAnswer"] as? String).orEmpty(),
                 keyPoints = kps,
                 maxPoints = ((m["maxPoints"] as? Number)?.toInt() ?: 1).coerceIn(1, 100),
@@ -66,32 +72,39 @@ class ExamRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    private fun ExamQuestion.toMap(fallbackIdx: Int): Map<String, Any> = mapOf(
-        "id" to id.ifBlank { "q_${fallbackIdx + 1}" }.take(64),
-        "type" to typeEnum.key,
-        "question" to question.trim().take(1200),
-        "options" to if (isEssay) emptyList() else options.map { it.trim().take(300) }.take(4),
-        "correctIndex" to if (isEssay) 0 else correctIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)),
-        "explanation" to explanation.trim().take(600),
-        "modelAnswer" to modelAnswer.trim().take(1200),
-        "keyPoints" to keyPoints.map { it.trim().take(200) }.filter { it.isNotBlank() }.take(8),
-        "points" to points.coerceIn(1, 100),
-    )
+    private fun ExamQuestion.toMap(fallbackIdx: Int): Map<String, Any> = buildMap {
+        put("id", id.ifBlank { "q_${fallbackIdx + 1}" }.take(64))
+        put("type", typeEnum.key)
+        put("question", question.trim().take(1200))
+        if (imageBase64.isNotBlank()) put("imageBase64", imageBase64.take(260_000))
+        if (imageUrl.isNotBlank()) put("imageUrl", imageUrl.trim().take(600))
+        put("options", if (isEssay) emptyList<String>() else options.map { it.trim().take(300) }.take(4))
+        if (!isEssay && optionImages.any { it.isNotBlank() }) {
+            put("optionImages", optionImages.map { it.take(150_000) }.take(4))
+        }
+        put("correctIndex", if (isEssay) 0 else correctIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0)))
+        put("explanation", explanation.trim().take(600))
+        put("modelAnswer", modelAnswer.trim().take(1200))
+        put("keyPoints", keyPoints.map { it.trim().take(200) }.filter { it.isNotBlank() }.take(8))
+        put("points", points.coerceIn(1, 100))
+    }
 
-    private fun ExamAnswer.toMap(): Map<String, Any> = mapOf(
-        "questionId" to questionId.take(64),
-        "questionText" to questionText.take(1200),
-        "type" to ExamQuestionType.fromKey(type).key,
-        "selectedOption" to selectedOption,
-        "correctOption" to correctOption,
-        "essayText" to essayText.take(3000),
-        "modelAnswer" to modelAnswer.take(1200),
-        "keyPoints" to keyPoints.take(8),
-        "maxPoints" to maxPoints.coerceIn(1, 100),
-        "earnedPoints" to earnedPoints.coerceIn(0, maxPoints.coerceIn(1, 100)),
-        "feedback" to feedback.take(800),
-        "gradedBy" to gradedBy.take(16),
-    )
+    private fun ExamAnswer.toMap(): Map<String, Any> = buildMap {
+        put("questionId", questionId.take(64))
+        put("questionText", questionText.take(1200))
+        if (questionImageBase64.isNotBlank()) put("questionImageBase64", questionImageBase64.take(200_000))
+        put("type", ExamQuestionType.fromKey(type).key)
+        put("selectedOption", selectedOption)
+        put("correctOption", correctOption)
+        put("essayText", essayText.take(3000))
+        if (essayImageBase64.isNotBlank()) put("essayImageBase64", essayImageBase64.take(260_000))
+        put("modelAnswer", modelAnswer.take(1200))
+        put("keyPoints", keyPoints.take(8))
+        put("maxPoints", maxPoints.coerceIn(1, 100))
+        put("earnedPoints", earnedPoints.coerceIn(0, maxPoints.coerceIn(1, 100)))
+        put("feedback", feedback.take(800))
+        put("gradedBy", gradedBy.take(16))
+    }
 
     fun observeExams(isAdmin: Boolean): Flow<UiState<List<Exam>>> = callbackFlow {
         val query: Query = if (isAdmin) {
@@ -328,6 +341,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
         essayTexts: Map<String, String>,
         elapsedSeconds: Int,
         preGradedAiEssays: Map<String, EssayGrade> = emptyMap(),
+        essayImages: Map<String, String> = emptyMap(),
     ): Result<StudentExamResult> = try {
         val uid = requireUid()
         var mcqScore = 0
@@ -370,8 +384,10 @@ class ExamRepository(private val db: FirebaseFirestore) {
                 ExamAnswer(
                     questionId = qId,
                     questionText = q.question,
+                    questionImageBase64 = q.imageBase64,
                     type = ExamQuestionType.ESSAY.key,
                     essayText = txt,
+                    essayImageBase64 = essayImages[qId].orEmpty(),
                     modelAnswer = q.modelAnswer,
                     keyPoints = q.keyPoints,
                     maxPoints = maxPts,
@@ -387,6 +403,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
                 ExamAnswer(
                     questionId = qId,
                     questionText = q.question,
+                    questionImageBase64 = q.imageBase64,
                     type = ExamQuestionType.MCQ.key,
                     selectedOption = picked,
                     correctOption = q.correctIndex,
