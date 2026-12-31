@@ -101,6 +101,7 @@ import com.example.data.LessonStatus
 import com.example.data.LibraryRepository
 import com.example.data.LiveAppConfig
 import com.example.data.ScheduleStatus
+import com.example.data.SocialRepository
 import com.example.data.StudyStats
 import com.example.data.SupportRepository
 import com.example.data.UiState
@@ -127,6 +128,7 @@ import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.SavedItemsScreen
 import com.example.ui.screens.ScheduleScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SocialHubTab
 import com.example.ui.screens.SupportCenterScreen
 import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VideosScreen
@@ -140,6 +142,7 @@ import com.example.ui.viewmodel.ExamViewModel
 import com.example.ui.viewmodel.LibraryViewModel
 import com.example.ui.viewmodel.LiveMatchViewModel
 import com.example.ui.viewmodel.MainViewModel
+import com.example.ui.viewmodel.SocialViewModel
 import com.example.ui.viewmodel.SupportViewModel
 import com.example.ui.viewmodel.VideoViewModel
 import com.example.update.AppUpdater
@@ -148,12 +151,15 @@ import com.example.utils.AppPreferences
 import com.example.utils.FocusTimerService
 import com.example.utils.FocusTimerStore
 import com.example.utils.SafeUrl
+import com.example.utils.SavedItemsStore
 import com.example.utils.VideoSubjectsStore
 import com.example.utils.StudyDigestSnapshot
 import com.example.utils.StudyNotificationManager
 import com.example.utils.currentEpochDay
 import com.example.utils.shareStudyReport
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -188,6 +194,8 @@ fun AppRoot(
     onDarkModeChanged: (Boolean) -> Unit,
     onMandatoryUpdateFound: (UpdateInfo) -> Unit = {},
     initialTabName: String? = null,
+    initialJoinCode: String? = null,
+    onConsumeJoinCode: () -> Unit = {},
     onSignedOut: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -230,6 +238,38 @@ fun AppRoot(
             }
         },
     )
+
+    val socialViewModel: SocialViewModel = viewModel(
+        key = "social_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val repo = SocialRepository(FirebaseFirestore.getInstance(databaseId))
+                SocialViewModel(repo, currentUserId) { msg ->
+                    mainViewModel.showMessage(msg)
+                }
+            }
+        },
+    )
+    val myDirectory by socialViewModel.myDirectory.collectAsStateWithLifecycle()
+    val directoryState by socialViewModel.directoryState.collectAsStateWithLifecycle()
+    val friendRequestsState by socialViewModel.friendRequestsState.collectAsStateWithLifecycle()
+    val directChatsState by socialViewModel.directChatsState.collectAsStateWithLifecycle()
+    val mySpacesState by socialViewModel.mySpacesState.collectAsStateWithLifecycle()
+    val publicChannelsState by socialViewModel.publicChannelsState.collectAsStateWithLifecycle()
+    val activeDirectChat by socialViewModel.activeDirectChat.collectAsStateWithLifecycle()
+    val activeDirectMessagesState by socialViewModel.activeDirectMessagesState.collectAsStateWithLifecycle()
+    val activeSpaceId by socialViewModel.activeSpaceId.collectAsStateWithLifecycle()
+    val activeSpaceMessagesState by socialViewModel.activeSpaceMessagesState.collectAsStateWithLifecycle()
+    val inviteLookupState by socialViewModel.inviteLookupState.collectAsStateWithLifecycle()
+    val friendLookupState by socialViewModel.friendLookupState.collectAsStateWithLifecycle()
+    val incomingFriendRequestsCount = remember(friendRequestsState, currentUserId) {
+        (friendRequestsState as? UiState.Success)?.data
+            ?.count { it.isPending && it.toUserId == currentUserId } ?: 0
+    }
 
     val aiRepository = remember { AiRepository() }
 
@@ -516,6 +556,16 @@ fun AppRoot(
         else -> UserRole.STUDENT
     }
 
+    LaunchedEffect(currentUserId, profile?.displayName, profile?.studentTrack, callerRole) {
+        if (currentUserId.isNotBlank()) {
+            socialViewModel.syncDirectoryProfile(
+                displayName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+                studentTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم",
+                role = callerRole,
+            )
+        }
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(snackbarMessage) {
         val msg = snackbarMessage
@@ -619,6 +669,11 @@ fun AppRoot(
             ?: AppTab.HOME
         mutableStateOf(initial)
     }
+    LaunchedEffect(initialJoinCode) {
+        if (!initialJoinCode.isNullOrBlank()) {
+            currentTab = AppTab.FORUM
+        }
+    }
     var showChallenges by remember { mutableStateOf(false) }
     var showLiveArena by remember { mutableStateOf(false) }
     var showWhiteboard by remember { mutableStateOf(false) }
@@ -635,6 +690,24 @@ fun AppRoot(
     val openDirectSupport: () -> Unit = {
         supportInitialTab = if (unreadSupportForUser > 0) 1 else 0
         showSupportCenter = true
+    }
+    val saveToLocalVault: (title: String, body: String, subject: String) -> Unit = { title, body, subject ->
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    SavedItemsStore.addTextNote(
+                        context = context,
+                        title = title,
+                        body = body,
+                        subject = subject,
+                    )
+                }
+            }.onSuccess {
+                mainViewModel.showMessage("تم حفظ الملاحظة في «محفوظاتي».")
+            }.onFailure {
+                mainViewModel.showMessage("تعذر حفظ الملاحظة حالياً.")
+            }
+        }
     }
     var prefilledSubject by remember { mutableStateOf<String?>(null) }
     var prefilledTopic by remember { mutableStateOf<String?>(null) }
@@ -932,6 +1005,7 @@ fun AppRoot(
                 lessonsState = lessonsState,
                 schedulesState = schedulesState,
                 liveConfigState = liveConfigState,
+                sessionsState = sessionsState,
                 hasUsedAi = hasUsedAi,
                 dailyAdviceState = dailyAdviceState,
                 isPrimaryOwner = isPrimaryOwner,
@@ -1033,6 +1107,7 @@ fun AppRoot(
                     prefilledChatPrompt = prompt
                     currentTab = AppTab.AI
                 },
+                onSaveAiToVault = saveToLocalVault,
                 onOpenVideos = { currentTab = AppTab.VIDEOS },
                 onRetryBooks = { libraryViewModel.retryBooks() },
             )
@@ -1157,6 +1232,14 @@ fun AppRoot(
                         examsCourseFilterId = courseId
                         showExams = true
                     },
+                    aiRepository = aiRepository,
+                    onOpenAiPrompt = { subj, topic, prompt ->
+                        prefilledSubject = subj
+                        prefilledTopic = topic
+                        prefilledChatPrompt = prompt
+                        currentTab = AppTab.AI
+                    },
+                    onSaveAiToVault = saveToLocalVault,
                     onOpenSupport = openDirectSupport,
                 )
             }
@@ -1309,6 +1392,108 @@ fun AppRoot(
                 onOpenSettings = { currentTab = AppTab.SETTINGS },
                 onOpenAnnouncements = { showAnnouncements = true },
                 unreadAnnouncementsCount = unreadAnnouncementsCount,
+                pendingFriendRequestsCount = incomingFriendRequestsCount,
+                openSocialInitially = !initialJoinCode.isNullOrBlank(),
+                onStartDirectChat = { uid, name, track ->
+                    socialViewModel.startDirectChat(
+                        myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+                        myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم",
+                        otherUserId = uid,
+                        otherName = name,
+                        otherTrack = track,
+                    )
+                },
+                onAddFriend = { uid, name, track ->
+                    socialViewModel.sendFriendRequest(
+                        myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName,
+                        myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم",
+                        toUserId = uid,
+                        toName = name,
+                        toTrack = track,
+                    )
+                },
+                socialContent = {
+                    val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
+                    val myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم"
+                    SocialHubTab(
+                        currentUserId = currentUserId,
+                        myName = myName,
+                        myTrack = myTrack,
+                        myRole = callerRole,
+                        isAdmin = isAdmin,
+                        myDirectory = myDirectory,
+                        directoryState = directoryState,
+                        friendRequestsState = friendRequestsState,
+                        directChatsState = directChatsState,
+                        mySpacesState = mySpacesState,
+                        publicChannelsState = publicChannelsState,
+                        activeDirectChat = activeDirectChat,
+                        activeDirectMessagesState = activeDirectMessagesState,
+                        activeSpaceId = activeSpaceId,
+                        activeSpaceMessagesState = activeSpaceMessagesState,
+                        inviteLookupState = inviteLookupState,
+                        friendLookupState = friendLookupState,
+                        initialJoinCode = initialJoinCode,
+                        onConsumeInitialJoinCode = onConsumeJoinCode,
+                        onOpenDirectChat = { socialViewModel.openDirectChat(it) },
+                        onStartDirectChat = { otherUid, otherName, otherTrack ->
+                            socialViewModel.startDirectChat(myName, myTrack, otherUid, otherName, otherTrack)
+                        },
+                        onSendDirectMessage = { chat, text, replyTo ->
+                            socialViewModel.sendDirectMessage(chat, myName, text, replyTo)
+                        },
+                        onDeleteDirectMessage = { chatId, msgId ->
+                            socialViewModel.deleteDirectMessage(chatId, msgId)
+                        },
+                        onOpenSpace = { socialViewModel.openSpace(it) },
+                        onCreateSpace = { kind, name, desc, subject, publicSpace, onlyAdminsPost ->
+                            socialViewModel.createSpace(
+                                kind = kind,
+                                name = name,
+                                description = desc,
+                                subject = subject,
+                                publicSpace = publicSpace,
+                                onlyAdminsPost = onlyAdminsPost,
+                                ownerName = myName,
+                            )
+                        },
+                        onLookupInvite = { socialViewModel.lookupInvite(it) },
+                        onClearInviteLookup = { socialViewModel.clearInviteLookup() },
+                        onJoinByInvite = { socialViewModel.joinSpaceByInvite(it) },
+                        onJoinPublicSpace = { socialViewModel.joinPublicSpace(it) },
+                        onLeaveSpace = { socialViewModel.leaveSpace(it) },
+                        onUpdateSpaceSettings = { space, name, desc, onlyAdminsPost, inviteEnabled, publicSpace ->
+                            socialViewModel.updateSpaceSettings(space, name, desc, onlyAdminsPost, inviteEnabled, publicSpace)
+                        },
+                        onRegenerateInvite = { socialViewModel.regenerateInviteCode(it) },
+                        onDeleteSpace = { socialViewModel.deleteSpace(it) },
+                        onSendSpaceMessage = { space, text, replyTo ->
+                            socialViewModel.sendSpaceMessage(space, myName, myTrack, callerRole, text, replyTo)
+                        },
+                        onToggleSpaceLike = { _, msg ->
+                            val sid = activeSpaceId ?: return@SocialHubTab
+                            socialViewModel.toggleSpaceMessageLike(sid, msg)
+                        },
+                        onToggleSpacePin = { _, msg ->
+                            val sid = activeSpaceId ?: return@SocialHubTab
+                            socialViewModel.toggleSpaceMessagePin(sid, msg)
+                        },
+                        onDeleteSpaceMessage = { spaceId, msgId ->
+                            socialViewModel.deleteSpaceMessage(spaceId, msgId)
+                        },
+                        onLookupFriendCode = { socialViewModel.lookupFriendCode(it) },
+                        onClearFriendLookup = { socialViewModel.clearFriendLookup() },
+                        onSendFriendRequest = { toUid, toName, toTrack ->
+                            socialViewModel.sendFriendRequest(myName, myTrack, toUid, toName, toTrack)
+                        },
+                        onRespondFriendRequest = { reqId, accept ->
+                            socialViewModel.respondToFriendRequest(reqId, accept)
+                        },
+                        onRemoveFriendship = { socialViewModel.removeFriendship(it) },
+                        onRetryAll = { socialViewModel.retryAll() },
+                        onNotify = { mainViewModel.showMessage(it) },
+                    )
+                },
             )
 
             AppTab.COMPETITIONS -> CompetitionsScreen(
@@ -1382,6 +1567,7 @@ fun AppRoot(
                         resourceUrl = null,
                     )
                 },
+                onSaveToVault = saveToLocalVault,
                 onNotify = { msg -> mainViewModel.showMessage(msg) },
             )
 
@@ -1390,6 +1576,7 @@ fun AppRoot(
                 pomodoroEnabled = liveConfig.pomodoroEnabled,
                 initialSubject = prefilledSubject,
                 initialLessonTitle = prefilledTopic,
+                dailyGoalMinutes = profile?.dailyGoalMinutes ?: 180L,
                 onCompleteSession = { subj, mins, title ->
                     mainViewModel.logStudySession(subj, mins, title)
                 },

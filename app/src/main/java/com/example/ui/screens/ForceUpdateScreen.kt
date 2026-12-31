@@ -5,13 +5,16 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -42,11 +47,13 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -68,9 +75,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -418,8 +427,6 @@ fun ForceUpdateScreen(
         label = "pulse_scale",
     )
 
-    val scheme = MaterialTheme.colorScheme
-
     val targetVersionCode = activeInfo?.versionCode
         ?: liveConfig?.minRequiredVersionCode?.toInt()
         ?: (BuildConfig.VERSION_CODE + 1)
@@ -430,602 +437,806 @@ fun ForceUpdateScreen(
         ?: liveConfig?.changelogNote?.ifBlank { null }
         ?: liveConfig?.updateMessage?.ifBlank { null }
         ?: ""
+    val noteLines = remember(notesText) {
+        notesText.lines()
+            .map { it.trim().removePrefix("-").removePrefix("•").removePrefix("*").trim() }
+            .filter { it.isNotBlank() }
+            .take(8)
+    }
     val sizeBytes = activeInfo?.sizeBytes ?: 0L
+
+    // Dedicated executive dark gate palette so contrast is flawless in both Light & Dark OS modes.
+    val gateBgTop = Color(0xFF070C1A)
+    val gateBgMid = Color(0xFF0F1930)
+    val gateBgBot = Color(0xFF070D1B)
+    val cardGlass = Color(0xFF131E38).copy(alpha = 0.88f)
+    val cardBorder = Color.White.copy(alpha = 0.11f)
+    val accentCyan = Color(0xFF38BDF8)
+    val accentIndigo = Color(0xFF6366F1)
+    val accentEmerald = Color(0xFF10B981)
+    val accentAmber = Color(0xFFF59E0B)
+    val accentError = Color(0xFFF87171)
+    val textPrimary = Color(0xFFF8FAFC)
+    val textSecondary = Color(0xFF94A3B8)
+
+    val phaseAccent = when (phase) {
+        UpdatePhase.READY_TO_INSTALL -> accentEmerald
+        UpdatePhase.PERMISSION_NEEDED -> accentAmber
+        UpdatePhase.ERROR -> accentError
+        else -> accentCyan
+    }
+
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (phase == UpdatePhase.DOWNLOADING && progress.fraction >= 0f) {
+            progress.fraction.coerceIn(0f, 1f)
+        } else if (phase == UpdatePhase.READY_TO_INSTALL || phase == UpdatePhase.PERMISSION_NEEDED) {
+            1f
+        } else if (phase == UpdatePhase.VERIFYING) {
+            0.96f
+        } else {
+            0f
+        },
+        animationSpec = tween(durationMillis = 320),
+        label = "gate_arc_progress",
+    )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(
-                        scheme.background,
-                        scheme.surfaceVariant.copy(alpha = 0.55f),
-                        scheme.background,
-                    ),
+                    colors = listOf(gateBgTop, gateBgMid, gateBgBot),
                 ),
             )
             .drawBehind {
-                // لمسة واحدة هادية بدل الدواير النيون: هالة خفيفة من لون التطبيق فوق.
+                // Soft ambient aurora orbs — refined, never noisy.
                 drawCircle(
-                    color = scheme.primary.copy(alpha = 0.10f),
-                    radius = size.width * 0.55f,
-                    center = Offset(size.width * 0.5f, size.height * 0.02f),
+                    brush = Brush.radialGradient(
+                        colors = listOf(accentIndigo.copy(alpha = 0.28f), Color.Transparent),
+                        center = Offset(size.width * 0.18f, size.height * 0.12f),
+                        radius = size.width * 0.8f,
+                    ),
+                    radius = size.width * 0.8f,
+                    center = Offset(size.width * 0.18f, size.height * 0.12f),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(phaseAccent.copy(alpha = 0.20f), Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.30f),
+                        radius = size.width * 0.72f,
+                    ),
+                    radius = size.width * 0.72f,
+                    center = Offset(size.width * 0.85f, size.height * 0.30f),
                 )
             }
             .windowInsetsPadding(WindowInsets.safeDrawing),
-        contentAlignment = Alignment.TopCenter,
+        contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 480.dp)
+                .widthIn(max = 460.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 24.dp),
+                .padding(horizontal = 20.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // ---------- الهوية: شعار + عنوان + سطر القفل ----------
+            // ---------- Top Mandatory Lock Badge ----------
             Surface(
-                shape = CircleShape,
-                color = scheme.primary.copy(alpha = 0.12f),
-                modifier = Modifier.size(88.dp),
+                shape = RoundedCornerShape(50),
+                color = phaseAccent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.42f)),
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     Icon(
-                        imageVector = when (phase) {
-                            UpdatePhase.READY_TO_INSTALL -> Icons.Filled.CheckCircle
-                            UpdatePhase.PERMISSION_NEEDED -> Icons.Filled.Settings
-                            UpdatePhase.ERROR -> Icons.Filled.ErrorOutline
-                            else -> Icons.Filled.SystemUpdate
-                        },
-                        contentDescription = "تحديث التطبيق",
-                        tint = when (phase) {
-                            UpdatePhase.READY_TO_INSTALL -> scheme.primary
-                            UpdatePhase.ERROR -> scheme.error
-                            else -> scheme.primary
-                        },
-                        modifier = Modifier
-                            .size(42.dp)
-                            .scale(
-                                if (phase == UpdatePhase.DOWNLOADING || phase == UpdatePhase.FETCHING_INFO) {
-                                    pulseScale
-                                } else {
-                                    1f
-                                },
-                            ),
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = phaseAccent,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "بوابة تحديث إلزامية • آمنة من داخل التطبيق",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = textPrimary,
                     )
                 }
             }
 
+            // ---------- Hero Radial Ring + App Emblem ----------
+            Box(
+                modifier = Modifier.size(124.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokePx = 6.dp.toPx()
+                    val inset = strokePx / 2f + 2.dp.toPx()
+                    val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
+                    // Subtle outer track ring
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.10f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                    // Active progress / glow arc
+                    val sweep = when {
+                        phase == UpdatePhase.IDLE || phase == UpdatePhase.ERROR -> 90f
+                        phase == UpdatePhase.FETCHING_INFO -> 140f
+                        else -> (animatedProgress * 360f).coerceAtLeast(18f)
+                    }
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            colors = listOf(accentIndigo, phaseAccent, accentEmerald, accentIndigo),
+                        ),
+                        startAngle = -90f,
+                        sweepAngle = sweep,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF15223E),
+                    border = BorderStroke(1.dp, phaseAccent.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .size(92.dp)
+                        .scale(
+                            if (phase == UpdatePhase.DOWNLOADING || phase == UpdatePhase.FETCHING_INFO) {
+                                0.98f + (pulseScale - 1f) * 0.55f
+                            } else {
+                                1f
+                            },
+                        ),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (phase == UpdatePhase.DOWNLOADING && progress.fraction >= 0f) {
+                            Text(
+                                text = "${(progress.fraction * 100f).toInt().coerceIn(0, 100)}%",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = textPrimary,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = when (phase) {
+                                    UpdatePhase.READY_TO_INSTALL -> Icons.Filled.CheckCircle
+                                    UpdatePhase.PERMISSION_NEEDED -> Icons.Filled.Settings
+                                    UpdatePhase.ERROR -> Icons.Filled.ErrorOutline
+                                    UpdatePhase.VERIFYING -> Icons.Filled.VerifiedUser
+                                    else -> Icons.Filled.SystemUpdate
+                                },
+                                contentDescription = "تحديث التطبيق",
+                                tint = phaseAccent,
+                                modifier = Modifier.size(40.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // ---------- Headline & Description ----------
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = when (phase) {
-                        UpdatePhase.DOWNLOADING -> "بننزّل التحديث"
-                        UpdatePhase.VERIFYING -> "بنتأكد من الملف"
-                        UpdatePhase.PERMISSION_NEEDED -> "خطوة أخيرة للتثبيت"
-                        UpdatePhase.READY_TO_INSTALL -> "التحديث جاهز"
-                        UpdatePhase.ERROR -> "التحديث محتاج محاولة تانية"
-                        else -> "تحديث جديد مطلوب"
+                AnimatedContent(
+                    targetState = when (phase) {
+                        UpdatePhase.FETCHING_INFO -> "بنجهّز تفاصيل الإصدار الجديد"
+                        UpdatePhase.DOWNLOADING -> "جاري تنزيل التحديث الآن"
+                        UpdatePhase.VERIFYING -> "بنتحقق من سلامة وأمان الملف"
+                        UpdatePhase.PERMISSION_NEEDED -> "خطوة أخيرة لتفعيل التثبيت"
+                        UpdatePhase.READY_TO_INSTALL -> "التحديث جاهز للتثبيت فوراً"
+                        UpdatePhase.ERROR -> "تعذر إكمال التحديث"
+                        UpdatePhase.IDLE -> "يتوفر تحديث ضروري للتطبيق"
                     },
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.onBackground,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "لازم تحدّث التطبيق قبل ما تكمّل. التحديث بيتنزّل ويتثبّت من جوه التطبيق.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = scheme.surfaceVariant,
-                    modifier = Modifier.padding(top = 2.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = scheme.onSurfaceVariant,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "التطبيق مقفول لحد ما التحديث يخلص",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                    }
+                    label = "update_title",
+                ) { heading ->
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = textPrimary,
+                        textAlign = TextAlign.Center,
+                    )
                 }
+                Text(
+                    text = "تم تطوير تحسينات أساسية في السرعة والأمان والمزايا. أكمل التحديث من داخل التطبيق للاستمرار.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = textSecondary,
+                    textAlign = TextAlign.Center,
+                    lineHeight = MaterialTheme.typography.bodyMedium.lineHeight,
+                )
             }
 
-            // ---------- مقارنة الإصدارين ----------
+            // ---------- Executive Main Glass Card ----------
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = scheme.surface,
-                border = BorderStroke(1.dp, scheme.outlineVariant),
+                shape = RoundedCornerShape(26.dp),
+                color = cardGlass,
+                border = BorderStroke(1.dp, cardBorder),
+                shadowElevation = 12.dp,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-                        Text(
-                            text = "عندك دلوقتي",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "v${BuildConfig.VERSION_NAME}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = scheme.onSurface,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = null,
-                        tint = scheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        Text(
-                            text = "النسخة الجديدة",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "v$targetVersionName",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = scheme.primary,
-                        )
-                    }
-                }
-            }
-
-            // ---------- خطوات التحديث ----------
-            UpdateStepsBar(phase = phase)
-
-            // ---------- جسم الحالة ----------
-            when (phase) {
-                UpdatePhase.FETCHING_INFO -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        CircularProgressIndicator(
-                            color = scheme.primary,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "بنجهّز بيانات التحديث…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = scheme.onSurface,
-                        )
-                    }
-                }
-
-                UpdatePhase.DOWNLOADING -> {
-                    val determinate = progress.fraction >= 0f
-                    val percent = if (determinate) (progress.fraction * 100f).toInt().coerceIn(0, 100) else 0
+                    // Version Transition Strip
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = scheme.surface,
-                        border = BorderStroke(1.dp, scheme.outlineVariant),
+                        color = Color.White.copy(alpha = 0.045f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
                                 Text(
-                                    text = if (determinate) "$percent%" else "…",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = scheme.primary,
-                                    modifier = Modifier.weight(1f),
+                                    text = "الإصدار الحالي",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = textSecondary,
                                 )
-                                if (progress.bytesPerSecond > 0L) {
-                                    Text(
-                                        text = "${AppUpdater.formatBytes(progress.bytesPerSecond)}/ث",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = scheme.onSurfaceVariant,
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = textPrimary,
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = phaseAccent.copy(alpha = 0.18f),
+                                modifier = Modifier.size(34.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        tint = phaseAccent,
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
-
-                            if (determinate) {
-                                LinearProgressIndicator(
-                                    progress = { progress.fraction.coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(50)),
-                                    color = scheme.primary,
-                                    trackColor = scheme.surfaceVariant,
-                                    strokeCap = StrokeCap.Round,
+                            Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "الإصدار الجديد",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = textSecondary,
                                 )
-                            } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(50)),
-                                    color = scheme.primary,
-                                    trackColor = scheme.surfaceVariant,
-                                    strokeCap = StrokeCap.Round,
+                                Text(
+                                    text = "v$targetVersionName",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = phaseAccent,
                                 )
                             }
+                        }
+                    }
 
+                    // Connected 3-Stage Stepper
+                    UpdateStepsBar(phase = phase, accentColor = phaseAccent, emeraldColor = accentEmerald)
+
+                    // State Body
+                    when (phase) {
+                        UpdatePhase.FETCHING_INFO -> {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
                             ) {
-                                Text(
-                                    text = "اتنزّل ${AppUpdater.formatBytes(progress.downloadedBytes)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
+                                CircularProgressIndicator(
+                                    color = accentCyan,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp),
                                 )
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = if (progress.totalBytes > 0L) {
-                                        "من ${AppUpdater.formatBytes(progress.totalBytes)}"
-                                    } else {
-                                        "جوه التطبيق"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                text = "سيب الشاشة دي مفتوحة لحد ما التنزيل يخلص.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-
-                UpdatePhase.VERIFYING -> {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = scheme.surface,
-                        border = BorderStroke(1.dp, scheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                color = scheme.primary,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Column {
-                                Text(
-                                    text = "بنتأكد من سلامة الملف",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = scheme.onSurface,
-                                )
-                                Text(
-                                    text = "بنتأكد إن التحديث سليم قبل التثبيت.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = scheme.onSurfaceVariant,
+                                    text = "جاري الاتصال بخادم التحديثات…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = textPrimary,
                                 )
                             }
                         }
-                    }
-                }
 
-                UpdatePhase.PERMISSION_NEEDED -> {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = scheme.secondaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "السماح بالتثبيت من داخل التطبيق",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = scheme.onSecondaryContainer,
-                            )
-                            Text(
-                                text = "التحديث اتنزّل خلاص. أندرويد بيطلب إذن مرة واحدة «تثبيت تطبيقات غير معروفة» للتطبيق ده. فعّله وارجع، والتثبيت هيكمل لوحده.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSecondaryContainer,
-                            )
-                        }
-                    }
-                }
-
-                UpdatePhase.READY_TO_INSTALL -> {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = scheme.primaryContainer,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.VerifiedUser,
-                                contentDescription = null,
-                                tint = scheme.onPrimaryContainer,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Text(
-                                text = installerHint
-                                    ?: "التحديث اتنزّل واتفحص. اضغط «تثبيت التحديث» وخلاص.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                }
-
-                UpdatePhase.ERROR, UpdatePhase.IDLE -> {
-                    if (notesText.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = scheme.surface,
-                            border = BorderStroke(1.dp, scheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "الجديد في النسخة $targetVersionName",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = scheme.onSurface,
-                                )
-                                Text(
-                                    text = notesText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = scheme.onSurfaceVariant,
-                                    maxLines = 12,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    if (sizeBytes > 0L) {
-                        Text(
-                            text = "حجم التحديث ${AppUpdater.formatBytes(sizeBytes)} • بيتنزّل من جوه التطبيق",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = scheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-            }
-
-            // ---------- رسالة الخطأ أو الحالة ----------
-            val feedback = errorMessage ?: statusMessage
-            if (!feedback.isNullOrBlank() && phase != UpdatePhase.READY_TO_INSTALL) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (errorMessage != null) scheme.errorContainer else scheme.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = feedback,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (errorMessage != null) scheme.onErrorContainer else scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            }
-
-            // ---------- الأزرار ----------
-            when (phase) {
-                UpdatePhase.DOWNLOADING -> {
-                    OutlinedButton(
-                        onClick = { downloadJob?.cancel() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("force_update_cancel_download_button"),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, scheme.outline),
-                    ) {
-                        Text("إيقاف التنزيل مؤقتاً")
-                    }
-                }
-
-                UpdatePhase.FETCHING_INFO, UpdatePhase.VERIFYING -> {
-                    Button(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Text("استنى لحظة…")
-                    }
-                }
-
-                UpdatePhase.PERMISSION_NEEDED -> {
-                    Button(
-                        onClick = {
-                            pendingAutoInstallAfterPermission = true
-                            activity?.let { AppUpdater.openInstallPermissionSettings(it) }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("force_update_permission_button"),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("افتح الإعدادات واسمح بالتثبيت", fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                UpdatePhase.READY_TO_INSTALL -> {
-                    Button(
-                        onClick = {
-                            readyApk?.let { triggerInstaller(it) } ?: startInAppDownload()
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("force_update_install_button"),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.InstallMobile,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "تثبيت التحديث",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) { AppUpdater.clearCachedApk(context) }
-                                readyApk = null
-                                startInAppDownload()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("نزّل الملف تاني")
-                    }
-                }
-
-                UpdatePhase.ERROR, UpdatePhase.IDLE -> {
-                    Button(
-                        onClick = { startInAppDownload() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("force_update_now_button"),
-                        shape = RoundedCornerShape(16.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (phase == UpdatePhase.ERROR) Icons.Filled.Refresh else Icons.Filled.CloudDownload,
-                            contentDescription = null,
-                            modifier = Modifier.size(21.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (phase == UpdatePhase.ERROR) "جرّب تاني" else "نزّل وثبّت التحديث",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            errorMessage = null
-                            onRetryCheck()
-                            scope.launch {
-                                phase = UpdatePhase.FETCHING_INFO
-                                val (reachable, found) = AppUpdater.checkForUpdateDetailed(context, force = true)
-                                if (found != null) {
-                                    activeInfo = found
-                                    onUpdateResolved(found)
-                                    phase = UpdatePhase.IDLE
-                                } else if (reachable) {
-                                    onUpdateCleared()
-                                    errorMessage = "إنت على أحدث نسخة."
-                                    phase = UpdatePhase.IDLE
+                        UpdatePhase.DOWNLOADING -> {
+                            val determinate = progress.fraction >= 0f
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (determinate) {
+                                    LinearProgressIndicator(
+                                        progress = { progress.fraction.coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                        color = accentCyan,
+                                        trackColor = Color.White.copy(alpha = 0.10f),
+                                        strokeCap = StrokeCap.Round,
+                                    )
                                 } else {
-                                    errorMessage = "النت مش شغال دلوقتي. اتأكد و جرّب تاني."
-                                    phase = UpdatePhase.IDLE
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(10.dp)
+                                            .clip(RoundedCornerShape(50)),
+                                        color = accentCyan,
+                                        trackColor = Color.White.copy(alpha = 0.10f),
+                                        strokeCap = StrokeCap.Round,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    TelemetryTile(
+                                        label = "تم تنزيل",
+                                        value = AppUpdater.formatBytes(progress.downloadedBytes),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TelemetryTile(
+                                        label = "السرعة",
+                                        value = if (progress.bytesPerSecond > 0L) "${AppUpdater.formatBytes(progress.bytesPerSecond)}/ث" else "…",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TelemetryTile(
+                                        label = "الحجم",
+                                        value = if (progress.totalBytes > 0L) AppUpdater.formatBytes(progress.totalBytes) else "تلقائي",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Text(
+                                    text = "اترك الشاشة مفتوحة لحظات حتى يكتمل التنزيل والتحقق الآمن.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
+                        UpdatePhase.VERIFYING -> {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = accentCyan.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.30f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = accentCyan,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "فحص التوقيع وسلامة الحزمة",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = textPrimary,
+                                        )
+                                        Text(
+                                            text = "نتأكد من مطابقة الحزمة قبل تشغيل مثبّت أندرويد.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = textSecondary,
+                                        )
+                                    }
                                 }
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("force_update_recheck_button"),
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, scheme.outline),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("اتأكد من التحديث تاني")
+                        }
+
+                        UpdatePhase.PERMISSION_NEEDED -> {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = accentAmber.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accentAmber.copy(alpha = 0.38f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "تفعيل إذن التثبيت لمرة واحدة",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFFDE68A),
+                                    )
+                                    Text(
+                                        text = "اكتمل التنزيل بنجاح! فعّل خيار «تثبيت تطبيقات غير معروفة» لهذا التطبيق ثم ارجع، وسيبدأ التثبيت تلقائياً.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = textPrimary.copy(alpha = 0.90f),
+                                    )
+                                }
+                            }
+                        }
+
+                        UpdatePhase.READY_TO_INSTALL -> {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = accentEmerald.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accentEmerald.copy(alpha = 0.40f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = accentEmerald,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Text(
+                                        text = installerHint ?: "تم تنزيل التحديث والتحقق منه بالكامل. اضغط «تثبيت التحديث» لإنهاء العملية.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = textPrimary,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+
+                        UpdatePhase.ERROR, UpdatePhase.IDLE -> {
+                            if (noteLines.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = accentCyan,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "الجديد في النسخة v$targetVersionName",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = textPrimary,
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = Color.White.copy(alpha = 0.04f),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            noteLines.forEach { line ->
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.Top,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Check,
+                                                        contentDescription = null,
+                                                        tint = accentEmerald,
+                                                        modifier = Modifier
+                                                            .padding(top = 2.dp)
+                                                            .size(14.dp),
+                                                    )
+                                                    Text(
+                                                        text = line,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = textPrimary.copy(alpha = 0.88f),
+                                                        maxLines = 3,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (sizeBytes > 0L) {
+                                Text(
+                                    text = "حجم الحزمة: ${AppUpdater.formatBytes(sizeBytes)} • اتصال HTTPS مشفّر",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+
+                    // Feedback / Error banner
+                    val feedback = errorMessage ?: statusMessage
+                    if (!feedback.isNullOrBlank() && phase != UpdatePhase.READY_TO_INSTALL) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (errorMessage != null) accentError.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.07f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (errorMessage != null) accentError.copy(alpha = 0.40f) else Color.White.copy(alpha = 0.12f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = feedback,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (errorMessage != null) Color(0xFFFECACA) else textPrimary,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                    // Primary & Secondary CTAs
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        when (phase) {
+                            UpdatePhase.DOWNLOADING -> {
+                                OutlinedButton(
+                                    onClick = { downloadJob?.cancel() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .testTag("force_update_cancel_download_button"),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = textPrimary),
+                                ) {
+                                    Text("إيقاف التنزيل مؤقتاً", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            UpdatePhase.FETCHING_INFO, UpdatePhase.VERIFYING -> {
+                                Button(
+                                    onClick = {},
+                                    enabled = false,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(54.dp),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        disabledContainerColor = Color.White.copy(alpha = 0.10f),
+                                        disabledContentColor = textSecondary,
+                                    ),
+                                ) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("يرجى الانتظار لحظة…", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            UpdatePhase.PERMISSION_NEEDED -> {
+                                Button(
+                                    onClick = {
+                                        pendingAutoInstallAfterPermission = true
+                                        activity?.let { AppUpdater.openInstallPermissionSettings(it) }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(56.dp)
+                                        .testTag("force_update_permission_button"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accentAmber,
+                                        contentColor = Color(0xFF0F172A),
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Settings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("فتح الإعدادات والسماح بالتثبيت", fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+
+                            UpdatePhase.READY_TO_INSTALL -> {
+                                Button(
+                                    onClick = {
+                                        readyApk?.let { triggerInstaller(it) } ?: startInAppDownload()
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(56.dp)
+                                        .testTag("force_update_install_button"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accentEmerald,
+                                        contentColor = Color(0xFF052E16),
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.InstallMobile,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "تثبيت التحديث الآن",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) { AppUpdater.clearCachedApk(context) }
+                                            readyApk = null
+                                            startInAppDownload()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp),
+                                    colors = ButtonDefaults.textButtonColors(contentColor = textSecondary),
+                                ) {
+                                    Text("إعادة تنزيل الملف من جديد")
+                                }
+                            }
+
+                            UpdatePhase.ERROR, UpdatePhase.IDLE -> {
+                                Button(
+                                    onClick = { startInAppDownload() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(56.dp)
+                                        .testTag("force_update_now_button"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accentIndigo,
+                                        contentColor = Color.White,
+                                    ),
+                                ) {
+                                    Icon(
+                                        imageVector = if (phase == UpdatePhase.ERROR) Icons.Filled.Refresh else Icons.Filled.CloudDownload,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (phase == UpdatePhase.ERROR) "إعادة المحاولة" else "تنزيل وتثبيت التحديث",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        errorMessage = null
+                                        onRetryCheck()
+                                        scope.launch {
+                                            phase = UpdatePhase.FETCHING_INFO
+                                            val (reachable, found) = AppUpdater.checkForUpdateDetailed(context, force = true)
+                                            if (found != null) {
+                                                activeInfo = found
+                                                onUpdateResolved(found)
+                                                phase = UpdatePhase.IDLE
+                                            } else if (reachable) {
+                                                onUpdateCleared()
+                                                errorMessage = "أنت على أحدث إصدار."
+                                                phase = UpdatePhase.IDLE
+                                            } else {
+                                                errorMessage = "الإنترنت غير متصل الآن. تحقق من الشبكة وحاول مجدداً."
+                                                phase = UpdatePhase.IDLE
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp)
+                                        .testTag("force_update_recheck_button"),
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = textPrimary),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("تحقق من التحديث مجدداً", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // ---------- طمأنة على البيانات ----------
-            Row(
+            // ---------- Data Safety Footer ----------
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.045f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Security,
-                    contentDescription = null,
-                    tint = scheme.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "حسابك ودروسك وجداولك زي ما هي، مفيش حاجة بتتمسح مع التحديث.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = accentEmerald,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "بياناتك، حسابك، دروسك، ودرجاتك محفوظة بأمان تام ولن يُحذف أي شيء مع التحديث.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = textSecondary,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun UpdateStepsBar(phase: UpdatePhase) {
+private fun TelemetryTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White.copy(alpha = 0.055f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF94A3B8),
+                maxLines = 1,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFF8FAFC),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateStepsBar(
+    phase: UpdatePhase,
+    accentColor: Color,
+    emeraldColor: Color,
+) {
     val activeStep = when (phase) {
         UpdatePhase.IDLE, UpdatePhase.FETCHING_INFO, UpdatePhase.ERROR -> 0
         UpdatePhase.DOWNLOADING -> 1
@@ -1034,45 +1245,109 @@ private fun UpdateStepsBar(phase: UpdatePhase) {
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StepChip(label = "1. التنزيل", completed = activeStep >= 2, current = activeStep == 1, modifier = Modifier.weight(1f))
-        StepChip(label = "2. التأكيد", completed = activeStep >= 3, current = activeStep == 2, modifier = Modifier.weight(1f))
-        StepChip(label = "3. التثبيت", completed = false, current = activeStep == 3, modifier = Modifier.weight(1f))
+        StepNode(
+            number = "1",
+            label = "تنزيل",
+            completed = activeStep >= 2,
+            current = activeStep == 1,
+            accentColor = accentColor,
+            emeraldColor = emeraldColor,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 6.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (activeStep >= 2) emeraldColor else Color.White.copy(alpha = 0.14f)),
+        )
+        StepNode(
+            number = "2",
+            label = "تحقق",
+            completed = activeStep >= 3,
+            current = activeStep == 2,
+            accentColor = accentColor,
+            emeraldColor = emeraldColor,
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 6.dp)
+                .height(2.dp)
+                .clip(RoundedCornerShape(50))
+                .background(if (activeStep >= 3) emeraldColor else Color.White.copy(alpha = 0.14f)),
+        )
+        StepNode(
+            number = "3",
+            label = "تثبيت",
+            completed = false,
+            current = activeStep == 3,
+            accentColor = accentColor,
+            emeraldColor = emeraldColor,
+        )
     }
 }
 
 @Composable
-private fun StepChip(
+private fun StepNode(
+    number: String,
     label: String,
     completed: Boolean,
     current: Boolean,
-    modifier: Modifier = Modifier,
+    accentColor: Color,
+    emeraldColor: Color,
 ) {
-    val bg = when {
-        completed -> Color(0xFF10B981).copy(alpha = 0.28f)
-        current -> Color(0xFF38BDF8).copy(alpha = 0.30f)
-        else -> Color.White.copy(alpha = 0.08f)
+    val circleColor = when {
+        completed -> emeraldColor
+        current -> accentColor
+        else -> Color.White.copy(alpha = 0.10f)
     }
-    val border = when {
-        completed -> Color(0xFF34D399).copy(alpha = 0.60f)
-        current -> Color(0xFF7DD3FC).copy(alpha = 0.70f)
-        else -> Color.White.copy(alpha = 0.14f)
+    val textColor = when {
+        completed || current -> Color(0xFFF8FAFC)
+        else -> Color(0xFF94A3B8)
     }
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = bg,
-        border = BorderStroke(0.8.dp, border),
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        Surface(
+            shape = CircleShape,
+            color = circleColor,
+            border = BorderStroke(
+                1.dp,
+                when {
+                    completed -> emeraldColor
+                    current -> accentColor
+                    else -> Color.White.copy(alpha = 0.18f)
+                },
+            ),
+            modifier = Modifier.size(26.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (completed) {
+                    Icon(
+                        imageVector = Icons.Filled.Check,
+                        contentDescription = null,
+                        tint = Color(0xFF052E16),
+                        modifier = Modifier.size(14.dp),
+                    )
+                } else {
+                    Text(
+                        text = number,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (current) Color(0xFF0F172A) else textColor,
+                    )
+                }
+            }
+        }
         Text(
-            text = if (completed) "✓ $label" else label,
+            text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (current || completed) FontWeight.Bold else FontWeight.Normal,
-            color = Color.White,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+            fontWeight = if (current || completed) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
         )
     }
 }

@@ -102,6 +102,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
+import com.example.data.AiRepository
 import com.example.data.BaccalaureateDefaults
 import com.example.data.CourseAccessCode
 import com.example.data.CourseAttachment
@@ -218,6 +219,9 @@ fun VideosScreen(
     exams: List<Exam> = emptyList(),
     myExamResults: List<StudentExamResult> = emptyList(),
     onOpenExamsForCourse: (String) -> Unit = {},
+    aiRepository: AiRepository? = null,
+    onOpenAiPrompt: ((subject: String?, topic: String?, prompt: String) -> Unit)? = null,
+    onSaveAiToVault: ((title: String, body: String, subject: String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var lockedCoursePrompt by remember { mutableStateOf<VideoCourse?>(null) }
@@ -1506,6 +1510,11 @@ fun VideosScreen(
             uri = pdfUri,
             title = pdfTitle,
             subject = pdfSubject,
+            aiRepository = aiRepository,
+            onAskInFullAi = onOpenAiPrompt?.let { cb ->
+                { prompt -> cb(pdfSubject, pdfTitle, prompt) }
+            },
+            onSaveAiToVault = onSaveAiToVault,
             onDismiss = { activePdfPreview = null },
         )
     }

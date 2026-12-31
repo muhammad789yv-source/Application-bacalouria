@@ -84,6 +84,8 @@ import com.example.data.LessonStatus
 import com.example.data.LiveAppConfig
 import com.example.data.ScheduleItem
 import com.example.data.ScheduleStatus
+import com.example.data.StudySession
+import com.example.data.StudyStats
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.ui.components.AquaAmbientBackdrop
@@ -95,10 +97,15 @@ import com.example.ui.components.DeveloperSponsorCard
 import com.example.ui.components.HomeTasbeehQuickCard
 import com.example.ui.components.LiveCloudBadge
 import com.example.ui.components.rememberAquaGlassColors
+import androidx.compose.ui.text.style.TextAlign
 import com.example.utils.SavedItemsStore
 import com.example.utils.currentEpochDay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 
 @Composable
@@ -107,6 +114,7 @@ fun HomeDashboardScreen(
     lessonsState: UiState<List<BacklogLesson>>,
     schedulesState: UiState<List<ScheduleItem>>,
     liveConfigState: UiState<LiveAppConfig>,
+    sessionsState: UiState<List<StudySession>> = UiState.Success(emptyList()),
     hasUsedAi: Boolean = false,
     dailyAdviceState: UiState<String>? = null,
     isPrimaryOwner: Boolean = false,
@@ -164,8 +172,16 @@ fun HomeDashboardScreen(
     }
 
     val dailyGoalMinutes = max(30L, profile?.dailyGoalMinutes ?: 180L)
-    val totalFocusMinutes = profile?.totalStudyMinutes ?: 0L
-    val goalProgress = (totalFocusMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
+    val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
+    val hasSessionsData = sessions.isNotEmpty()
+    val todayFocusMinutes = remember(sessions, todayEpoch) {
+        StudyStats.minutesOnDay(sessions, todayEpoch)
+    }
+    val weeklyFocusDays = remember(sessions, todayEpoch) {
+        StudyStats.lastDaysMinutes(sessions, days = 7, todayEpoch = todayEpoch)
+    }
+    val totalFocusMinutes = profile?.totalStudyMinutes ?: sessions.sumOf { it.durationMinutes }
+    val goalProgress = (todayFocusMinutes.toFloat() / dailyGoalMinutes.toFloat()).coerceIn(0f, 1f)
     val requiredPerDayMinutes = pendingMinutes.toDouble() / max(1L, examDaysLeft).toDouble()
     val pressureRatio = (requiredPerDayMinutes / dailyGoalMinutes.toDouble()).toFloat()
 
@@ -669,11 +685,11 @@ fun HomeDashboardScreen(
                         AquaMetricGlassTile(
                             aqua = aqua,
                             icon = Icons.Filled.LocalFireDepartment,
-                            value = "$totalFocusMinutes د",
-                            label = "رصيد التركيز",
+                            value = "$todayFocusMinutes د",
+                            label = "تركيز اليوم",
                             accent = aqua.accentOcean,
                             progress = goalProgress,
-                            subtext = "هدف اليوم: $dailyGoalMinutes د (${(goalProgress * 100).toInt()}%)",
+                            subtext = "الهدف: $dailyGoalMinutes د (${(goalProgress * 100).toInt()}%) • الكلي $totalFocusMinutes د",
                             modifier = Modifier.weight(1f),
                         )
                         AquaMetricGlassTile(
@@ -724,6 +740,133 @@ fun HomeDashboardScreen(
                                 color = aqua.inkSecondary,
                                 modifier = Modifier.weight(1f),
                             )
+                        }
+                    }
+                }
+            }
+
+            // 7-Day Real Study Activity Bar Chart
+            item(key = "home_weekly_activity_chart") {
+                val weekTotal = weeklyFocusDays.sumOf { it.second }
+                val weekAvg = weekTotal / 7L
+                val maxDayMinutes = (weeklyFocusDays.maxOfOrNull { it.second } ?: 0L).coerceAtLeast(dailyGoalMinutes / 2L).coerceAtLeast(30L)
+                val dayFmt = remember { SimpleDateFormat("EEE", Locale("ar")) }
+                AquaGlassCard(
+                    colors = aqua,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("home_weekly_chart_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text(
+                                    text = "نشاط آخر 7 أيام",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = aqua.inkPrimary,
+                                )
+                                Text(
+                                    text = if (hasSessionsData) {
+                                        "الإجمالي $weekTotal د • المتوسط $weekAvg د/يوم"
+                                    } else {
+                                        "ابدأ جلسة تركيز ليظهر رسم نشاطك الأسبوعي"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = aqua.inkMuted,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = aqua.accentOcean.copy(alpha = 0.14f),
+                            ) {
+                                Text(
+                                    text = if (todayFocusMinutes >= dailyGoalMinutes) "تم الهدف 🎉" else "${(goalProgress * 100).toInt()}% اليوم",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (todayFocusMinutes >= dailyGoalMinutes) aqua.accentMint else aqua.accentOcean,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(106.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
+                            weeklyFocusDays.forEach { (epochDay, mins) ->
+                                val isToday = epochDay == todayEpoch
+                                val frac = (mins.toFloat() / maxDayMinutes.toFloat()).coerceIn(0f, 1f)
+                                val dayLabel = remember(epochDay) {
+                                    dayFmt.format(Date(TimeUnit.DAYS.toMillis(epochDay)))
+                                        .replace("ال", "")
+                                        .take(4)
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Bottom,
+                                ) {
+                                    Text(
+                                        text = if (mins > 0L) "$mins" else "·",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isToday) aqua.accentOcean else aqua.inkMuted,
+                                        fontWeight = if (isToday || mins > 0L) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.7f)
+                                            .height(62.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(aqua.inkMuted.copy(alpha = 0.10f)),
+                                        contentAlignment = Alignment.BottomCenter,
+                                    ) {
+                                        if (mins > 0L) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height((62.dp * frac).coerceAtLeast(8.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(
+                                                        if (isToday) {
+                                                            Brush.verticalGradient(listOf(aqua.accentAqua, aqua.accentOcean))
+                                                        } else {
+                                                            Brush.verticalGradient(
+                                                                listOf(
+                                                                    aqua.accentSky.copy(alpha = 0.75f),
+                                                                    aqua.accentOcean.copy(alpha = 0.55f),
+                                                                ),
+                                                            )
+                                                        },
+                                                    ),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = if (isToday) "اليوم" else dayLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isToday) aqua.inkPrimary else aqua.inkMuted,
+                                        fontWeight = if (isToday) FontWeight.ExtraBold else FontWeight.Normal,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

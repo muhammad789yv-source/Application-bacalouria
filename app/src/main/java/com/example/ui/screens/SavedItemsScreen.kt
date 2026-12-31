@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -297,6 +300,29 @@ fun SavedItemsScreen(
         }
     }
 
+    BackHandler(onBack = onBack)
+
+    fun shareNote(item: SavedItem) {
+        val text = buildString {
+            if (item.title.isNotBlank()) appendLine(item.title)
+            if (item.body.isNotBlank()) append(item.body)
+        }.trim()
+        if (text.isEmpty()) {
+            onNotify("الملاحظة فارغة.")
+            return
+        }
+        runCatching {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, item.title)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            context.startActivity(Intent.createChooser(sendIntent, "مشاركة الملاحظة"))
+        }.onFailure {
+            onNotify("تعذر فتح نافذة المشاركة.")
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
@@ -459,6 +485,7 @@ fun SavedItemsScreen(
                         },
                         onOpenImage = { viewingImage = item },
                         onPlay = { togglePlay(item) },
+                        onShare = { shareNote(item) },
                         onDelete = { pendingDelete = item },
                     )
                 }
@@ -595,6 +622,7 @@ private fun SavedItemCard(
     onEditText: () -> Unit,
     onOpenImage: () -> Unit,
     onPlay: () -> Unit,
+    onShare: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(
@@ -646,6 +674,16 @@ private fun SavedItemCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                         )
+                        IconButton(
+                            onClick = onShare,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "مشاركة الملاحظة",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         TextButton(onClick = onEditText) { Text("تعديل") }
                     }
                 }

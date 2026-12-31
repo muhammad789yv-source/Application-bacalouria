@@ -2005,5 +2005,269 @@ service cloud.firestore {
         allow delete: if isAdmin() && isValidId(examId) && isValidId(subId);
       }
     }
+
+    // --- WhatsApp-Style Social System: Directory, Friends, Direct Chats, Groups & Channels ---
+    match /user_directory/{userId} {
+      allow get, list: if isSignedIn();
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'bio', 'updatedAt']) &&
+        incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
+        incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
+        isValidAuthorRoleForCaller(incoming().role) &&
+        incoming().friendCode is string && incoming().friendCode.size() >= 6 && incoming().friendCode.size() <= 16 &&
+        (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().friendCode == existing().friendCode &&
+        incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
+        incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
+        isValidAuthorRoleForCaller(incoming().role) &&
+        (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(userId);
+    }
+
+    match /friend_codes/{code} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+        code.matches('^BAC-[A-Z0-9]{4,12}$') &&
+        incoming().userId == request.auth.uid &&
+        incoming().friendCode == code &&
+        incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
+        incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if isSignedIn() &&
+        existing().userId == request.auth.uid &&
+        incoming().userId == existing().userId &&
+        incoming().friendCode == existing().friendCode &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentTrack']) &&
+        incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
+        incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40;
+      allow delete: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    match /friend_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) &&
+        (request.auth.uid in resource.data.participantUids || isAdmin());
+      allow list: if isSignedIn() &&
+        request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(requestId) &&
+        incoming().fromUserId == request.auth.uid &&
+        incoming().toUserId is string && incoming().toUserId.size() >= 1 && incoming().toUserId != request.auth.uid &&
+        incoming().participantUids is list && incoming().participantUids.size() == 2 &&
+        request.auth.uid in incoming().participantUids &&
+        incoming().toUserId in incoming().participantUids &&
+        incoming().status == 'PENDING' &&
+        incoming().fromName is string && incoming().fromName.size() >= 1 && incoming().fromName.size() <= 80 &&
+        incoming().toName is string && incoming().toName.size() >= 1 && incoming().toName.size() <= 80 &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() && isValidId(requestId) &&
+        incoming().participantUids == existing().participantUids &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+          (existing().toUserId == request.auth.uid &&
+            incoming().fromUserId == existing().fromUserId &&
+            incoming().toUserId == existing().toUserId &&
+            incoming().status in ['ACCEPTED', 'DECLINED'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().status == 'DECLINED' &&
+            request.auth.uid in existing().participantUids &&
+            incoming().fromUserId == request.auth.uid &&
+            incoming().toUserId in existing().participantUids &&
+            incoming().toUserId != request.auth.uid &&
+            incoming().status == 'PENDING')
+        );
+      allow delete: if isSignedIn() && isValidId(requestId) &&
+        (request.auth.uid in existing().participantUids || isAdmin());
+    }
+
+    match /direct_chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) &&
+        (request.auth.uid in resource.data.participantUids || isAdmin());
+      allow list: if isSignedIn() &&
+        request.auth.uid in resource.data.participantUids;
+      allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(chatId) &&
+        incoming().participantUids is list && incoming().participantUids.size() == 2 &&
+        incoming().participantUids[0] != incoming().participantUids[1] &&
+        request.auth.uid in incoming().participantUids &&
+        incoming().participantNames is map && incoming().participantTracks is map &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() && isValidId(chatId) &&
+        request.auth.uid in existing().participantUids &&
+        incoming().participantUids == existing().participantUids &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt']) &&
+        incoming().lastMessageText is string && incoming().lastMessageText.size() <= 200 &&
+        incoming().lastMessageSenderId == request.auth.uid &&
+        incoming().lastMessageAt is timestamp && incoming().lastMessageAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin() && isValidId(chatId);
+
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && isValidId(chatId) &&
+          request.auth.uid in resource.data.participantUids;
+        allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(chatId) && isValidId(msgId) &&
+          incoming().chatId == chatId &&
+          incoming().senderId == request.auth.uid &&
+          incoming().participantUids is list && incoming().participantUids.size() == 2 &&
+          request.auth.uid in incoming().participantUids &&
+          exists(/databases/$(database)/documents/direct_chats/$(chatId)) &&
+          incoming().participantUids == get(/databases/$(database)/documents/direct_chats/$(chatId)).data.participantUids &&
+          incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
+          (!('replyToId' in incoming()) || (incoming().replyToId is string && incoming().replyToId.size() <= 128)) &&
+          (!('replyToName' in incoming()) || (incoming().replyToName is string && incoming().replyToName.size() <= 80)) &&
+          (!('replyToText' in incoming()) || (incoming().replyToText is string && incoming().replyToText.size() <= 200)) &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(chatId) && isValidId(msgId) &&
+          (existing().senderId == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /social_spaces/{spaceId} {
+      allow get: if isSignedIn() && isValidId(spaceId) &&
+        (resource.data.publicSpace == true || request.auth.uid in resource.data.memberUids || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.publicSpace == true || request.auth.uid in resource.data.memberUids || isAdmin());
+      allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(spaceId) &&
+        incoming().kind in ['GROUP', 'CHANNEL'] &&
+        incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+        incoming().description is string && incoming().description.size() <= 300 &&
+        incoming().subject is string && incoming().subject.size() >= 1 && incoming().subject.size() <= 50 &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().ownerName is string && incoming().ownerName.size() >= 1 && incoming().ownerName.size() <= 80 &&
+        incoming().inviteCode is string && incoming().inviteCode.size() >= 5 && incoming().inviteCode.size() <= 16 &&
+        incoming().inviteEnabled is bool &&
+        incoming().publicSpace is bool &&
+        incoming().onlyAdminsPost is bool &&
+        (incoming().kind != 'CHANNEL' || incoming().onlyAdminsPost == true) &&
+        incoming().adminUids is list && incoming().adminUids.size() == 1 && request.auth.uid in incoming().adminUids &&
+        incoming().memberUids is list && incoming().memberUids.size() == 1 && request.auth.uid in incoming().memberUids &&
+        incoming().memberCount == 1 &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() && isValidId(spaceId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().kind == existing().kind &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+          // Owner / App admin updates settings or regenerates invite code
+          ((existing().ownerId == request.auth.uid || isAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'updatedAt']) &&
+            (existing().kind != 'CHANNEL' || incoming().onlyAdminsPost == true) &&
+            incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+            incoming().description is string && incoming().description.size() <= 300 &&
+            incoming().inviteCode is string && incoming().inviteCode.size() >= 5 && incoming().inviteCode.size() <= 16) ||
+          // Any member joining via invite or public space (only adds their own uid)
+          (isUserActiveForCommunity() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt']) &&
+            !(request.auth.uid in existing().memberUids) &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().memberUids.size() <= 500 &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            (existing().publicSpace == true || existing().inviteEnabled == true)) ||
+          // Any non-owner member leaving (only removes their own uid)
+          (request.auth.uid in existing().memberUids &&
+            request.auth.uid != existing().ownerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'memberCount', 'updatedAt']) &&
+            !(request.auth.uid in incoming().memberUids) &&
+            existing().memberUids.hasAll(incoming().memberUids) &&
+            incoming().memberUids.size() + 1 == existing().memberUids.size()) ||
+          // Member or admin updating last message preview after posting
+          (isUserActiveForCommunity() &&
+            (request.auth.uid in existing().memberUids || isAdmin()) &&
+            (!existing().onlyAdminsPost || request.auth.uid in existing().adminUids || isAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderName', 'lastMessageAt', 'updatedAt']) &&
+            incoming().lastMessageText is string && incoming().lastMessageText.size() <= 200 &&
+            incoming().lastMessageSenderName is string && incoming().lastMessageSenderName.size() <= 80 &&
+            incoming().lastMessageAt is timestamp && incoming().lastMessageAt <= request.time)
+        );
+      allow delete: if isSignedIn() && isValidId(spaceId) &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && isValidId(spaceId) &&
+          exists(/databases/$(database)/documents/social_spaces/$(spaceId)) && (
+            get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.publicSpace == true ||
+            request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.memberUids ||
+            isAdmin()
+          );
+        allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(spaceId) && isValidId(msgId) &&
+          exists(/databases/$(database)/documents/social_spaces/$(spaceId)) &&
+          incoming().spaceId == spaceId &&
+          incoming().senderId == request.auth.uid &&
+          isValidAuthorRoleForCaller(incoming().senderRole) &&
+          (request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.memberUids || isAdmin()) &&
+          (get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.onlyAdminsPost == false ||
+            request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.adminUids ||
+            isAdmin()) &&
+          incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
+          incoming().senderTrack is string && incoming().senderTrack.size() >= 1 && incoming().senderTrack.size() <= 40 &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
+          (!('replyToId' in incoming()) || (incoming().replyToId is string && incoming().replyToId.size() <= 128)) &&
+          (!('replyToName' in incoming()) || (incoming().replyToName is string && incoming().replyToName.size() <= 80)) &&
+          (!('replyToText' in incoming()) || (incoming().replyToText is string && incoming().replyToText.size() <= 200)) &&
+          incoming().pinned == false &&
+          incoming().likedBy is list && incoming().likedBy.size() == 0 &&
+          incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+        allow update: if isSignedIn() && isValidId(spaceId) && isValidId(msgId) &&
+          incoming().senderId == existing().senderId &&
+          incoming().spaceId == existing().spaceId &&
+          incoming().createdAt == existing().createdAt && (
+            ((isAdmin() || (exists(/databases/$(database)/documents/social_spaces/$(spaceId)) &&
+                request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.adminUids)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['pinned']) &&
+              incoming().pinned is bool) ||
+            (isUserActiveForCommunity() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
+              incoming().likedBy.size() <= 500 &&
+              ((incoming().likedBy.size() == existing().likedBy.size() + 1 &&
+                request.auth.uid in incoming().likedBy &&
+                !(request.auth.uid in existing().likedBy) &&
+                incoming().likedBy.hasAll(existing().likedBy)) ||
+               (incoming().likedBy.size() + 1 == existing().likedBy.size() &&
+                request.auth.uid in existing().likedBy &&
+                !(request.auth.uid in incoming().likedBy) &&
+                existing().likedBy.hasAll(incoming().likedBy))))
+          );
+        allow delete: if isSignedIn() && isValidId(spaceId) && isValidId(msgId) &&
+          (existing().senderId == request.auth.uid || isAdmin() ||
+            (exists(/databases/$(database)/documents/social_spaces/$(spaceId)) &&
+              request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.adminUids));
+      }
+    }
+
+    match /space_invites/{inviteCode} {
+      allow get: if isSignedIn() && inviteCode.matches('^[A-Z0-9]{5,16}$');
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isUserActiveForCommunity() &&
+        inviteCode.matches('^[A-Z0-9]{5,16}$') &&
+        incoming().inviteCode == inviteCode &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().spaceId is string && incoming().spaceId.size() >= 1 && incoming().spaceId.size() <= 128 &&
+        incoming().kind in ['GROUP', 'CHANNEL'] &&
+        incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+        incoming().description is string && incoming().description.size() <= 300 &&
+        incoming().inviteEnabled is bool &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() &&
+        (existing().ownerId == request.auth.uid || isAdmin()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().spaceId == existing().spaceId &&
+        incoming().inviteCode == existing().inviteCode &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inviteEnabled', 'memberCount', 'updatedAt']) &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isSignedIn() &&
+        (existing().ownerId == request.auth.uid || isAdmin());
+    }
   }
 }

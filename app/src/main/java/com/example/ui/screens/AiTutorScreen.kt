@@ -251,9 +251,9 @@ fun AiTutorScreen(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "دردشة • بطاقات • اختبار • ملخص • تصحيح مقالي",
+                        text = if (fastMode) "وضع سريع ⚡ • ردود فورية • بطاقات • اختبار • تصحيح" else "تفكير عميق 🧠 • شرح مفصل • بطاقات • اختبار • تصحيح",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.88f),
+                        color = Color.White.copy(alpha = 0.9f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -492,8 +492,8 @@ private fun AiChatTab(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            // 1568 نفس سقف صور المساعد الذكي، عشان نص السؤال في الكتب الممسوحة يفضل مقروء.
-            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1568)
+            // 1280 توازن ممتاز بين وضوح النص وسرعة الرفع والتحليل.
+            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1280)
         }
     }
 
@@ -504,13 +504,19 @@ private fun AiChatTab(
     ) { success ->
         val uri = cameraUri
         if (success && uri != null) {
-            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1568)
+            attachedBitmap = decodeScaledBitmap(context, uri, maxDimension = 1280)
         }
     }
 
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+    LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+    LaunchedEffect(messages.lastOrNull()?.text?.length) {
+        val last = messages.lastOrNull()
+        if (last != null && last.isStreaming && last.text.isNotEmpty()) {
+            listState.scrollToItem(messages.lastIndex)
         }
     }
 
@@ -601,16 +607,58 @@ private fun AiChatTab(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(
-                            topStart = 18.dp,
-                            topEnd = 18.dp,
-                            bottomStart = if (msg.isUser) 18.dp else 4.dp,
-                            bottomEnd = if (msg.isUser) 4.dp else 18.dp,
+                            topStart = 20.dp,
+                            topEnd = 20.dp,
+                            bottomStart = if (msg.isUser) 20.dp else 6.dp,
+                            bottomEnd = if (msg.isUser) 6.dp else 20.dp,
                         ),
                         color = if (msg.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-                        border = if (msg.isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.widthIn(max = 318.dp),
+                        border = if (msg.isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+                        shadowElevation = if (msg.isUser) 2.dp else 1.dp,
+                        modifier = Modifier.widthIn(max = 326.dp),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp)) {
+                            if (!msg.isUser) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(bottom = 6.dp),
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        modifier = Modifier.size(20.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "المعلم الذكي",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    if (msg.isStreaming && msg.text.isNotBlank()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                        ) {
+                                            Text(
+                                                text = "يكتب…",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                             if (msg.hasImage) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -631,12 +679,27 @@ private fun AiChatTab(
                                 }
                             }
                             if (msg.isStreaming && msg.text.isBlank()) {
+                                var elapsedSec by remember(msg.id) { mutableIntStateOf(0) }
+                                LaunchedEffect(msg.id) {
+                                    while (true) {
+                                        kotlinx.coroutines.delay(1000)
+                                        elapsedSec += 1
+                                    }
+                                }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Text("يفكر الآن...", style = MaterialTheme.typography.bodySmall)
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.2.dp)
+                                    Text(
+                                        text = if (elapsedSec == 0) {
+                                            if (fastMode) "يجهّز رداً سريعاً…" else "يحلل سؤالك بعمق…"
+                                        } else {
+                                            if (fastMode) "يجهّز الرد… (${elapsedSec}ث)" else "يحلل بعمق… (${elapsedSec}ث)"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             } else if (msg.isUser) {
                                 SelectionContainer {

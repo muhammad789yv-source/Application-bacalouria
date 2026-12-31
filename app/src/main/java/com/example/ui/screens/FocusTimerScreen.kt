@@ -56,6 +56,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -85,12 +86,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BaccalaureateDefaults
 import com.example.data.StudySession
+import com.example.data.StudyStats
 import com.example.data.UiState
 import com.example.ui.components.SubjectChipBadge
 import com.example.utils.FocusTimerMode
 import com.example.utils.FocusTimerService
 import com.example.utils.FocusTimerStore
 import com.example.utils.StudyNotificationManager
+import com.example.utils.currentEpochDay
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -105,6 +108,7 @@ fun FocusTimerScreen(
     pomodoroEnabled: Boolean,
     initialSubject: String?,
     initialLessonTitle: String?,
+    dailyGoalMinutes: Long = 180L,
     onCompleteSession: (subject: String, minutes: Long, lessonTitle: String?) -> Unit,
 ) {
     val context = LocalContext.current
@@ -221,15 +225,36 @@ fun FocusTimerScreen(
     val sessions = (sessionsState as? UiState.Success)?.data.orEmpty()
 
     val focusPresets = listOf(15, 25, 45, 60, 90)
-    val todayStats = remember(sessions) {
-        val todayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-        val todayKey = todayFmt.format(Date())
-        val todaySessions = sessions.filter { s ->
-            val ms = s.createdAt?.toDate()?.time ?: return@filter false
-            todayFmt.format(Date(ms)) == todayKey
-        }
-        Pair(todaySessions.size, todaySessions.sumOf { it.durationMinutes })
+    val techniquePresets = remember {
+        listOf(
+            Triple("بومودورو", 25, 5),
+            Triple("عمل عميق", 50, 10),
+            Triple("سباق سريع", 15, 3),
+            Triple("محاكاة امتحان", 90, 15),
+        )
     }
+    var selectedFocusPreset by remember { mutableStateOf(25) }
+    var selectedBreakPreset by remember { mutableStateOf(5) }
+    val todayEpoch = currentEpochDay()
+    val todayStats = remember(sessions, todayEpoch) {
+        val todayCount = sessions.count { StudyStats.epochDayOf(it) == todayEpoch }
+        val todayMins = StudyStats.minutesOnDay(sessions, todayEpoch)
+        Pair(todayCount, todayMins)
+    }
+    val weeklySubjectMinutes = remember(sessions, todayEpoch) {
+        sessions
+            .filter { s ->
+                val d = StudyStats.epochDayOf(s) ?: return@filter false
+                d in (todayEpoch - 6L)..todayEpoch && s.durationMinutes > 0L
+            }
+            .groupBy { it.subject.ifBlank { "عام" } }
+            .mapValues { (_, list) -> list.sumOf { it.durationMinutes } }
+            .entries
+            .sortedByDescending { it.value }
+            .take(5)
+    }
+    val safeGoal = dailyGoalMinutes.coerceAtLeast(30L)
+    val goalProgress = (todayStats.second.toFloat() / safeGoal.toFloat()).coerceIn(0f, 1f)
 
     val heroBrush = when (currentMode) {
         FocusTimerMode.FOCUS -> Brush.linearGradient(
@@ -397,10 +422,15 @@ fun FocusTimerScreen(
                                         val selected = currentMode == mode
                                         Surface(
                                             onClick = {
+                                                val targetMinutes = when (mode) {
+                                                    FocusTimerMode.FOCUS -> selectedFocusPreset
+                                                    FocusTimerMode.SHORT_BREAK -> selectedBreakPreset
+                                                    FocusTimerMode.LONG_BREAK -> (selectedBreakPreset * 3).coerceIn(15, 30)
+                                                }
                                                 FocusTimerService.stopAndReset(
                                                     context = context,
                                                     mode = mode,
-                                                    minutes = mode.defaultMinutes,
+                                                    minutes = targetMinutes,
                                                 )
                                             },
                                             shape = RoundedCornerShape(999.dp),
@@ -729,6 +759,59 @@ fun FocusTimerScreen(
                     ) {
                         if (currentMode == FocusTimerMode.FOCUS) {
                             Text(
+                                text = "تقنيات المذاكرة الذكية",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(techniquePresets) { (name, focusMins, breakMins) ->
+                                    val selected = timerState.minutes == focusMins && !isRunning
+                                    Surface(
+                                        onClick = {
+                                            if (!isRunning) {
+                                                selectedFocusPreset = focusMins
+                                                selectedBreakPreset = breakMins
+                                                FocusTimerService.stopAndReset(
+                                                    context = context,
+                                                    mode = FocusTimerMode.FOCUS,
+                                                    minutes = focusMins,
+                                                )
+                                            }
+                                        },
+                                        enabled = !isRunning,
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        ),
+                                        modifier = Modifier.testTag("focus_technique_${focusMins}"),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            Text(
+                                                text = name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = "$focusMins / $breakMins د",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text(
                                 text = "مدة الجلسة السريعة",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
@@ -804,6 +887,132 @@ fun FocusTimerScreen(
                         accent = Color(0xFF10B981),
                         modifier = Modifier.weight(1f),
                     )
+                }
+            }
+
+            // Daily Focus Goal Progress Card
+            item(key = "daily_focus_goal_card") {
+                val remainingGoal = (safeGoal - todayStats.second).coerceAtLeast(0L)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "هدف التركيز اليومي",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                            )
+                            Text(
+                                text = "${todayStats.second} / $safeGoal د (${(goalProgress * 100).toInt()}%)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (remainingGoal == 0L) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { goalProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = if (remainingGoal == 0L) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        )
+                        Text(
+                            text = if (remainingGoal == 0L) {
+                                "أنجزت هدفك اليومي بالكامل! أحسنت يا بطل."
+                            } else {
+                                "متبقي لك $remainingGoal دقيقة لتحقيق هدف اليوم."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // Weekly Subject Focus Breakdown
+            if (weeklySubjectMinutes.isNotEmpty()) {
+                item(key = "weekly_subject_breakdown") {
+                    val topMinutes = weeklySubjectMinutes.first().value.coerceAtLeast(1L)
+                    val weekTotal = weeklySubjectMinutes.sumOf { it.value }
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "توزيع مذاكرتك (آخر 7 أيام)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                                Text(
+                                    text = "$weekTotal دقيقة",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            weeklySubjectMinutes.forEach { (subject, mins) ->
+                                val frac = (mins.toFloat() / topMinutes.toFloat()).coerceIn(0.05f, 1f)
+                                val color = BaccalaureateDefaults.subjectColor(subject)
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = subject,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Text(
+                                            text = "$mins د",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = color,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(color.copy(alpha = 0.14f)),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(frac)
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(color),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

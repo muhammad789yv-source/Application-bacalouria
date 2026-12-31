@@ -110,6 +110,7 @@ fun NotificationsScreen(
     val inbox by StudyNotificationManager.inbox.collectAsStateWithLifecycle()
     val prefs by StudyNotificationManager.prefs.collectAsStateWithLifecycle()
     val digest by StudyNotificationManager.digest.collectAsStateWithLifecycle()
+    val diagnostics by StudyNotificationManager.diagnostics.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Inbox, 1 = Settings
     var selectedCategory by remember { mutableStateOf<StudyNotifCategory?>(null) }
@@ -124,6 +125,7 @@ fun NotificationsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasPermission = StudyNotificationManager.hasNotificationPermission(context)
                 ignoringBattery = StudyNotificationManager.isIgnoringBatteryOptimizations(context)
+                StudyNotificationManager.refreshDiagnostics(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -135,9 +137,11 @@ fun NotificationsScreen(
     ) { granted ->
         hasPermission = granted || StudyNotificationManager.hasNotificationPermission(context)
         if (hasPermission) {
-            StudyNotificationManager.schedulePeriodicReminders(context)
-            onNotify("تم تفعيل إشعارات المهام اليومية بنجاح!")
+            StudyNotificationManager.schedulePeriodicReminders(context, forceReschedule = true)
+            StudyNotificationManager.refreshDiagnostics(context)
+            onNotify("تم تفعيل إشعارات المهام اليومية وإعادة الجدولة بنجاح!")
         } else {
+            StudyNotificationManager.refreshDiagnostics(context)
             onNotify("يمكنك تفعيل إذن الإشعارات لاحقاً من إعدادات الهاتف.")
         }
     }
@@ -307,6 +311,136 @@ fun NotificationsScreen(
                                     ) {
                                         Text("إعدادات الهاتف", maxLines = 1)
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Diagnostics Status Banner
+                item(key = "notif_diagnostics_card") {
+                    val timeFmt = remember { SimpleDateFormat("hh:mm a", Locale("ar")) }
+                    val allHealthy = hasPermission && diagnostics.channelsEnabled && diagnostics.jobScheduled
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (allHealthy) {
+                            Color(0xFF0F766E).copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (allHealthy) Color(0xFF0F766E).copy(alpha = 0.35f)
+                            else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (allHealthy) Icons.Filled.NotificationsActive else Icons.Filled.Alarm,
+                                    contentDescription = null,
+                                    tint = if (allHealthy) Color(0xFF0F766E) else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = if (allHealthy) "نظام الإشعارات جاهز ونشط" else "فحص حالة الإشعارات في الخلفية",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                DiagPill(
+                                    label = if (hasPermission) "الإذن: ✓" else "الإذن: موقوف",
+                                    ok = hasPermission,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                DiagPill(
+                                    label = if (diagnostics.channelsEnabled) "القنوات: ✓" else "قناة مكتومة",
+                                    ok = diagnostics.channelsEnabled,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                DiagPill(
+                                    label = if (ignoringBattery) "البطارية: ✓" else "مقيّدة",
+                                    ok = ignoringBattery,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            val detailLine = buildString {
+                                if (diagnostics.nextPeriodicAtMs > System.currentTimeMillis()) {
+                                    append("القادم: ${timeFmt.format(Date(diagnostics.nextPeriodicAtMs))}")
+                                } else {
+                                    append("الجدول الدوري جاهز")
+                                }
+                                if (diagnostics.lastSentAtMs > 0L) {
+                                    append(" • آخر وصول: ${timeFmt.format(Date(diagnostics.lastSentAtMs))}")
+                                }
+                            }
+                            Text(
+                                text = detailLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (diagnostics.disabledChannelNames.isNotEmpty()) {
+                                Text(
+                                    text = "قنوات مكتومة: ${diagnostics.disabledChannelNames.joinToString("، ")} — افتح إعدادات الهاتف لتفعيلها.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            } else if (diagnostics.lastFailureReason.isNotBlank()) {
+                                Text(
+                                    text = "آخر ملاحظة: ${diagnostics.lastFailureReason}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        StudyNotificationManager.schedulePeriodicReminders(context, forceReschedule = true)
+                                        onNotify("تمت إعادة جدولة كل التذكيرات بنجاح!")
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("notifications_reschedule_all_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("إعادة جدولة", maxLines = 1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                }
+                                Button(
+                                    onClick = {
+                                        if (!hasPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            return@Button
+                                        }
+                                        val ok = StudyNotificationManager.scheduleQuickTestAlarm(context, delaySeconds = 10)
+                                        onNotify(
+                                            if (ok) "اقفل التطبيق الآن — هيوصلك إشعار الخلفية خلال 10 ثواني!"
+                                            else "تعذر جدولة اختبار الخلفية. تحقق من إعدادات الهاتف.",
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .weight(1.25f)
+                                        .height(48.dp)
+                                        .testTag("notifications_quick_bg_test_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text("اختبر بعد 10 ثواني", maxLines = 1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -788,6 +922,32 @@ fun NotificationsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DiagPill(
+    label: String,
+    ok: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val bg = if (ok) Color(0xFF0F766E).copy(alpha = 0.14f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+    val fg = if (ok) Color(0xFF0F766E) else MaterialTheme.colorScheme.onErrorContainer
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+        )
     }
 }
 

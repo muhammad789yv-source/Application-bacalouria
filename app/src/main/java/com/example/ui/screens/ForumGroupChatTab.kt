@@ -116,6 +116,8 @@ fun ForumGroupChatTab(
     blobRepository: FileBlobRepository? = null,
     autoDownloadMedia: Boolean = true,
     onOpenSettings: (() -> Unit)? = null,
+    onStartDirectChat: ((uid: String, name: String, track: String) -> Unit)? = null,
+    onAddFriend: ((uid: String, name: String, track: String) -> Unit)? = null,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -517,6 +519,12 @@ fun ForumGroupChatTab(
                                 onDelete = { pendingDeleteMessage = msg },
                                 onReport = { onReportMessage(msg) },
                                 onMuteAuthor = { onModerateAuthor(msg.authorId, AccountStatus.MUTED) },
+                                onDirectMessage = onStartDirectChat?.let { cb ->
+                                    { cb(msg.authorId, msg.authorName, msg.authorTrack) }
+                                },
+                                onAddFriend = onAddFriend?.let { cb ->
+                                    { cb(msg.authorId, msg.authorName, msg.authorTrack) }
+                                },
                                 onBanAuthor = { onModerateAuthor(msg.authorId, AccountStatus.BANNED) },
                                 onNotify = onNotify,
                                 blobRepository = blobRepository,
@@ -834,6 +842,8 @@ private fun ChatBubbleItem(
     onDelete: () -> Unit,
     onReport: () -> Unit,
     onMuteAuthor: () -> Unit,
+    onDirectMessage: (() -> Unit)? = null,
+    onAddFriend: (() -> Unit)? = null,
     onBanAuthor: () -> Unit,
     onNotify: (String) -> Unit,
     blobRepository: FileBlobRepository? = null,
@@ -960,6 +970,26 @@ private fun ChatBubbleItem(
                                     onClick = {
                                         menuExpanded = false
                                         onTogglePin()
+                                    },
+                                )
+                            }
+                            if (!isMine && onDirectMessage != null) {
+                                DropdownMenuItem(
+                                    text = { Text("مراسلة خاصة") },
+                                    leadingIcon = { Icon(Icons.Filled.Forum, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onDirectMessage()
+                                    },
+                                )
+                            }
+                            if (!isMine && onAddFriend != null) {
+                                DropdownMenuItem(
+                                    text = { Text("إضافة صديق") },
+                                    leadingIcon = { Icon(Icons.Filled.CheckCircle, contentDescription = null) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onAddFriend()
                                     },
                                 )
                             }

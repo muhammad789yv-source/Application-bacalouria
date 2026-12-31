@@ -131,6 +131,7 @@ fun LibraryScreen(
     blobRepository: FileBlobRepository? = null,
     aiRepository: AiRepository? = null,
     onOpenAiPrompt: ((subject: String?, topic: String?, prompt: String) -> Unit)? = null,
+    onSaveAiToVault: ((title: String, body: String, subject: String) -> Unit)? = null,
     onOpenVideos: (() -> Unit)? = null,
     onRetryBooks: (() -> Unit)? = null,
     /** امتحان من كتاب بوتي: بتبعت بيانات الكتاب ومسار النسخة المنزّلة لفوق عشان يتولّد الأسئلة. */
@@ -1123,6 +1124,7 @@ fun LibraryScreen(
             onAskInFullAi = onOpenAiPrompt?.let { callback ->
                 { prompt -> callback(matchedBook?.subject, item.title, prompt) }
             },
+            onSaveAiToVault = onSaveAiToVault,
             onDismiss = { viewingLocalPdf = null },
         )
     }

@@ -103,6 +103,34 @@ object SavedItemsStore {
         }
     }
 
+    private val writeLock = Any()
+
+    /** يضيف ملاحظة نصية جديدة بأعلى القائمة (تستخدمها شاشات المعلم الذكي وقارئ PDF). */
+    fun addTextNote(
+        context: Context,
+        title: String,
+        body: String,
+        subject: String? = null,
+    ): SavedItem = synchronized(writeLock) {
+        val cleanSubject = subject?.trim().orEmpty().takeIf { it.isNotBlank() && it != "عام" }
+        val cleanTitle = title.trim().ifBlank { "ملاحظة ذكية" }.take(120)
+        val prefixedTitle = if (cleanSubject != null && !cleanTitle.startsWith("[$cleanSubject]")) {
+            "[$cleanSubject] $cleanTitle"
+        } else {
+            cleanTitle
+        }
+        val item = SavedItem(
+            id = newId(),
+            kind = SavedItemKind.TEXT,
+            title = prefixedTitle,
+            body = body.trim().take(12_000),
+            createdAt = System.currentTimeMillis(),
+        )
+        val next = (listOf(item) + load(context)).sortedByDescending { it.createdAt }
+        save(context, next)
+        item
+    }
+
     /**
      * ينسخ صورة من معرض الجهاز جوه مساحة التطبيق.
      * النسخ مهم: الصورة الأصلية ممكن تتحذف من المعرض بعد كده.

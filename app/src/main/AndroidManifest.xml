@@ -35,6 +35,14 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="baccalaureate"
+                    android:host="join" />
+            </intent-filter>
         </activity>
 
         <service
@@ -86,6 +94,7 @@
                 <action android:name="com.example.action.STUDY_MORNING_REMINDER" />
                 <action android:name="com.example.action.STUDY_EVENING_REMINDER" />
                 <action android:name="com.example.action.STUDY_PERIODIC_DHIKR" />
+                <action android:name="com.example.action.STUDY_QUICK_TEST" />
             </intent-filter>
         </receiver>
 

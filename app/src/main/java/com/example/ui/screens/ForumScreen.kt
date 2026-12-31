@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Groups
@@ -39,6 +40,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -118,8 +120,21 @@ fun ForumScreen(
     onOpenSettings: (() -> Unit)? = null,
     onOpenAnnouncements: () -> Unit = {},
     unreadAnnouncementsCount: Int = 0,
+    socialContent: (@Composable () -> Unit)? = null,
+    pendingFriendRequestsCount: Int = 0,
+    openSocialInitially: Boolean = false,
+    onStartDirectChat: ((uid: String, name: String, track: String) -> Unit)? = null,
+    onAddFriend: ((uid: String, name: String, track: String) -> Unit)? = null,
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val hasSocial = socialContent != null
+    var selectedTab by remember(hasSocial) {
+        mutableIntStateOf(if (hasSocial && openSocialInitially) 0 else if (hasSocial) 0 else 1)
+    }
+    LaunchedEffect(openSocialInitially, hasSocial) {
+        if (hasSocial && openSocialInitially) {
+            selectedTab = 0
+        }
+    }
     var pendingReport by remember { mutableStateOf<PendingReport?>(null) }
 
     val currentStatus = profile?.accountStatusEnum ?: AccountStatus.ACTIVE
@@ -296,11 +311,20 @@ fun ForumScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val tabItems = listOf(
-                        Triple(0, "المحادثة", Icons.Filled.Forum),
-                        Triple(1, if (totalPostsCount > 0) "الأسئلة ($totalPostsCount)" else "الأسئلة", Icons.Filled.QuestionAnswer),
-                        Triple(2, if (pinnedPosts.isNotEmpty()) "المثبّت (${pinnedPosts.size})" else "المثبّت", Icons.Filled.PushPin),
-                    )
+                    val tabItems = buildList {
+                        if (hasSocial) {
+                            add(
+                                Triple(
+                                    0,
+                                    if (pendingFriendRequestsCount > 0) "واتس ($pendingFriendRequestsCount)" else "واتس",
+                                    Icons.Filled.Chat,
+                                ),
+                            )
+                        }
+                        add(Triple(1, "الغرف", Icons.Filled.Forum))
+                        add(Triple(2, if (totalPostsCount > 0) "الأسئلة ($totalPostsCount)" else "الأسئلة", Icons.Filled.QuestionAnswer))
+                        add(Triple(3, if (pinnedPosts.isNotEmpty()) "المثبّت" else "المثبّت", Icons.Filled.PushPin))
+                    }
                     tabItems.forEach { (idx, label, icon) ->
                         val active = selectedTab == idx
                         Surface(
@@ -354,7 +378,9 @@ fun ForumScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (selectedTab) {
-                    0 -> ForumGroupChatTab(
+                    0 -> socialContent?.invoke()
+
+                    1 -> ForumGroupChatTab(
                         activeRoomId = activeRoomId,
                         messagesState = messagesState,
                         currentUserId = currentUserId,
@@ -383,9 +409,16 @@ fun ForumScreen(
                         blobRepository = blobRepository,
                         autoDownloadMedia = autoDownloadMedia,
                         onOpenSettings = onOpenSettings,
+                        onStartDirectChat = onStartDirectChat?.let { start ->
+                            { uid, name, track ->
+                                start(uid, name, track)
+                                if (hasSocial) selectedTab = 0
+                            }
+                        },
+                        onAddFriend = onAddFriend,
                     )
 
-                    1 -> ForumPostsTab(
+                    2 -> ForumPostsTab(
                         postsState = postsState,
                         repliesState = repliesState,
                         currentUserId = currentUserId,
@@ -436,7 +469,7 @@ fun ForumScreen(
                         resources = resources,
                         onOpenPost = { postId ->
                             onSelectPost(postId)
-                            selectedTab = 1
+                            selectedTab = 2
                         },
                     )
                 }

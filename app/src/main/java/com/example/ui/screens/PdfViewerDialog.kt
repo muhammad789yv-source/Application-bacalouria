@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.LightMode
@@ -213,11 +214,12 @@ private val HIGHLIGHTER_COLORS = listOf(
     Color(0xFFC4B5FD), // بنفسجي فاتح
 )
 
-/** أوضاع القراءة: عادي، ورقي دافئ (Sepia)، وليلي مريح للعين. */
+/** أوضاع القراءة: عادي، ورقي دافئ (Sepia)، ليلي مريح، وOLED أسود عميق. */
 private enum class PdfReadTheme(val labelAr: String) {
     LIGHT("عادي"),
     SEPIA("ورقي دافئ"),
     NIGHT("ليلي"),
+    OLED("OLED داكن"),
 }
 
 private val SEPIA_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
@@ -235,9 +237,21 @@ private val SEPIA_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
 private val NIGHT_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
     ColorMatrix(
         floatArrayOf(
-            -1f, 0f, 0f, 0f, 255f,
-            0f, -1f, 0f, 0f, 255f,
-            0f, 0f, -1f, 0f, 255f,
+            -0.92f, 0f, 0f, 0f, 232f,
+            0f, -0.92f, 0f, 0f, 236f,
+            0f, 0f, -0.88f, 0f, 240f,
+            0f, 0f, 0f, 1f, 0f,
+        ),
+    ),
+)
+
+/** مصفوفة OLED عالية التباين للسهر: خلفية سوداء شبه خالصة لتوفير البطارية وإراحة العين. */
+private val OLED_PAGE_FILTER: ColorFilter = ColorFilter.colorMatrix(
+    ColorMatrix(
+        floatArrayOf(
+            -1.08f, 0f, 0f, 0f, 238f,
+            0f, -1.08f, 0f, 0f, 238f,
+            0f, 0f, -1.05f, 0f, 232f,
             0f, 0f, 0f, 1f, 0f,
         ),
     ),
@@ -367,6 +381,15 @@ private object PdfReaderPrefs {
         write(context, json)
     }
 
+    fun readingDim(context: Context): Float =
+        read(context).optDouble("dim", 0.0).toFloat().coerceIn(0f, 0.5f)
+
+    fun setReadingDim(context: Context, dim: Float) {
+        val json = read(context)
+        runCatching { json.put("dim", dim.coerceIn(0f, 0.5f).toDouble()) }
+        write(context, json)
+    }
+
     fun lastPage(context: Context, docKey: String): Int =
         read(context).optJSONObject("last")?.optInt(docKey, 0) ?: 0
 
@@ -388,6 +411,7 @@ fun PdfViewerDialog(
     subject: String? = null,
     aiRepository: AiRepository? = null,
     onAskInFullAi: ((prompt: String) -> Unit)? = null,
+    onSaveAiToVault: ((title: String, body: String, subject: String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -411,7 +435,15 @@ fun PdfViewerDialog(
         )
     }
     var readTheme by remember { mutableStateOf(PdfReaderPrefs.readTheme(context)) }
-    val nightMode = readTheme == PdfReadTheme.NIGHT
+    var readingDim by remember { mutableFloatStateOf(PdfReaderPrefs.readingDim(context)) }
+    var showComfortBar by remember { mutableStateOf(false) }
+    var readingSeconds by remember(uri) { mutableIntStateOf(0) }
+    LaunchedEffect(uri) {
+        while (true) {
+            delay(1000)
+            readingSeconds += 1
+        }
+    }
     var showThumbnailStrip by remember { mutableStateOf(false) }
     var showPageGrid by remember { mutableStateOf(false) }
     var pageRotationDegrees by remember(uri, currentPage) { mutableIntStateOf(0) }
@@ -721,14 +753,19 @@ fun PdfViewerDialog(
                             if (pageCount > 0) {
                                 val pct = (((currentPage + 1).toFloat() / pageCount.toFloat()) * 100f).toInt().coerceIn(0, 100)
                                 val noteLabel = if (currentPage in annotatedPages) " • بها ملاحظات" else ""
+                                val mins = readingSeconds / 60
+                                val secs = readingSeconds % 60
+                                val timerLabel = " • ${mins}:${secs.toString().padStart(2, '0')}"
                                 Text(
-                                    text = "صفحة ${currentPage + 1} من $pageCount • $pct%$noteLabel",
+                                    text = "صفحة ${currentPage + 1} من $pageCount • $pct%$timerLabel$noteLabel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (currentPage in annotatedPages) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -807,6 +844,73 @@ fun PdfViewerDialog(
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         )
+                    }
+                    // Collapsible Reading Comfort Bar (4 themes + eye-comfort dimmer)
+                    AnimatedVisibility(visible = showComfortBar && barsExpanded && !showAnnotationBar) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    items(PdfReadTheme.entries) { themeOption ->
+                                        FilterChip(
+                                            selected = readTheme == themeOption,
+                                            onClick = {
+                                                readTheme = themeOption
+                                                PdfReaderPrefs.setReadTheme(context, themeOption)
+                                            },
+                                            label = {
+                                                Text(
+                                                    text = themeOption.labelAr,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (readTheme == themeOption) FontWeight.Bold else FontWeight.Medium,
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Brightness6,
+                                        contentDescription = "خفوت مريح للعين",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "راحة العين",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Slider(
+                                        value = readingDim,
+                                        onValueChange = { readingDim = it },
+                                        onValueChangeFinished = {
+                                            PdfReaderPrefs.setReadingDim(context, readingDim)
+                                        },
+                                        valueRange = 0f..0.48f,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = "${((1f - readingDim) * 100f).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1050,12 +1154,18 @@ fun PdfViewerDialog(
                     HorizontalDivider()
                 }
 
-                // Page Canvas + Drawing Overlay
+                // Page Canvas + Drawing Overlay (theme-matched paper backdrop)
+                val viewportBackdrop = when (readTheme) {
+                    PdfReadTheme.LIGHT -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    PdfReadTheme.SEPIA -> Color(0xFFE7DAC2)
+                    PdfReadTheme.NIGHT -> Color(0xFF131924)
+                    PdfReadTheme.OLED -> Color(0xFF040507)
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .background(viewportBackdrop)
                         .padding(10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1119,6 +1229,9 @@ fun PdfViewerDialog(
                                             Modifier
                                                 .pointerInput(currentPage, uri) {
                                                     detectTapGestures(
+                                                        onTap = {
+                                                            barsExpanded = !barsExpanded
+                                                        },
                                                         onDoubleTap = {
                                                             val nextZoom = if (zoomScale < 1.8f) 2.5f else 1f
                                                             zoomScale = nextZoom
@@ -1174,14 +1287,34 @@ fun PdfViewerDialog(
                                     PdfReadTheme.LIGHT -> null
                                     PdfReadTheme.SEPIA -> SEPIA_PAGE_FILTER
                                     PdfReadTheme.NIGHT -> NIGHT_PAGE_FILTER
+                                    PdfReadTheme.OLED -> OLED_PAGE_FILTER
                                 }
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "صفحة ${currentPage + 1} من $title",
-                                    contentScale = ContentScale.Fit,
-                                    colorFilter = pageColorFilter,
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    shadowElevation = if (readTheme == PdfReadTheme.OLED) 0.dp else 6.dp,
+                                    color = Color.Transparent,
                                     modifier = Modifier.fillMaxSize(),
-                                )
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        Image(
+                                            bitmap = bmp.asImageBitmap(),
+                                            contentDescription = "صفحة ${currentPage + 1} من $title",
+                                            contentScale = ContentScale.Fit,
+                                            colorFilter = pageColorFilter,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        if (readingDim > 0.01f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        (if (readTheme == PdfReadTheme.SEPIA) Color(0xFF452C12) else Color.Black)
+                                                            .copy(alpha = readingDim),
+                                                    ),
+                                            )
+                                        }
+                                    }
+                                }
 
                                 // قيم الليزر بتتقري هنا عشان الكانفس يرسم من جديد مع كل خطوة في الاختفاء.
                                 val laserDrawAlpha = laserAlpha
@@ -1585,11 +1718,28 @@ fun PdfViewerDialog(
                                     )
 
                                     IconButton(
+                                        onClick = { showComfortBar = !showComfortBar },
+                                        modifier = Modifier.testTag("pdf_comfort_bar_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Brightness6,
+                                            contentDescription = "راحة العين والسطوع",
+                                            tint = if (showComfortBar || readingDim > 0.01f) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
+                                    IconButton(
                                         onClick = {
                                             val next = when (readTheme) {
                                                 PdfReadTheme.LIGHT -> PdfReadTheme.SEPIA
                                                 PdfReadTheme.SEPIA -> PdfReadTheme.NIGHT
-                                                PdfReadTheme.NIGHT -> PdfReadTheme.LIGHT
+                                                PdfReadTheme.NIGHT -> PdfReadTheme.OLED
+                                                PdfReadTheme.OLED -> PdfReadTheme.LIGHT
                                             }
                                             readTheme = next
                                             PdfReaderPrefs.setReadTheme(context, next)
@@ -1600,13 +1750,14 @@ fun PdfViewerDialog(
                                             imageVector = when (readTheme) {
                                                 PdfReadTheme.LIGHT -> Icons.Filled.LightMode
                                                 PdfReadTheme.SEPIA -> Icons.Filled.MenuBook
-                                                PdfReadTheme.NIGHT -> Icons.Filled.DarkMode
+                                                PdfReadTheme.NIGHT, PdfReadTheme.OLED -> Icons.Filled.DarkMode
                                             },
                                             contentDescription = "وضع القراءة: ${readTheme.labelAr}",
                                             tint = when (readTheme) {
                                                 PdfReadTheme.LIGHT -> MaterialTheme.colorScheme.onSurfaceVariant
                                                 PdfReadTheme.SEPIA -> Color(0xFFB45309)
                                                 PdfReadTheme.NIGHT -> MaterialTheme.colorScheme.primary
+                                                PdfReadTheme.OLED -> Color(0xFF38BDF8)
                                             },
                                             modifier = Modifier.size(18.dp),
                                         )
@@ -1780,6 +1931,7 @@ fun PdfViewerDialog(
                                             PdfReadTheme.LIGHT -> null
                                             PdfReadTheme.SEPIA -> SEPIA_PAGE_FILTER
                                             PdfReadTheme.NIGHT -> NIGHT_PAGE_FILTER
+                                            PdfReadTheme.OLED -> OLED_PAGE_FILTER
                                         },
                                         onSelectPage = { idx -> currentPage = idx },
                                     )
@@ -1913,6 +2065,7 @@ fun PdfViewerDialog(
                         PdfReadTheme.LIGHT -> null
                         PdfReadTheme.SEPIA -> SEPIA_PAGE_FILTER
                         PdfReadTheme.NIGHT -> NIGHT_PAGE_FILTER
+                        PdfReadTheme.OLED -> OLED_PAGE_FILTER
                     },
                     onSelectPage = { idx ->
                         currentPage = idx
@@ -2066,6 +2219,7 @@ fun PdfViewerDialog(
                     callback(prompt)
                 }
             },
+            onSaveToVault = onSaveAiToVault,
         )
     }
 }

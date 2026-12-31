@@ -34,19 +34,19 @@ private const val TAG = "AiRepository"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val FAST_MODEL = "gemini-3.5-flash-lite"
 
-// Split per-attempt timeouts keeping total retry budget <= 60s
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
-private const val FAST_FIRST_TIMEOUT_MS = 20_000L
-private const val FAST_JSON_TIMEOUT_MS = 20_000L
-private const val ADVICE_TIMEOUT_MS = 14_000L
+// Split per-attempt timeouts tuned for fast failover instead of hanging 20-35s
+private const val PRIMARY_TIMEOUT_MS = 18_000L
+private const val FALLBACK_TIMEOUT_MS = 24_000L
+private const val FAST_FIRST_TIMEOUT_MS = 11_000L
+private const val FAST_JSON_TIMEOUT_MS = 14_000L
+private const val ADVICE_TIMEOUT_MS = 9_000L
 // قراءة صور الصفحات أبطأ من النص، فبناخد وقت أطول قبل ما نعتبرها فشلت.
-private const val PAGES_TIMEOUT_MS = 75_000L
+private const val PAGES_TIMEOUT_MS = 65_000L
 
-private const val MAX_HISTORY_TURNS = 12
-// 1568 هي أكبر دقة بيستخدمها جوجل في تحليل الصور؛ أقل من كده النص الصغير في
-// الكتب الممسوحة بيضيع. 1024 كانت بتخلي صفحة A4 توصل بعرض 724 بكسل بس.
+private const val MAX_HISTORY_TURNS = 8
+// 1568 هي أكبر دقة لصفحات الكتب الممسوحة والامتحانات؛ ولصور الدردشة السريعة 1280 بتوازن ممتاز بين الوضوح والسرعة.
 private const val MAX_IMAGE_DIMENSION = 1568
+private const val MAX_CHAT_IMAGE_DIMENSION = 1280
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -63,10 +63,10 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 )
 
 private const val TUTOR_SYSTEM_PROMPT =
-    "أنت معلم ذكي سريع ودقيق لطلاب البكالوريا والثانوية العامة داخل تطبيق «متراكم البكالوريا» " +
-        "برعاية وتطوير محمد رمضان الحرباوي. أجب بالعربية الواضحة والمختصرة والمنظمة مباشرة بدون مقدمات طويلة. " +
-        "استخدم خطوات مرقمة ونقاطاً قصيرة وعناوين واضحة بالخط العريض (**عنوان**) لتسهيل القراءة على الهاتف، " +
-        "واكتب القوانين والمعادلات الرياضية برموز واضحة ومقروءة مباشرة مثل (×، ÷، √، ²، ³، π، θ، ≤، ≥، →) وتجنّب كتابة رموز LaTeX المعقدة مثل $$ أو \\frac، مع ذكر النصائح الامتحانية العملية."
+    "أنت معلم ذكي فائق السرعة والدقة لطلاب البكالوريا والثانوية العامة داخل تطبيق «متراكم البكالوريا» " +
+        "برعاية وتطوير محمد رمضان الحرباوي. ابدأ بالإجابة المباشرة فوراً بالعربية الواضحة والمختصرة بدون مقدمات أو حشو. " +
+        "استخدم خطوات مرقمة ونقاطاً قصيرة وعناوين واضحة (**عنوان**) لتسهيل القراءة السريعة على الهاتف، " +
+        "واكتب القوانين برموز مباشرة مقروءة مثل (×، ÷، √، ²، ³، π، θ، ≤، ≥، →) وتجنّب LaTeX المعقد مثل $$ أو \\frac، وأضف خلاصة امتحانية سريعة في النهاية عند الحاجة."
 
 private const val SUPPORT_SYSTEM_PROMPT =
     "أنت مسؤول الدعم الفني الذكي داخل تطبيق «متراكم البكالوريا» برعاية وتطوير محمد رمضان الحرباوي. " +
@@ -235,7 +235,7 @@ class AiRepository {
 
     // Ultra-fast interactive model (ThinkingLevel.MINIMAL default)
     private val fastTutorModel by lazy {
-        buildTextModel(FAST_MODEL, ThinkingLevel.MINIMAL, TUTOR_SYSTEM_PROMPT, maxTokens = 4096)
+        buildTextModel(FAST_MODEL, ThinkingLevel.MINIMAL, TUTOR_SYSTEM_PROMPT, maxTokens = 2048)
     }
 
     // Technical Support AI models (reuses Firebase AI Logic with dedicated support prompt)
@@ -455,12 +455,12 @@ class AiRepository {
         return false
     }
 
-    private fun prepareBitmapForAi(source: Bitmap): Bitmap {
+    private fun prepareBitmapForAi(source: Bitmap, maxDimension: Int = MAX_IMAGE_DIMENSION): Bitmap {
         val largest = max(source.width, source.height)
-        if (largest <= MAX_IMAGE_DIMENSION || source.width <= 0 || source.height <= 0) {
+        if (largest <= maxDimension || source.width <= 0 || source.height <= 0) {
             return source
         }
-        val scale = MAX_IMAGE_DIMENSION.toFloat() / largest.toFloat()
+        val scale = maxDimension.toFloat() / largest.toFloat()
         val newW = max(1, (source.width * scale).roundToInt())
         val newH = max(1, (source.height * scale).roundToInt())
         return runCatching { Bitmap.createScaledBitmap(source, newW, newH, true) }.getOrDefault(source)
@@ -481,10 +481,12 @@ class AiRepository {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (isNonFallbackAuthError(e)) {
+                Log.w(TAG, "First model hit non-fallback auth/AppCheck error: ${aiDiagnostic(e)}")
+                throw e
+            }
             if (!isTransientFailure(e)) {
-                // حتى لو الخطأ مش مؤقت، بنجرّب الموديل التاني: ممكن الإعداد ده
-                // مش مدعوم على الموديل الأول بس. لو التاني فشل كمان، خطؤه هو اللي بيطلع.
-                Log.w(TAG, "First model failed (non-transient), trying the second anyway: ${aiDiagnostic(e)}", e)
+                Log.w(TAG, "First model failed (non-transient), trying secondary: ${aiDiagnostic(e)}", e)
             } else {
                 Log.w(TAG, "First model hit transient failure; falling back", e)
             }
@@ -561,8 +563,8 @@ class AiRepository {
             }
         }
         val safeHistory = normalizeChatHistory(history, MAX_HISTORY_TURNS)
-        val safeBitmap = imageBitmap?.let(::prepareBitmapForAi)
-        // أي صورة بتروح للموديل القوي: flash-lite أضعف بكتير في قراءة نص مطبوع أو ممسوح.
+        val safeBitmap = imageBitmap?.let { prepareBitmapForAi(it, MAX_CHAT_IMAGE_DIMENSION) }
+        // أي صورة بتروح للموديل القوي بدقة 1280 متوازنة بين قراءة النص وسرعة الرد.
         val effectiveFastMode = if (safeBitmap != null) false else fastMode
 
         streamWithFallback(

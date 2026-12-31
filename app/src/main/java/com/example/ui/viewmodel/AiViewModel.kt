@@ -212,6 +212,7 @@ class AiViewModel(
 
         activeStreamJob = viewModelScope.launch {
             var finalReply = ""
+            var lastUiEmitMs = 0L
             try {
                 aiRepository.streamChatReply(
                     history = safeHistorySnapshot,
@@ -221,8 +222,12 @@ class AiViewModel(
                     fastMode = useFast,
                 ).collect { partial ->
                     finalReply = partial
-                    _messages.value = _messages.value.map { msg ->
-                        if (msg.id == assistantMsgId) msg.copy(text = partial, isStreaming = true) else msg
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (lastUiEmitMs == 0L || (now - lastUiEmitMs) >= 50L) {
+                        lastUiEmitMs = now
+                        _messages.value = _messages.value.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(text = partial, isStreaming = true) else msg
+                        }
                     }
                 }
                 if (finalReply.isNotBlank()) {

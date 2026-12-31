@@ -79,6 +79,17 @@ data class StudyDigestSnapshot(
     val nextTaskTitle: String = "",
 )
 
+data class NotificationDiagnosticStatus(
+    val permissionGranted: Boolean = false,
+    val channelsEnabled: Boolean = true,
+    val disabledChannelNames: List<String> = emptyList(),
+    val ignoringBatteryOpt: Boolean = false,
+    val jobScheduled: Boolean = false,
+    val nextPeriodicAtMs: Long = 0L,
+    val lastSentAtMs: Long = 0L,
+    val lastFailureReason: String = "",
+)
+
 /**
  * Local Android + In-App Notification Center for:
  * - Always-on periodic Dhikr ("أذكار"), Salawat ("صلِّ على النبي ﷺ"), and varied motivational pings
@@ -102,6 +113,9 @@ object StudyNotificationManager {
     private const val KEY_LAST_SALAWAT_IDX = "last_salawat_idx"
     private const val KEY_LAST_DHIKR_IDX = "last_dhikr_idx"
     private const val KEY_LAST_MOTIVATION_IDX = "last_motivation_idx"
+    private const val KEY_NEXT_PERIODIC_AT_MS = "next_periodic_at_ms"
+    private const val KEY_LAST_SENT_AT_MS = "last_sent_at_ms"
+    private const val KEY_LAST_FAILURE_REASON = "last_failure_reason"
     private const val MAX_INBOX = 60
 
     const val CHANNEL_DAILY = "study_daily_tasks"
@@ -112,12 +126,14 @@ object StudyNotificationManager {
     const val ACTION_MORNING_REMINDER = "com.example.action.STUDY_MORNING_REMINDER"
     const val ACTION_EVENING_REMINDER = "com.example.action.STUDY_EVENING_REMINDER"
     const val ACTION_PERIODIC_DHIKR = "com.example.action.STUDY_PERIODIC_DHIKR"
+    const val ACTION_QUICK_TEST = "com.example.action.STUDY_QUICK_TEST"
 
     private const val ALARM_MORNING_REQ = 5501
     private const val ALARM_EVENING_REQ = 5502
     private const val ALARM_PERIODIC_REQ = 5503
+    private const val ALARM_QUICK_TEST_REQ = 5504
     private const val JOB_ID = 5412
-    private const val CHECK_INTERVAL_MS = 30L * 60L * 1000L // Every 30 min persistent backup check
+    private const val CHECK_INTERVAL_MS = 15L * 60L * 1000L // Every 15 min (Android JobScheduler minimum) backup check
     private val EXAM_MILESTONES = setOf(100L, 60L, 30L, 14L, 7L, 3L, 1L)
 
     // Curated rich pools so notifications stay uplifting, authentic, and varied.
@@ -179,6 +195,9 @@ object StudyNotificationManager {
     private val _digest = MutableStateFlow(StudyDigestSnapshot())
     val digest: StateFlow<StudyDigestSnapshot> = _digest.asStateFlow()
 
+    private val _diagnostics = MutableStateFlow(NotificationDiagnosticStatus())
+    val diagnostics: StateFlow<NotificationDiagnosticStatus> = _diagnostics.asStateFlow()
+
     @Volatile
     private var initialized = false
 
@@ -193,7 +212,65 @@ object StudyNotificationManager {
             _inbox.value = decodeInbox(sp.getString(KEY_INBOX_JSON, null))
             _digest.value = decodeDigest(sp.getString(KEY_DIGEST_JSON, null))
             initialized = true
+            refreshDiagnostics(app)
         }
+    }
+
+    fun isChannelEnabled(context: Context, channelId: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return true
+        val ch = mgr.getNotificationChannel(channelId) ?: return true
+        return ch.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    fun refreshDiagnostics(context: Context): NotificationDiagnosticStatus {
+        val app = context.applicationContext
+        val sp = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val disabled = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val channels = listOf(
+                CHANNEL_DAILY to "المهام اليومية",
+                CHANNEL_SCHEDULE to "الجدول",
+                CHANNEL_ALERTS to "التركيز والامتحان",
+                CHANNEL_DHIKR to "الأذكار والتحفيز",
+            )
+            for ((id, label) in channels) {
+                val ch = mgr?.getNotificationChannel(id)
+                if (ch != null && ch.importance == NotificationManager.IMPORTANCE_NONE) {
+                    disabled += label
+                }
+            }
+        }
+        val jobScheduled = runCatching {
+            val scheduler = app.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+            scheduler?.getPendingJob(JOB_ID) != null
+        }.getOrDefault(false)
+        val status = NotificationDiagnosticStatus(
+            permissionGranted = hasNotificationPermission(app),
+            channelsEnabled = disabled.isEmpty(),
+            disabledChannelNames = disabled,
+            ignoringBatteryOpt = isIgnoringBatteryOptimizations(app),
+            jobScheduled = jobScheduled,
+            nextPeriodicAtMs = sp.getLong(KEY_NEXT_PERIODIC_AT_MS, 0L),
+            lastSentAtMs = sp.getLong(KEY_LAST_SENT_AT_MS, 0L),
+            lastFailureReason = sp.getString(KEY_LAST_FAILURE_REASON, "").orEmpty(),
+        )
+        _diagnostics.value = status
+        return status
+    }
+
+    private fun recordDeliveryResult(context: Context, ok: Boolean, failureReason: String = "") {
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val ed = sp.edit()
+        if (ok) {
+            ed.putLong(KEY_LAST_SENT_AT_MS, System.currentTimeMillis())
+            ed.putString(KEY_LAST_FAILURE_REASON, "")
+        } else if (failureReason.isNotBlank()) {
+            ed.putString(KEY_LAST_FAILURE_REASON, failureReason)
+        }
+        ed.apply()
+        refreshDiagnostics(context)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -247,6 +324,8 @@ object StudyNotificationManager {
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "تذكيرات الصباح والمساء بالمهام اليومية والدروس المتراكمة"
+            enableVibration(true)
+            setShowBadge(true)
         }
         val schedule = NotificationChannel(
             CHANNEL_SCHEDULE,
@@ -254,6 +333,8 @@ object StudyNotificationManager {
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "تنبيهات حصص جدول المذاكرة وسلسلة الاستمرار"
+            enableVibration(true)
+            setShowBadge(true)
         }
         val alerts = NotificationChannel(
             CHANNEL_ALERTS,
@@ -261,6 +342,9 @@ object StudyNotificationManager {
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "إشعار انتهاء مؤقت التركيز والعد التنازلي للامتحان"
+            enableVibration(true)
+            enableLights(true)
+            setShowBadge(true)
         }
         val dhikr = NotificationChannel(
             CHANNEL_DHIKR,
@@ -268,6 +352,8 @@ object StudyNotificationManager {
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
             description = "تذكيرات دورية بالأذكار والصلاة على النبي ﷺ ورسائل تحفيزية متنوعة للمذاكرة"
+            enableVibration(true)
+            setShowBadge(true)
         }
         mgr.createNotificationChannels(listOf(daily, schedule, alerts, dhikr))
     }
@@ -366,8 +452,15 @@ object StudyNotificationManager {
         highPriority: Boolean = false,
     ): Boolean {
         createChannels(context)
-        if (!hasNotificationPermission(context)) return false
-        return runCatching {
+        if (!hasNotificationPermission(context)) {
+            recordDeliveryResult(context, false, "إذن الإشعارات غير مفعّل من إعدادات الهاتف")
+            return false
+        }
+        if (!isChannelEnabled(context, channelId)) {
+            recordDeliveryResult(context, false, "قناة هذا الإشعار مكتومة أو موقوفة في إعدادات الهاتف")
+            return false
+        }
+        val posted = runCatching {
             val intent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_OPEN_TAB, targetTabName)
@@ -392,6 +485,7 @@ object StudyNotificationManager {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setCategory(NotificationCompat.CATEGORY_REMINDER)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
                 .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)
                 .setContentIntent(pending)
@@ -403,7 +497,14 @@ object StudyNotificationManager {
             }
             NotificationManagerCompat.from(context).notify(notifId, notification)
             true
+        }.onFailure { err ->
+            android.util.Log.w("StudyNotifications", "Failed to post notification: ${err.message}", err)
+            recordDeliveryResult(context, false, err.message ?: "خطأ في النظام عند عرض الإشعار")
         }.getOrDefault(false)
+        if (posted) {
+            recordDeliveryResult(context, true)
+        }
+        return posted
     }
 
     private fun pickNextRotatingMessage(context: Context, allowDhikr: Boolean, allowMotivation: Boolean): Triple<StudyNotifCategory, String, String>? {
@@ -523,6 +624,33 @@ object StudyNotificationManager {
         )
     }
 
+    /**
+     * Schedules a real background AlarmManager test firing in [delaySeconds] seconds
+     * so the student can close the app and confirm OS delivery works reliably.
+     */
+    fun scheduleQuickTestAlarm(context: Context, delaySeconds: Int = 10): Boolean {
+        ensureInitialized(context)
+        val app = context.applicationContext
+        val alarmMgr = app.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return false
+        val intent = Intent(app, StudyReminderReceiver::class.java).apply {
+            action = ACTION_QUICK_TEST
+        }
+        val pi = PendingIntent.getBroadcast(
+            app,
+            ALARM_QUICK_TEST_REQ,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val triggerAt = System.currentTimeMillis() + (delaySeconds.coerceIn(5, 60) * 1000L)
+        return runCatching {
+            alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+            true
+        }.onFailure { err ->
+            android.util.Log.w("StudyNotifications", "Failed to schedule quick test alarm", err)
+            recordDeliveryResult(app, false, "تعذر جدولة منبه الاختبار: ${err.message.orEmpty()}")
+        }.getOrDefault(false)
+    }
+
     fun buildMorningMessage(d: StudyDigestSnapshot): Pair<String, String> {
         val parts = mutableListOf<String>()
         if (d.highPriorityCount > 0) parts += "${d.highPriorityCount} درس أولوية عالية"
@@ -563,6 +691,7 @@ object StudyNotificationManager {
             if (forceReschedule) {
                 scheduler.cancel(JOB_ID)
             } else if (scheduler.getPendingJob(JOB_ID) != null) {
+                refreshDiagnostics(app)
                 return
             }
             val component = ComponentName(app, StudyNotificationJobService::class.java)
@@ -571,8 +700,12 @@ object StudyNotificationManager {
                 .setPersisted(true)
                 .setRequiresBatteryNotLow(false)
                 .build()
-            scheduler.schedule(job)
+            val result = scheduler.schedule(job)
+            if (result != JobScheduler.RESULT_SUCCESS) {
+                android.util.Log.w("StudyNotifications", "JobScheduler.schedule returned failure code=$result")
+            }
         }
+        refreshDiagnostics(app)
     }
 
     private fun scheduleDailyAlarms(context: Context, prefs: StudyNotificationPrefs) {
@@ -597,6 +730,7 @@ object StudyNotificationManager {
 
     private fun scheduleNextPeriodicDhikrAlarm(context: Context, prefs: StudyNotificationPrefs) {
         val alarmMgr = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val intent = Intent(context, StudyReminderReceiver::class.java).apply {
             action = ACTION_PERIODIC_DHIKR
         }
@@ -608,6 +742,7 @@ object StudyNotificationManager {
         )
         if (!prefs.dhikrEnabled && !prefs.motivationEnabled) {
             alarmMgr.cancel(pi)
+            sp.edit().putLong(KEY_NEXT_PERIODIC_AT_MS, 0L).apply()
             return
         }
         val intervalMs = prefs.periodicIntervalMinutes.coerceIn(15, 360) * 60_000L
@@ -625,6 +760,10 @@ object StudyNotificationManager {
         }
         runCatching {
             alarmMgr.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi)
+            sp.edit().putLong(KEY_NEXT_PERIODIC_AT_MS, triggerAtMs).apply()
+        }.onFailure { err ->
+            android.util.Log.w("StudyNotifications", "Failed to schedule periodic alarm", err)
+            recordDeliveryResult(context, false, "تعذر جدولة التذكير الدوري")
         }
     }
 
@@ -683,9 +822,8 @@ object StudyNotificationManager {
             if (isDue) {
                 pickNextRotatingMessage(context, p.dhikrEnabled, p.motivationEnabled)?.let { (cat, title, body) ->
                     val target = if (cat == StudyNotifCategory.MOTIVATION) "FOCUS" else "HOME"
-                    addInboxItem(context, title, body, cat, target)
                     val rotId = 6200 + (sp.getInt(KEY_ROTATE_COUNTER, 0) % 4)
-                    postSystemNotification(
+                    val posted = postSystemNotification(
                         context = context,
                         channelId = CHANNEL_DHIKR,
                         notifId = rotId,
@@ -693,7 +831,11 @@ object StudyNotificationManager {
                         body = body,
                         targetTabName = target,
                     )
-                    sp.edit().putLong(KEY_LAST_PERIODIC_SENT_MS, nowMs).apply()
+                    // Only burn the interval slot if Android actually accepted and showed the notification.
+                    if (posted) {
+                        addInboxItem(context, title, body, cat, target)
+                        sp.edit().putLong(KEY_LAST_PERIODIC_SENT_MS, nowMs).apply()
+                    }
                 }
             }
         }
@@ -703,8 +845,7 @@ object StudyNotificationManager {
         if (p.dailyEnabled && morningDue) {
             if (sp.getString(KEY_LAST_MORNING_DAY, "") != today) {
                 val (title, body) = buildMorningMessage(d)
-                addInboxItem(context, title, body, StudyNotifCategory.TASK, "BACKLOG")
-                postSystemNotification(
+                val posted = postSystemNotification(
                     context = context,
                     channelId = CHANNEL_DAILY,
                     notifId = 6101,
@@ -712,7 +853,10 @@ object StudyNotificationManager {
                     body = body,
                     targetTabName = "BACKLOG",
                 )
-                sp.edit().putString(KEY_LAST_MORNING_DAY, today).apply()
+                if (posted) {
+                    addInboxItem(context, title, body, StudyNotifCategory.TASK, "BACKLOG")
+                    sp.edit().putString(KEY_LAST_MORNING_DAY, today).apply()
+                }
             }
         }
 
@@ -721,8 +865,7 @@ object StudyNotificationManager {
         if ((p.eveningEnabled || p.streakEnabled) && eveningDue) {
             if (sp.getString(KEY_LAST_EVENING_DAY, "") != today) {
                 val (title, body) = buildEveningMessage(d)
-                addInboxItem(context, title, body, StudyNotifCategory.STREAK, "FOCUS")
-                postSystemNotification(
+                val posted = postSystemNotification(
                     context = context,
                     channelId = CHANNEL_SCHEDULE,
                     notifId = 6102,
@@ -730,7 +873,10 @@ object StudyNotificationManager {
                     body = body,
                     targetTabName = "FOCUS",
                 )
-                sp.edit().putString(KEY_LAST_EVENING_DAY, today).apply()
+                if (posted) {
+                    addInboxItem(context, title, body, StudyNotifCategory.STREAK, "FOCUS")
+                    sp.edit().putString(KEY_LAST_EVENING_DAY, today).apply()
+                }
             }
         }
 
@@ -739,8 +885,7 @@ object StudyNotificationManager {
             if (sp.getLong(KEY_LAST_EXAM_MILESTONE, -1L) != d.examDaysLeft) {
                 val title = "متبقي ${d.examDaysLeft} يوم على الامتحان!"
                 val body = "ركّز اليوم على الدروس ذات الأولوية العالية (${d.highPriorityCount} درس). كل ساعة اليوم تصنع فرقاً!"
-                addInboxItem(context, title, body, StudyNotifCategory.EXAM, "BACKLOG")
-                postSystemNotification(
+                val posted = postSystemNotification(
                     context = context,
                     channelId = CHANNEL_ALERTS,
                     notifId = 6103,
@@ -749,7 +894,10 @@ object StudyNotificationManager {
                     targetTabName = "BACKLOG",
                     highPriority = true,
                 )
-                sp.edit().putLong(KEY_LAST_EXAM_MILESTONE, d.examDaysLeft).apply()
+                if (posted) {
+                    addInboxItem(context, title, body, StudyNotifCategory.EXAM, "BACKLOG")
+                    sp.edit().putLong(KEY_LAST_EXAM_MILESTONE, d.examDaysLeft).apply()
+                }
             }
         }
     }
@@ -761,6 +909,7 @@ object StudyNotificationManager {
             val pendingResult = goAsync()
             Thread {
                 try {
+                    createChannels(app)
                     when (action) {
                         Intent.ACTION_BOOT_COMPLETED,
                         Intent.ACTION_MY_PACKAGE_REPLACED,
@@ -769,6 +918,22 @@ object StudyNotificationManager {
                         -> {
                             schedulePeriodicReminders(app, forceReschedule = true)
                             FocusTimerService.rearmAlarmIfRunning(app)
+                        }
+
+                        ACTION_QUICK_TEST -> {
+                            ensureInitialized(app)
+                            val title = "نجح إشعار الخلفية التلقائي"
+                            val body = "ممتاز! النظام يقبل جدولة وإرسال التذكيرات والأذكار حتى والتطبيق مغلق تماماً."
+                            addInboxItem(app, title, body, StudyNotifCategory.SYSTEM, "HOME")
+                            postSystemNotification(
+                                context = app,
+                                channelId = CHANNEL_ALERTS,
+                                notifId = 6098,
+                                title = title,
+                                body = body,
+                                targetTabName = "HOME",
+                                highPriority = true,
+                            )
                         }
 
                         ACTION_MORNING_REMINDER,

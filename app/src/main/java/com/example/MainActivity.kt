@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -36,13 +37,31 @@ import com.example.utils.StudyNotificationManager
 import com.example.utils.ThemeModePreference
 import com.example.utils.configureAppCheck
 import android.widget.Toast
+import com.example.data.SocialConstants
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 
 class MainActivity : ComponentActivity() {
+    private val pendingJoinCodeState = mutableStateOf<String?>(null)
+
+    private fun extractJoinCodeFromIntent(intent: Intent?): String? {
+        val data = intent?.data ?: return null
+        if (!data.scheme.equals(SocialConstants.INVITE_SCHEME, ignoreCase = true)) return null
+        if (!data.host.equals(SocialConstants.INVITE_HOST, ignoreCase = true)) return null
+        val code = SocialConstants.extractInviteCode(data.toString())
+        return code.takeIf { it.length >= 5 }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractJoinCodeFromIntent(intent)?.let { pendingJoinCodeState.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractJoinCodeFromIntent(intent)?.let { pendingJoinCodeState.value = it }
 
         // Configure Firebase App Check with launch intent before UI or ViewModel creation.
         configureAppCheck(this, intent)
@@ -78,11 +97,14 @@ class MainActivity : ComponentActivity() {
             val initialTabName = remember {
                 intent?.getStringExtra(StudyNotificationManager.EXTRA_OPEN_TAB)
             }
+            val pendingJoinCode by pendingJoinCodeState
             CompositionLocalProvider(LocalDensity provides effectiveDensity) {
                 BaccalaureateTheme(darkTheme = effectiveDarkTheme) {
                     MandatoryUpdateGate(
                         isDarkMode = effectiveDarkTheme,
                         initialTabName = initialTabName,
+                        initialJoinCode = pendingJoinCode,
+                        onConsumeJoinCode = { pendingJoinCodeState.value = null },
                         onDarkModeChanged = { dark ->
                             appPreferences.setThemeMode(
                                 if (dark) ThemeModePreference.DARK else ThemeModePreference.LIGHT,
@@ -108,6 +130,8 @@ class MainActivity : ComponentActivity() {
 private fun MandatoryUpdateGate(
     isDarkMode: Boolean,
     initialTabName: String?,
+    initialJoinCode: String?,
+    onConsumeJoinCode: () -> Unit,
     onDarkModeChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
@@ -150,6 +174,8 @@ private fun MandatoryUpdateGate(
         AppContent(
             isDarkMode = isDarkMode,
             initialTabName = initialTabName,
+            initialJoinCode = initialJoinCode,
+            onConsumeJoinCode = onConsumeJoinCode,
             onDarkModeChanged = onDarkModeChanged,
             onMandatoryUpdateFound = { info ->
                 AppUpdater.saveRequiredUpdate(context, info)
@@ -163,6 +189,8 @@ private fun MandatoryUpdateGate(
 private fun AppContent(
     isDarkMode: Boolean,
     initialTabName: String?,
+    initialJoinCode: String?,
+    onConsumeJoinCode: () -> Unit,
     onDarkModeChanged: (Boolean) -> Unit,
     onMandatoryUpdateFound: (UpdateInfo) -> Unit,
 ) {
@@ -262,6 +290,8 @@ private fun AppContent(
                     onDarkModeChanged = onDarkModeChanged,
                     onMandatoryUpdateFound = onMandatoryUpdateFound,
                     initialTabName = initialTabName,
+                    initialJoinCode = initialJoinCode,
+                    onConsumeJoinCode = onConsumeJoinCode,
                     onSignedOut = { currentUser = null },
                 )
             }
