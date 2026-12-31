@@ -3,7 +3,6 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,23 +18,33 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,14 +85,18 @@ import com.example.data.BaccalaureateDefaults
 import com.example.data.DirectChat
 import com.example.data.DirectMessage
 import com.example.data.DirectoryUser
+import com.example.data.FileBlobRepository
 import com.example.data.FriendCodeRecord
 import com.example.data.FriendRequest
+import com.example.data.MediaAttachment
 import com.example.data.SocialConstants
 import com.example.data.SocialSpace
 import com.example.data.SpaceInvite
 import com.example.data.SpaceMessage
 import com.example.data.UiState
+import com.example.data.UserBlock
 import com.example.data.UserRole
+import com.example.data.UsernameRecord
 import com.example.ui.components.AuthorAvatarCircle
 import com.example.ui.components.formatArabicRelativeTime
 
@@ -97,38 +111,63 @@ fun SocialHubTab(
     myTrack: String,
     myRole: UserRole,
     isAdmin: Boolean,
+    blobRepository: FileBlobRepository?,
+    autoDownloadMedia: Boolean = true,
+    onOpenSettings: (() -> Unit)? = null,
     myDirectory: DirectoryUser?,
     directoryState: UiState<List<DirectoryUser>>,
+    blockedUsersState: UiState<List<UserBlock>>,
     friendRequestsState: UiState<List<FriendRequest>>,
     directChatsState: UiState<List<DirectChat>>,
     mySpacesState: UiState<List<SocialSpace>>,
     publicChannelsState: UiState<List<SocialSpace>>,
+    allSpacesAdminState: UiState<List<SocialSpace>>,
     activeDirectChat: DirectChat?,
     activeDirectMessagesState: UiState<List<DirectMessage>>,
     activeSpaceId: String?,
     activeSpaceMessagesState: UiState<List<SpaceMessage>>,
     inviteLookupState: UiState<SpaceInvite>?,
     friendLookupState: UiState<FriendCodeRecord>?,
+    usernameLookupState: UiState<UsernameRecord>?,
     initialJoinCode: String? = null,
     onConsumeInitialJoinCode: () -> Unit = {},
+    onClaimUsername: (String) -> Unit,
+    onSavePrivacy: (allowSearch: Boolean, allowDm: Boolean, bio: String) -> Unit,
+    onLookupUsername: (String) -> Unit,
+    onClearUsernameLookup: () -> Unit,
+    onBlockUser: (uid: String, name: String, username: String, track: String) -> Unit,
+    onUnblockUser: (uid: String, name: String) -> Unit,
+    onReport: (targetType: String, targetId: String, parentSpaceId: String?, authorId: String, authorName: String, snippet: String, reason: String) -> Unit,
     onOpenDirectChat: (DirectChat?) -> Unit,
     onStartDirectChat: (otherUid: String, otherName: String, otherTrack: String) -> Unit,
-    onSendDirectMessage: (chat: DirectChat, text: String, replyTo: DirectMessage?) -> Unit,
+    onSendDirectMessage: (chat: DirectChat, text: String, replyTo: DirectMessage?, attachment: MediaAttachment?) -> Unit,
+    onEditDirectMessage: (chatId: String, msgId: String, newText: String) -> Unit,
     onDeleteDirectMessage: (chatId: String, msgId: String) -> Unit,
     onOpenSpace: (String?) -> Unit,
-    onCreateSpace: (kind: String, name: String, desc: String, subject: String, publicSpace: Boolean, onlyAdminsPost: Boolean) -> Unit,
+    onCreateSpace: (kind: String, name: String, desc: String, subject: String, username: String, publicSpace: Boolean, onlyAdminsPost: Boolean, slowModeSeconds: Long) -> Unit,
     onLookupInvite: (String) -> Unit,
     onClearInviteLookup: () -> Unit,
     onJoinByInvite: (String) -> Unit,
     onJoinPublicSpace: (SocialSpace) -> Unit,
     onLeaveSpace: (SocialSpace) -> Unit,
-    onUpdateSpaceSettings: (SocialSpace, name: String, desc: String, onlyAdminsPost: Boolean, inviteEnabled: Boolean, publicSpace: Boolean) -> Unit,
+    onUpdateSpaceSettings: (SocialSpace, name: String, desc: String, username: String, onlyAdminsPost: Boolean, inviteEnabled: Boolean, publicSpace: Boolean, slowModeSeconds: Long) -> Unit,
+    onPromoteSpaceAdmin: (SocialSpace, uid: String, name: String) -> Unit,
+    onDemoteSpaceAdmin: (SocialSpace, uid: String, name: String) -> Unit,
+    onKickSpaceMember: (SocialSpace, uid: String, name: String) -> Unit,
+    onBanSpaceMember: (SocialSpace, uid: String, name: String) -> Unit,
+    onUnbanSpaceMember: (SocialSpace, uid: String) -> Unit,
+    onToggleSpaceSuspended: (spaceId: String, suspended: Boolean) -> Unit,
     onRegenerateInvite: (SocialSpace) -> Unit,
     onDeleteSpace: (SocialSpace) -> Unit,
-    onSendSpaceMessage: (SocialSpace, text: String, replyTo: SpaceMessage?) -> Unit,
+    onSendSpaceMessage: (SocialSpace, text: String, replyTo: SpaceMessage?, attachment: MediaAttachment?) -> Unit,
+    onCreatePoll: (SocialSpace, question: String, options: List<String>) -> Unit,
+    onVotePoll: (spaceId: String, msgId: String, optionIndex: Int) -> Unit,
+    onToggleReaction: (spaceId: String, SpaceMessage, emoji: String) -> Unit,
     onToggleSpaceLike: (spaceId: String, SpaceMessage) -> Unit,
     onToggleSpacePin: (spaceId: String, SpaceMessage) -> Unit,
+    onEditSpaceMessage: (spaceId: String, msgId: String, newText: String) -> Unit,
     onDeleteSpaceMessage: (spaceId: String, msgId: String) -> Unit,
+    onMarkMessageViewed: (spaceId: String, msgId: String) -> Unit,
     onLookupFriendCode: (String) -> Unit,
     onClearFriendLookup: () -> Unit,
     onSendFriendRequest: (toUid: String, toName: String, toTrack: String) -> Unit,
@@ -140,14 +179,18 @@ fun SocialHubTab(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    var subFilter by remember { mutableIntStateOf(0) } // 0=الكل, 1=خاصة, 2=جروبات, 3=قنوات, 4=الأصدقاء
+    var subFilter by remember { mutableIntStateOf(0) } // 0=الكل, 1=خاصة, 2=جروبات, 3=قنوات, 4=الأصدقاء, 5=إدارة الكل (admin)
     var showCreateDialog by remember { mutableStateOf(false) }
     var createInitialKind by remember { mutableStateOf(SocialConstants.KIND_GROUP) }
     var showJoinDialog by remember { mutableStateOf(false) }
     var joinInput by remember { mutableStateOf("") }
     var showAddFriendDialog by remember { mutableStateOf(false) }
+    var showUsernamePrivacyDialog by remember { mutableStateOf(false) }
     var friendCodeInput by remember { mutableStateOf("") }
+    var usernameSearchInput by remember { mutableStateOf("") }
     var directorySearch by remember { mutableStateOf("") }
+    var adminSearchQuery by remember { mutableStateOf("") }
+    var pendingDeleteSpace by remember { mutableStateOf<SocialSpace?>(null) }
 
     LaunchedEffect(initialJoinCode) {
         if (!initialJoinCode.isNullOrBlank()) {
@@ -159,13 +202,17 @@ fun SocialHubTab(
     }
 
     val requests = (friendRequestsState as? UiState.Success)?.data.orEmpty()
-    val incomingPending = remember(requests, currentUserId) {
-        requests.filter { it.isPending && it.toUserId == currentUserId }
+    val blockedUsers = (blockedUsersState as? UiState.Success)?.data.orEmpty()
+    val blockedUidSet = remember(blockedUsers) { blockedUsers.map { it.blockedUserId }.toSet() }
+    val incomingPending = remember(requests, currentUserId, blockedUidSet) {
+        requests.filter { it.isPending && it.toUserId == currentUserId && it.fromUserId !in blockedUidSet }
     }
     val outgoingPending = remember(requests, currentUserId) {
         requests.filter { it.isPending && it.fromUserId == currentUserId }
     }
-    val acceptedFriends = remember(requests) { requests.filter { it.isAccepted } }
+    val acceptedFriends = remember(requests, currentUserId, blockedUidSet) {
+        requests.filter { it.isAccepted && it.otherUserId(currentUserId) !in blockedUidSet }
+    }
     val friendUidSet = remember(acceptedFriends, currentUserId) {
         acceptedFriends.map { it.otherUserId(currentUserId) }.toSet()
     }
@@ -178,6 +225,7 @@ fun SocialHubTab(
     val myGroups = remember(mySpaces) { mySpaces.filter { it.isGroup } }
     val myChannels = remember(mySpaces) { mySpaces.filter { it.isChannel } }
     val publicSpaces = (publicChannelsState as? UiState.Success)?.data.orEmpty()
+    val allAdminSpaces = (allSpacesAdminState as? UiState.Success)?.data.orEmpty()
     val discoverSpaces = remember(publicSpaces, mySpaces) {
         val joinedIds = mySpaces.map { it.id }.toSet()
         publicSpaces.filter { it.id !in joinedIds }
@@ -187,10 +235,13 @@ fun SocialHubTab(
     val myFriendCode = myDirectory?.friendCode?.ifBlank {
         SocialConstants.generateFriendCode(currentUserId)
     } ?: SocialConstants.generateFriendCode(currentUserId)
+    val myUsername = myDirectory?.username.orEmpty()
 
-    val activeSpace = remember(activeSpaceId, mySpaces, publicSpaces) {
+    val activeSpace = remember(activeSpaceId, mySpaces, publicSpaces, allAdminSpaces) {
         if (activeSpaceId.isNullOrBlank()) null
-        else mySpaces.firstOrNull { it.id == activeSpaceId } ?: publicSpaces.firstOrNull { it.id == activeSpaceId }
+        else mySpaces.firstOrNull { it.id == activeSpaceId }
+            ?: publicSpaces.firstOrNull { it.id == activeSpaceId }
+            ?: allAdminSpaces.firstOrNull { it.id == activeSpaceId }
     }
 
     fun shareText(text: String, chooserTitle: String) {
@@ -211,7 +262,7 @@ fun SocialHubTab(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 100.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // WhatsApp-style quick actions bar
+            // Telegram-style quick actions bar
             item(key = "social_quick_actions") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -238,67 +289,79 @@ fun SocialHubTab(
                         },
                     )
                     SocialQuickActionPill(
-                        label = "إضافة صديق",
+                        label = "إضافة / @بحث",
                         icon = Icons.Filled.PersonAdd,
                         color = Color(0xFF0284C7),
                         modifier = Modifier.weight(1f).testTag("social_add_friend_btn"),
                         onClick = {
                             onClearFriendLookup()
+                            onClearUsernameLookup()
                             showAddFriendDialog = true
                         },
                     )
                 }
             }
 
-            // My Friend Code card (compact, shareable)
-            item(key = "my_friend_code_card") {
+            // My @username & Friend Code Security Card
+            item(key = "my_identity_card") {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = WhatsAppEmerald.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, WhatsAppEmerald.copy(alpha = 0.25f)),
+                    border = BorderStroke(1.dp, WhatsAppEmerald.copy(alpha = 0.28f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(WhatsAppEmerald.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(Icons.Filled.QrCode2, contentDescription = null, tint = WhatsAppEmerald, modifier = Modifier.size(20.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "كود صداقتك الخاص",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = myFriendCode,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = WhatsAppEmerald,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(myFriendCode))
-                                onNotify("تم نسخ كود الصداقة: $myFriendCode")
-                            },
-                        ) {
-                            Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ كود الصداقة", tint = WhatsAppEmerald, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(
-                            onClick = { shareText(SocialConstants.friendShareText(myName, myFriendCode), "مشاركة كود الصداقة") },
-                        ) {
-                            Icon(Icons.Filled.Share, contentDescription = "مشاركة كود الصداقة", tint = WhatsAppEmerald, modifier = Modifier.size(18.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(WhatsAppEmerald.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Filled.QrCode2, contentDescription = null, tint = WhatsAppEmerald, modifier = Modifier.size(20.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (myUsername.isNotBlank()) "معرّفك: @$myUsername" else "فعّل اليوزرنيم الخاص بك للأمان (@username)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (myUsername.isNotBlank()) ChannelViolet else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "كود الصداقة: $myFriendCode • محظورين: ${blockedUsers.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WhatsAppEmerald,
+                                )
+                            }
+                            IconButton(
+                                onClick = { showUsernamePrivacyDialog = true },
+                                modifier = Modifier.testTag("open_username_privacy_btn"),
+                            ) {
+                                Icon(Icons.Filled.Security, contentDescription = "اليوزرنيم والأمان والحظر", tint = ChannelViolet, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(if (myUsername.isNotBlank()) "@$myUsername" else myFriendCode))
+                                    onNotify("تم النسخ!")
+                                },
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ المعرّف", tint = WhatsAppEmerald, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = { shareText(SocialConstants.friendShareText(myName, myFriendCode, myUsername), "مشاركة حسابك") },
+                            ) {
+                                Icon(Icons.Filled.Share, contentDescription = "مشاركة حسابك", tint = WhatsAppEmerald, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
@@ -306,18 +369,22 @@ fun SocialHubTab(
 
             // Sub-filter chips
             item(key = "social_sub_filters") {
-                val filters = listOf(
-                    Triple(0, "الكل", directChats.size + mySpaces.size),
-                    Triple(1, "خاصة", directChats.size),
-                    Triple(2, "جروبات", myGroups.size),
-                    Triple(3, "قنوات", myChannels.size),
-                    Triple(4, "الأصدقاء", acceptedFriends.size + incomingPending.size),
-                )
+                val filters = buildList {
+                    add(Triple(0, "الكل", directChats.size + mySpaces.size))
+                    add(Triple(1, "خاصة", directChats.size))
+                    add(Triple(2, "جروبات", myGroups.size))
+                    add(Triple(3, "قنوات", myChannels.size))
+                    add(Triple(4, "الأصدقاء", acceptedFriends.size + incomingPending.size))
+                    if (isAdmin) add(Triple(5, "إدارة الكل", allAdminSpaces.size))
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(filters) { (idx, title, count) ->
                         FilterChip(
                             selected = subFilter == idx,
                             onClick = { subFilter = idx },
+                            leadingIcon = if (idx == 5) {
+                                { Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            } else null,
                             label = {
                                 Text(
                                     text = if (count > 0) "$title ($count)" else title,
@@ -326,6 +393,91 @@ fun SocialHubTab(
                             },
                             modifier = Modifier.testTag("social_filter_$idx"),
                         )
+                    }
+                }
+            }
+
+            // App Owner / Admin Super Management Tab
+            if (subFilter == 5 && isAdmin) {
+                item(key = "admin_spaces_header") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Filled.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                Text(
+                                    text = "إدارة المالك — كل القنوات والجروبات (${allAdminSpaces.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                            Text(
+                                text = "بصفتك المالك/المشرف يمكنك فتح، إيقاف، أو حذف أي قناة أو جروب على التطبيق نهائياً.",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            OutlinedTextField(
+                                value = adminSearchQuery,
+                                onValueChange = { adminSearchQuery = it },
+                                placeholder = { Text("ابحث بالاسم أو @المعرّف أو المالك...") },
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                val filteredAdmin = allAdminSpaces.filter {
+                    val q = adminSearchQuery.trim()
+                    q.isEmpty() || it.name.contains(q, true) || it.username.contains(q, true) || it.ownerName.contains(q, true)
+                }
+                if (filteredAdmin.isEmpty()) {
+                    item(key = "admin_spaces_empty") {
+                        Text("لا توجد قنوات أو جروبات مطابقة.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
+                    }
+                } else {
+                    items(filteredAdmin, key = { "adm_${it.id}" }) { space ->
+                        val accent = if (space.suspended) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelViolet else WhatsAppTeal
+                        Surface(
+                            onClick = { onOpenSpace(space.id) },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(if (space.isChannel) Icons.Filled.Campaign else Icons.Filled.Groups, contentDescription = null, tint = accent)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = space.name + if (space.suspended) " (موقوف)" else "",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "المالك: ${space.ownerName} • ${space.memberCount} عضو" + if (space.username.isNotBlank()) " • @${space.username}" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(onClick = { onToggleSpaceSuspended(space.id, !space.suspended) }) {
+                                        Icon(
+                                            imageVector = if (space.suspended) Icons.Filled.PlayCircle else Icons.Filled.PauseCircle,
+                                            contentDescription = if (space.suspended) "إعادة تفعيل" else "إيقاف مؤقت",
+                                            tint = if (space.suspended) WhatsAppEmerald else Color(0xFFB45309),
+                                        )
+                                    }
+                                    IconButton(onClick = { pendingDeleteSpace = space }) {
+                                        Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف نهائي", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -426,6 +578,7 @@ fun SocialHubTab(
                         DirectChatRowCard(
                             chat = chat,
                             myUid = currentUserId,
+                            isBlocked = chat.otherUserId(currentUserId) in blockedUidSet,
                             onClick = { onOpenDirectChat(chat) },
                         )
                     }
@@ -434,7 +587,7 @@ fun SocialHubTab(
                         SocialEmptyCard(
                             icon = Icons.Filled.Forum,
                             title = "لا توجد محادثات خاصة بعد",
-                            subtitle = "أضف صديقاً بكود الصداقة أو من قائمة الأصدقاء وابدأ المراسلة الخاصة فوراً.",
+                            subtitle = "أضف صديقاً باليوزرنيم @ أو بكود الصداقة وابدأ المراسلة بالصور والملفات والصوت.",
                             actionLabel = "إضافة صديق",
                             onAction = { showAddFriendDialog = true },
                         )
@@ -471,7 +624,7 @@ fun SocialHubTab(
                             onOpen = { onOpenSpace(space.id) },
                             onShareInvite = {
                                 shareText(
-                                    SocialConstants.inviteShareText(space.name, space.kind, space.inviteCode),
+                                    SocialConstants.inviteShareText(space.name, space.kind, space.inviteCode, space.username),
                                     "مشاركة رابط الدعوة",
                                 )
                             },
@@ -483,7 +636,7 @@ fun SocialHubTab(
                         SocialEmptyCard(
                             icon = if (subFilter == 3) Icons.Filled.Campaign else Icons.Filled.Groups,
                             title = if (subFilter == 3) "لم تنضم لأي قناة بعد" else "لا توجد جروبات بعد",
-                            subtitle = if (subFilter == 3) "أنشئ قناتك لنشر الملخصات والأخبار أو انضم عبر رابط دعوة." else "أنشئ جروب مذاكرة مع أصحابك وشارك رابط الدعوة معهم زي الواتس.",
+                            subtitle = if (subFilter == 3) "أنشئ قناة بنظام تلجرام مع ملفات وصور وصوت وتصويتات ومعرّف @خاص." else "أنشئ جروب مذاكرة مع أصحابك بوضع بطيء ومشرفين وحظر ورابط دعوة.",
                             actionLabel = if (subFilter == 3) "إنشاء قناة" else "إنشاء جروب",
                             onAction = {
                                 createInitialKind = if (subFilter == 3) SocialConstants.KIND_CHANNEL else SocialConstants.KIND_GROUP
@@ -511,14 +664,14 @@ fun SocialHubTab(
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                         )
                     }
-                    items(filteredDiscover.take(15), key = { "disc_${it.id}" }) { space ->
+                    items(filteredDiscover.take(20), key = { "disc_${it.id}" }) { space ->
                         SocialSpaceRowCard(
                             space = space,
                             isMember = false,
                             onOpen = { onOpenSpace(space.id) },
                             onShareInvite = {
                                 shareText(
-                                    SocialConstants.inviteShareText(space.name, space.kind, space.inviteCode),
+                                    SocialConstants.inviteShareText(space.name, space.kind, space.inviteCode, space.username),
                                     "مشاركة رابط الدعوة",
                                 )
                             },
@@ -535,7 +688,7 @@ fun SocialHubTab(
                         SocialEmptyCard(
                             icon = Icons.Filled.PersonAdd,
                             title = "قائمة أصدقائك فارغة",
-                            subtitle = "شارك كود صداقتك أو ابحث عن زملائك لإضافتهم وبدء المحادثات الخاصة.",
+                            subtitle = "شارك اليوزرنيم @ أو كود الصداقة وأضف زملاءك للمراسلة الخاصة بأمان.",
                             actionLabel = "إضافة صديق",
                             onAction = { showAddFriendDialog = true },
                         )
@@ -564,7 +717,7 @@ fun SocialHubTab(
                             Row(
                                 modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 AuthorAvatarCircle(name = otherName, size = 44.dp)
                                 Column(modifier = Modifier.weight(1f)) {
@@ -580,6 +733,9 @@ fun SocialHubTab(
                                     Icon(Icons.Filled.Forum, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("راسل", fontWeight = FontWeight.Bold)
+                                }
+                                IconButton(onClick = { onBlockUser(otherUid, otherName, "", otherTrack) }) {
+                                    Icon(Icons.Filled.Block, contentDescription = "حظر", tint = Color(0xFFB45309), modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(onClick = { onRemoveFriendship(req.id) }) {
                                     Icon(Icons.Filled.PersonRemove, contentDescription = "إزالة الصديق", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
@@ -619,13 +775,12 @@ fun SocialHubTab(
                 }
             }
 
-            // Friendly welcome card when completely empty
             if (subFilter == 0 && directChats.isEmpty() && mySpaces.isEmpty() && discoverSpaces.isEmpty() && directChatsState is UiState.Success && mySpacesState is UiState.Success) {
                 item(key = "social_welcome_empty") {
                     SocialEmptyCard(
                         icon = Icons.Filled.Groups,
-                        title = "ابدأ مجتمعك الدراسي الخاص",
-                        subtitle = "أنشئ جروب لمجموعتك برابط دعوة، أو قناة لنشر الملخصات، أو أضف أصدقاءك للمراسلة الخاصة!",
+                        title = "ابدأ قنواتك وجروباتك بنظام تلجرام",
+                        subtitle = "أنشئ قناة بنشر ملفات وصور وصوت وتصويتات، أو جروب بوضع بطيء ومشرفين وحظر ورابط دعوة!",
                         actionLabel = "إنشاء جروب أو قناة",
                         onAction = { showCreateDialog = true },
                     )
@@ -634,16 +789,48 @@ fun SocialHubTab(
         }
     }
 
+    // Confirm delete space (for Owner super-tab)
+    pendingDeleteSpace?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSpace = null },
+            title = { Text("حذف نهائي؟", fontWeight = FontWeight.Bold) },
+            text = { Text("سيتم حذف «${target.name}» ورابط الدعوة والمعرّف الخاص به نهائياً.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteSpace(target)
+                        pendingDeleteSpace = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text("حذف نهائياً") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDeleteSpace = null }) { Text("إلغاء") } },
+        )
+    }
+
     // Full-screen Direct Chat Overlay
     if (activeDirectChat != null) {
+        val otherUid = activeDirectChat.otherUserId(currentUserId)
         DirectChatOverlay(
             chat = activeDirectChat,
             currentUserId = currentUserId,
             myName = myName,
+            isAppAdmin = isAdmin,
+            isOtherBlocked = otherUid in blockedUidSet,
             messagesState = activeDirectMessagesState,
+            blobRepository = blobRepository,
+            autoDownloadMedia = autoDownloadMedia,
+            onOpenSettings = onOpenSettings,
             onBack = { onOpenDirectChat(null) },
-            onSend = { text, reply -> onSendDirectMessage(activeDirectChat, text, reply) },
+            onSend = { text, reply, att -> onSendDirectMessage(activeDirectChat, text, reply, att) },
+            onEdit = { msgId, newText -> onEditDirectMessage(activeDirectChat.id, msgId, newText) },
             onDelete = { msgId -> onDeleteDirectMessage(activeDirectChat.id, msgId) },
+            onBlockToggle = { block, uid, name, track ->
+                if (block) onBlockUser(uid, name, "", track) else onUnblockUser(uid, name)
+            },
+            onReportUser = { uid, name, reason ->
+                onReport("USER", uid, null, uid, name, "بلاغ من محادثة خاصة", reason)
+            },
             onNotify = onNotify,
         )
     }
@@ -655,29 +842,62 @@ fun SocialHubTab(
             currentUserId = currentUserId,
             isAppAdmin = isAdmin,
             messagesState = activeSpaceMessagesState,
+            blobRepository = blobRepository,
+            autoDownloadMedia = autoDownloadMedia,
+            onOpenSettings = onOpenSettings,
             onBack = { onOpenSpace(null) },
-            onSend = { text, reply -> onSendSpaceMessage(activeSpace, text, reply) },
+            onSend = { text, reply, att -> onSendSpaceMessage(activeSpace, text, reply, att) },
+            onCreatePoll = { q, opts -> onCreatePoll(activeSpace, q, opts) },
+            onVotePoll = { msgId, idx -> onVotePoll(activeSpace.id, msgId, idx) },
+            onToggleReaction = { msg, emoji -> onToggleReaction(activeSpace.id, msg, emoji) },
             onToggleLike = { msg -> onToggleSpaceLike(activeSpace.id, msg) },
             onTogglePin = { msg -> onToggleSpacePin(activeSpace.id, msg) },
+            onEditMessage = { msgId, newText -> onEditSpaceMessage(activeSpace.id, msgId, newText) },
             onDeleteMessage = { msgId -> onDeleteSpaceMessage(activeSpace.id, msgId) },
+            onMarkViewed = { msgId -> onMarkMessageViewed(activeSpace.id, msgId) },
             onJoin = { onJoinPublicSpace(activeSpace) },
             onLeave = { onLeaveSpace(activeSpace) },
-            onUpdateSettings = { name, desc, adminsOnly, inviteEnabled, publicSpace ->
-                onUpdateSpaceSettings(activeSpace, name, desc, adminsOnly, inviteEnabled, publicSpace)
+            onUpdateSettings = { name, desc, uname, adminsOnly, inviteEnabled, publicSpace, slow ->
+                onUpdateSpaceSettings(activeSpace, name, desc, uname, adminsOnly, inviteEnabled, publicSpace, slow)
             },
+            onPromoteAdmin = { uid, name -> onPromoteSpaceAdmin(activeSpace, uid, name) },
+            onDemoteAdmin = { uid, name -> onDemoteSpaceAdmin(activeSpace, uid, name) },
+            onKickMember = { uid, name -> onKickSpaceMember(activeSpace, uid, name) },
+            onBanMember = { uid, name -> onBanSpaceMember(activeSpace, uid, name) },
+            onUnbanMember = { uid -> onUnbanSpaceMember(activeSpace, uid) },
+            onToggleSuspended = { suspended -> onToggleSpaceSuspended(activeSpace.id, suspended) },
             onRegenerateInvite = { onRegenerateInvite(activeSpace) },
             onDeleteSpace = { onDeleteSpace(activeSpace) },
             onAddFriendOrMessage = { targetUid, targetName, targetTrack ->
                 onOpenSpace(null)
                 onStartDirectChat(targetUid, targetName, targetTrack)
             },
+            onBlockUser = { targetUid, targetName, targetTrack ->
+                onBlockUser(targetUid, targetName, "", targetTrack)
+            },
+            onReport = onReport,
             onShareInvite = {
                 shareText(
-                    SocialConstants.inviteShareText(activeSpace.name, activeSpace.kind, activeSpace.inviteCode),
+                    SocialConstants.inviteShareText(activeSpace.name, activeSpace.kind, activeSpace.inviteCode, activeSpace.username),
                     "مشاركة رابط الدعوة",
                 )
             },
             onNotify = onNotify,
+        )
+    }
+
+    // Dialog: Username, Privacy & Blocked Users
+    if (showUsernamePrivacyDialog) {
+        UsernameAndPrivacyDialog(
+            myDirectory = myDirectory,
+            blockedUsers = blockedUsers,
+            onDismiss = { showUsernamePrivacyDialog = false },
+            onClaimUsername = onClaimUsername,
+            onSavePrivacy = { allowSearch, allowDm, bio ->
+                onSavePrivacy(allowSearch, allowDm, bio)
+                showUsernamePrivacyDialog = false
+            },
+            onUnblock = onUnblockUser,
         )
     }
 
@@ -686,8 +906,8 @@ fun SocialHubTab(
         CreateSpaceDialog(
             initialKind = createInitialKind,
             onDismiss = { showCreateDialog = false },
-            onCreate = { kind, name, desc, subj, pub, adminsOnly ->
-                onCreateSpace(kind, name, desc, subj, pub, adminsOnly)
+            onCreate = { kind, name, desc, subj, uname, pub, adminsOnly, slow ->
+                onCreateSpace(kind, name, desc, subj, uname, pub, adminsOnly, slow)
                 showCreateDialog = false
             },
         )
@@ -746,6 +966,9 @@ fun SocialHubTab(
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.ExtraBold,
                                     )
+                                    if (inv.username.isNotBlank()) {
+                                        Text("@${inv.username}", style = MaterialTheme.typography.labelSmall, color = ChannelViolet)
+                                    }
                                     if (inv.description.isNotBlank()) {
                                         Text(inv.description, style = MaterialTheme.typography.bodySmall, maxLines = 2)
                                     }
@@ -753,9 +976,7 @@ fun SocialHubTab(
                                 }
                             }
                         }
-                        is UiState.Error -> {
-                            Text(lookup.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
+                        is UiState.Error -> Text(lookup.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         else -> Unit
                     }
                 }
@@ -770,57 +991,116 @@ fun SocialHubTab(
                     },
                     enabled = invite != null || joinInput.trim().length >= 5,
                     colors = ButtonDefaults.buttonColors(containerColor = WhatsAppEmerald),
-                ) {
-                    Text("انضمام الآن", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("انضمام الآن", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        showJoinDialog = false
-                        onClearInviteLookup()
-                    },
-                ) { Text("إلغاء") }
+                TextButton(onClick = {
+                    showJoinDialog = false
+                    onClearInviteLookup()
+                }) { Text("إلغاء") }
             },
         )
     }
 
-    // Dialog: Add Friend by Code or Directory Search
+    // Dialog: Add Friend / Global Search by @username, Code, or Directory
     if (showAddFriendDialog) {
-        val filteredDir = remember(directoryUsers, directorySearch) {
+        val filteredDir = remember(directoryUsers, directorySearch, blockedUidSet) {
             val q = directorySearch.trim()
-            if (q.isEmpty()) directoryUsers.take(15)
-            else directoryUsers.filter {
-                it.displayName.contains(q, ignoreCase = true) ||
-                    it.friendCode.contains(q, ignoreCase = true) ||
-                    it.studentTrack.contains(q, ignoreCase = true)
-            }.take(20)
+            directoryUsers
+                .filter { it.allowSearchByUsername && it.userId !in blockedUidSet }
+                .filter {
+                    q.isEmpty() ||
+                        it.displayName.contains(q, ignoreCase = true) ||
+                        it.username.contains(q, ignoreCase = true) ||
+                        it.friendCode.contains(q, ignoreCase = true) ||
+                        it.studentTrack.contains(q, ignoreCase = true)
+                }
+                .take(20)
         }
         AlertDialog(
             onDismissRequest = {
                 showAddFriendDialog = false
                 onClearFriendLookup()
+                onClearUsernameLookup()
             },
-            title = { Text("إضافة صديق", fontWeight = FontWeight.Bold) },
+            title = { Text("بحث عالمي وإضافة صديق", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // Search by @username (Users OR Channels/Groups!)
+                    OutlinedTextField(
+                        value = usernameSearchInput,
+                        onValueChange = { usernameSearchInput = SocialConstants.normalizeUsername(it) },
+                        label = { Text("ابحث باليوزرنيم (طالب أو قناة)") },
+                        prefix = { Text("@") },
+                        leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("username_search_input"),
+                    )
+                    Button(
+                        onClick = { onLookupUsername(usernameSearchInput) },
+                        enabled = SocialConstants.isValidUsername(usernameSearchInput) && usernameLookupState !is UiState.Loading,
+                        colors = ButtonDefaults.buttonColors(containerColor = ChannelViolet),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) { Text("بحث بـ @username") }
+                    when (val lookup = usernameLookupState) {
+                        is UiState.Success -> {
+                            val rec = lookup.data
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ChannelViolet.copy(alpha = 0.1f),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AuthorAvatarCircle(name = rec.displayName, size = 34.dp)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(rec.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = "@${rec.handle} • " + if (rec.targetType == SocialConstants.TARGET_SPACE) (if (rec.kind == SocialConstants.KIND_CHANNEL) "قناة" else "جروب") else rec.studentTrack,
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        showAddFriendDialog = false
+                                        onClearUsernameLookup()
+                                        if (rec.targetType == SocialConstants.TARGET_SPACE && rec.spaceId.isNotBlank()) {
+                                            onOpenSpace(rec.spaceId)
+                                        } else {
+                                            onSendFriendRequest(rec.userId, rec.displayName, rec.studentTrack)
+                                        }
+                                    }) {
+                                        Text(if (rec.targetType == SocialConstants.TARGET_SPACE) "فتح" else "إضافة", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                        is UiState.Error -> Text(lookup.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        else -> Unit
+                    }
+
+                    // Search by Friend Code
                     OutlinedTextField(
                         value = friendCodeInput,
                         onValueChange = { friendCodeInput = it.uppercase() },
-                        label = { Text("كود الصداقة") },
+                        label = { Text("أو كود الصداقة") },
                         placeholder = { Text("مثال: BAC-4K9M2Q") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("friend_code_input"),
                     )
-                    Button(
+                    OutlinedButton(
                         onClick = { onLookupFriendCode(friendCodeInput) },
                         enabled = friendCodeInput.trim().length >= 5 && friendLookupState !is UiState.Loading,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth().height(48.dp),
-                    ) {
-                        Text("بحث بالكود")
-                    }
+                    ) { Text("بحث بالكود") }
                     when (val lookup = friendLookupState) {
                         is UiState.Success -> {
                             val found = lookup.data
@@ -839,14 +1119,10 @@ fun SocialHubTab(
                                         Text(found.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                                         Text(found.studentTrack, style = MaterialTheme.typography.labelSmall)
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            onSendFriendRequest(found.userId, found.displayName, found.studentTrack)
-                                            friendCodeInput = ""
-                                        },
-                                    ) {
-                                        Text("إضافة", fontWeight = FontWeight.Bold)
-                                    }
+                                    TextButton(onClick = {
+                                        onSendFriendRequest(found.userId, found.displayName, found.studentTrack)
+                                        friendCodeInput = ""
+                                    }) { Text("إضافة", fontWeight = FontWeight.Bold) }
                                 }
                             }
                         }
@@ -854,49 +1130,48 @@ fun SocialHubTab(
                         else -> Unit
                     }
 
+                    // Directory Search
                     OutlinedTextField(
                         value = directorySearch,
                         onValueChange = { directorySearch = it },
-                        label = { Text("أو ابحث في دليل الطلاب بالاسم") },
+                        label = { Text("تصفية دليل الطلاب بالاسم") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (filteredDir.isNotEmpty()) {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().height(160.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    filteredDir.take(8).forEach { user ->
+                        val alreadyFriend = user.userId in friendUidSet
+                        val alreadyPending = user.userId in pendingUidSet
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            items(filteredDir, key = { it.userId }) { user ->
-                                val alreadyFriend = user.userId in friendUidSet
-                                val alreadyPending = user.userId in pendingUidSet
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        AuthorAvatarCircle(name = user.displayName, size = 32.dp)
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(user.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${user.studentTrack} • ${user.friendCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                        }
-                                        when {
-                                            alreadyFriend -> TextButton(onClick = {
-                                                showAddFriendDialog = false
-                                                onStartDirectChat(user.userId, user.displayName, user.studentTrack)
-                                            }) { Text("راسل") }
-                                            alreadyPending -> Text("معلّق", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            else -> TextButton(onClick = {
-                                                onSendFriendRequest(user.userId, user.displayName, user.studentTrack)
-                                            }) { Text("إضافة", fontWeight = FontWeight.Bold) }
-                                        }
-                                    }
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AuthorAvatarCircle(name = user.displayName, size = 32.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(user.displayName, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = if (user.username.isNotBlank()) "@${user.username} • ${user.studentTrack}" else "${user.studentTrack} • ${user.friendCode}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                                when {
+                                    alreadyFriend -> TextButton(onClick = {
+                                        showAddFriendDialog = false
+                                        onStartDirectChat(user.userId, user.displayName, user.studentTrack)
+                                    }) { Text("راسل") }
+                                    alreadyPending -> Text("معلّق", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    else -> TextButton(onClick = {
+                                        onSendFriendRequest(user.userId, user.displayName, user.studentTrack)
+                                    }) { Text("إضافة", fontWeight = FontWeight.Bold) }
                                 }
                             }
                         }
@@ -907,6 +1182,7 @@ fun SocialHubTab(
                 TextButton(onClick = {
                     showAddFriendDialog = false
                     onClearFriendLookup()
+                    onClearUsernameLookup()
                 }) { Text("إغلاق") }
             },
         )
@@ -929,11 +1205,11 @@ private fun SocialQuickActionPill(
         modifier = modifier.height(50.dp),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(17.dp))
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
             Text(
                 text = label,
@@ -951,16 +1227,17 @@ private fun SocialQuickActionPill(
 private fun DirectChatRowCard(
     chat: DirectChat,
     myUid: String,
+    isBlocked: Boolean,
     onClick: () -> Unit,
 ) {
     val name = chat.otherName(myUid)
     val track = chat.otherTrack(myUid)
-    val preview = chat.lastMessageText.ifBlank { "اضغط لبدء المحادثة الخاصة…" }
+    val preview = if (isBlocked) "مستخدم محظور" else chat.lastMessageText.ifBlank { "اضغط لبدء المحادثة الخاصة…" }
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, if (isBlocked) MaterialTheme.colorScheme.error.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().testTag("dm_row_${chat.id}"),
     ) {
         Row(
@@ -985,15 +1262,11 @@ private fun DirectChatRowCard(
                 Text(
                     text = preview,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "محادثة خاصة • $track",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = WhatsAppEmerald,
-                )
+                Text("محادثة خاصة • $track", style = MaterialTheme.typography.labelSmall, color = WhatsAppEmerald)
             }
         }
     }
@@ -1007,7 +1280,7 @@ private fun SocialSpaceRowCard(
     onShareInvite: () -> Unit,
     onJoin: () -> Unit,
 ) {
-    val accent = if (space.isChannel) ChannelViolet else WhatsAppTeal
+    val accent = if (space.suspended) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelViolet else WhatsAppTeal
     Surface(
         onClick = onOpen,
         shape = RoundedCornerShape(18.dp),
@@ -1039,7 +1312,7 @@ private fun SocialSpaceRowCard(
                     Text(space.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     Surface(shape = RoundedCornerShape(6.dp), color = accent.copy(alpha = 0.14f)) {
                         Text(
-                            text = if (space.isChannel) "قناة" else "جروب",
+                            text = if (space.suspended) "موقوف" else if (space.isChannel) "قناة" else "جروب",
                             style = MaterialTheme.typography.labelSmall,
                             color = accent,
                             fontWeight = FontWeight.Bold,
@@ -1059,7 +1332,11 @@ private fun SocialSpaceRowCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${space.memberCount} عضو • كود: ${space.inviteCode}",
+                    text = buildString {
+                        append("${space.memberCount} عضو")
+                        if (space.username.isNotBlank()) append(" • @${space.username}")
+                        else append(" • كود: ${space.inviteCode}")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = accent,
                 )
@@ -1075,9 +1352,7 @@ private fun SocialSpaceRowCard(
                     colors = ButtonDefaults.buttonColors(containerColor = accent),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier.height(48.dp),
-                ) {
-                    Text("انضم", fontWeight = FontWeight.Bold)
-                }
+                ) { Text("انضم", fontWeight = FontWeight.Bold) }
             }
         }
     }
@@ -1123,42 +1398,35 @@ private fun SocialEmptyCard(
 private fun CreateSpaceDialog(
     initialKind: String,
     onDismiss: () -> Unit,
-    onCreate: (kind: String, name: String, desc: String, subject: String, publicSpace: Boolean, onlyAdminsPost: Boolean) -> Unit,
+    onCreate: (kind: String, name: String, desc: String, subject: String, username: String, publicSpace: Boolean, onlyAdminsPost: Boolean, slowModeSeconds: Long) -> Unit,
 ) {
     var kind by remember { mutableStateOf(initialKind) }
     var name by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
     var subject by remember { mutableStateOf(BaccalaureateDefaults.subjects.firstOrNull() ?: "عام") }
     var publicSpace by remember { mutableStateOf(initialKind == SocialConstants.KIND_CHANNEL) }
     var onlyAdminsPost by remember { mutableStateOf(initialKind == SocialConstants.KIND_CHANNEL) }
+    var slowModeSec by remember { mutableLongStateOf(0L) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = if (kind == SocialConstants.KIND_CHANNEL) "إنشاء قناة جديدة" else "إنشاء جروب جديد",
-                fontWeight = FontWeight.Bold,
-            )
-        },
+        title = { Text(if (kind == SocialConstants.KIND_CHANNEL) "إنشاء قناة (نظام تلجرام)" else "إنشاء جروب (نظام تلجرام)", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = kind == SocialConstants.KIND_GROUP,
-                        onClick = {
-                            kind = SocialConstants.KIND_GROUP
-                            onlyAdminsPost = false
-                        },
+                        onClick = { kind = SocialConstants.KIND_GROUP; onlyAdminsPost = false },
                         label = { Text("جروب") },
                         leadingIcon = { Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     )
                     FilterChip(
                         selected = kind == SocialConstants.KIND_CHANNEL,
-                        onClick = {
-                            kind = SocialConstants.KIND_CHANNEL
-                            onlyAdminsPost = true
-                            publicSpace = true
-                        },
+                        onClick = { kind = SocialConstants.KIND_CHANNEL; onlyAdminsPost = true; publicSpace = true },
                         label = { Text("قناة") },
                         leadingIcon = { Icon(Icons.Filled.Campaign, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     )
@@ -1172,6 +1440,16 @@ private fun CreateSpaceDialog(
                     modifier = Modifier.fillMaxWidth().testTag("create_space_name_input"),
                 )
                 OutlinedTextField(
+                    value = username,
+                    onValueChange = { username = SocialConstants.normalizeUsername(it) },
+                    label = { Text("معرّف عام (@username) اختياري") },
+                    prefix = { Text("@") },
+                    supportingText = { Text("4–24 حرف إنجليزي/أرقام/_") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
                     value = desc,
                     onValueChange = { if (it.length <= 300) desc = it },
                     label = { Text("وصف مختصر") },
@@ -1182,33 +1460,34 @@ private fun CreateSpaceDialog(
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(listOf("عام") + BaccalaureateDefaults.subjects) { subj ->
-                        FilterChip(
-                            selected = subject == subj,
-                            onClick = { subject = subj },
-                            label = { Text(subj) },
-                        )
+                        FilterChip(selected = subject == subj, onClick = { subject = subj }, label = { Text(subj) })
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("ظاهرة للجميع في الاستكشاف", style = MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text("ظاهرة للجميع في الاستكشاف والبحث", style = MaterialTheme.typography.bodySmall)
                     Switch(checked = publicSpace, onCheckedChange = { publicSpace = it })
                 }
                 if (kind == SocialConstants.KIND_GROUP) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Text("الإرسال للمشرفين فقط", style = MaterialTheme.typography.bodySmall)
                         Switch(checked = onlyAdminsPost, onCheckedChange = { onlyAdminsPost = it })
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(16.dp), tint = WhatsAppEmerald)
+                        Text("الوضع البطيء", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(SocialConstants.SLOW_MODE_OPTIONS) { sec ->
+                            FilterChip(
+                                selected = slowModeSec == sec,
+                                onClick = { slowModeSec = sec },
+                                label = { Text(if (sec == 0L) "إيقاف" else "${sec}ث") },
+                            )
+                        }
+                    }
                 } else {
                     Text(
-                        text = "في القنوات ينشر المشرف فقط، ويستطيع المتابعون القراءة والتفاعل ومشاركة الرابط.",
+                        text = "القناة تدعم رفع الصور، ملفات PDF، الصوت، التصويتات، عداد المشاهدات، ورابط دعوة قابل للإلغاء.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1217,16 +1496,12 @@ private fun CreateSpaceDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(kind, name, desc, subject, publicSpace, onlyAdminsPost) },
-                enabled = name.trim().length >= 2,
+                onClick = { onCreate(kind, name, desc, subject, username, publicSpace, onlyAdminsPost, slowModeSec) },
+                enabled = name.trim().length >= 2 && (username.isBlank() || SocialConstants.isValidUsername(username)),
                 colors = ButtonDefaults.buttonColors(containerColor = WhatsAppEmerald),
                 modifier = Modifier.testTag("create_space_confirm_btn"),
-            ) {
-                Text("إنشاء وتوليد الرابط", fontWeight = FontWeight.Bold)
-            }
+            ) { Text("إنشاء وتوليد الرابط", fontWeight = FontWeight.Bold) }
         },
-        dismissButton = {
-            OutlinedButton(onClick = onDismiss) { Text("إلغاء") }
-        },
+        dismissButton = { OutlinedButton(onClick = onDismiss) { Text("إلغاء") } },
     )
 }

@@ -69,6 +69,14 @@ service cloud.firestore {
         (role == 'OWNER' && isPrimaryOwner());
     }
 
+    function isValidUsernameHandle(h) {
+      return h is string && h.matches('^[a-z][a-z0-9_]{3,23}$');
+    }
+
+    function isBlockedByUser(ownerUid, candidateUid) {
+      return exists(/databases/$(database)/documents/user_blocks/$(ownerUid)/blocked/$(candidateUid));
+    }
+
     // --- Validation Helpers ---
     function isValidLastWatched(lw) {
       return lw is map &&
@@ -255,7 +263,7 @@ service cloud.firestore {
     function isValidForumReport(data) {
       return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
         data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 80 &&
-        data.targetType in ['POST', 'REPLY', 'MESSAGE'] &&
+        data.targetType in ['POST', 'REPLY', 'MESSAGE', 'SPACE', 'SPACE_MESSAGE', 'USER'] &&
         data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
         (!('parentPostId' in data) || (data.parentPostId is string && data.parentPostId.size() <= 128)) &&
         data.targetAuthorId is string && data.targetAuthorId.size() >= 1 && data.targetAuthorId.size() <= 128 &&
@@ -2006,17 +2014,20 @@ service cloud.firestore {
       }
     }
 
-    // --- WhatsApp-Style Social System: Directory, Friends, Direct Chats, Groups & Channels ---
+    // --- Telegram-Style Social System: Directory, @Usernames, Blocks, Friends, DMs, Groups & Channels ---
     match /user_directory/{userId} {
       allow get, list: if isSignedIn();
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'bio', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'username', 'allowSearchByUsername', 'allowDirectMessages', 'bio', 'updatedAt']) &&
         incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
         incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
         isValidAuthorRoleForCaller(incoming().role) &&
         incoming().friendCode is string && incoming().friendCode.size() >= 6 && incoming().friendCode.size() <= 16 &&
+        (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
+        (!('allowSearchByUsername' in incoming()) || incoming().allowSearchByUsername is bool) &&
+        (!('allowDirectMessages' in incoming()) || incoming().allowDirectMessages is bool) &&
         (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow update: if isOwner(userId) && isValidId(userId) &&
@@ -2025,9 +2036,54 @@ service cloud.firestore {
         incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
         incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
         isValidAuthorRoleForCaller(incoming().role) &&
+        (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
+        (!('allowSearchByUsername' in incoming()) || incoming().allowSearchByUsername is bool) &&
+        (!('allowDirectMessages' in incoming()) || incoming().allowDirectMessages is bool) &&
         (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(userId);
+    }
+
+    match /usernames/{handle} {
+      allow get: if isSignedIn() && isValidUsernameHandle(handle);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && isValidUsernameHandle(handle) &&
+        incoming().handle == handle &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().targetType in ['USER', 'SPACE'] &&
+        incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
+        (
+          (incoming().targetType == 'USER' && incoming().userId == request.auth.uid) ||
+          (incoming().targetType == 'SPACE' &&
+            incoming().spaceId is string && incoming().spaceId.size() >= 1 &&
+            exists(/databases/$(database)/documents/social_spaces/$(incoming().spaceId)) &&
+            get(/databases/$(database)/documents/social_spaces/$(incoming().spaceId)).data.ownerId == request.auth.uid)
+        ) &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if isSignedIn() && isValidUsernameHandle(handle) &&
+        (existing().ownerUid == request.auth.uid || isAdmin()) &&
+        incoming().handle == existing().handle &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().targetType == existing().targetType &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentTrack', 'kind', 'updatedAt']) &&
+        incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80;
+      allow delete: if isSignedIn() && isValidUsernameHandle(handle) &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    match /user_blocks/{ownerUid}/blocked/{targetUid} {
+      allow get: if isSignedIn() && isValidId(ownerUid) && isValidId(targetUid) &&
+        (request.auth.uid == ownerUid || request.auth.uid == targetUid || isAdmin());
+      allow list: if isSignedIn() && isValidId(ownerUid) &&
+        (request.auth.uid == ownerUid || isAdmin());
+      allow create: if isOwner(ownerUid) && isValidId(targetUid) &&
+        targetUid != ownerUid &&
+        incoming().ownerUid == ownerUid &&
+        incoming().blockedUserId == targetUid &&
+        incoming().blockedName is string && incoming().blockedName.size() <= 80 &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time;
+      allow update: if false;
+      allow delete: if (isOwner(ownerUid) || isAdmin()) && isValidId(targetUid);
     }
 
     match /friend_codes/{code} {
@@ -2058,6 +2114,8 @@ service cloud.firestore {
       allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(requestId) &&
         incoming().fromUserId == request.auth.uid &&
         incoming().toUserId is string && incoming().toUserId.size() >= 1 && incoming().toUserId != request.auth.uid &&
+        !isBlockedByUser(incoming().toUserId, request.auth.uid) &&
+        !isBlockedByUser(request.auth.uid, incoming().toUserId) &&
         incoming().participantUids is list && incoming().participantUids.size() == 2 &&
         request.auth.uid in incoming().participantUids &&
         incoming().toUserId in incoming().participantUids &&
@@ -2080,6 +2138,8 @@ service cloud.firestore {
             incoming().fromUserId == request.auth.uid &&
             incoming().toUserId in existing().participantUids &&
             incoming().toUserId != request.auth.uid &&
+            !isBlockedByUser(incoming().toUserId, request.auth.uid) &&
+            !isBlockedByUser(request.auth.uid, incoming().toUserId) &&
             incoming().status == 'PENDING')
         );
       allow delete: if isSignedIn() && isValidId(requestId) &&
@@ -2095,6 +2155,8 @@ service cloud.firestore {
         incoming().participantUids is list && incoming().participantUids.size() == 2 &&
         incoming().participantUids[0] != incoming().participantUids[1] &&
         request.auth.uid in incoming().participantUids &&
+        !isBlockedByUser(incoming().participantUids[0], incoming().participantUids[1]) &&
+        !isBlockedByUser(incoming().participantUids[1], incoming().participantUids[0]) &&
         incoming().participantNames is map && incoming().participantTracks is map &&
         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
@@ -2119,13 +2181,25 @@ service cloud.firestore {
           request.auth.uid in incoming().participantUids &&
           exists(/databases/$(database)/documents/direct_chats/$(chatId)) &&
           incoming().participantUids == get(/databases/$(database)/documents/direct_chats/$(chatId)).data.participantUids &&
+          !isBlockedByUser(incoming().participantUids[0], incoming().participantUids[1]) &&
+          !isBlockedByUser(incoming().participantUids[1], incoming().participantUids[0]) &&
           incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
           incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
+          isValidMediaAttachment(incoming()) &&
           (!('replyToId' in incoming()) || (incoming().replyToId is string && incoming().replyToId.size() <= 128)) &&
           (!('replyToName' in incoming()) || (incoming().replyToName is string && incoming().replyToName.size() <= 80)) &&
           (!('replyToText' in incoming()) || (incoming().replyToText is string && incoming().replyToText.size() <= 200)) &&
+          (!('forwardedFromName' in incoming()) || (incoming().forwardedFromName is string && incoming().forwardedFromName.size() <= 80)) &&
+          (!('edited' in incoming()) || incoming().edited == false) &&
           incoming().createdAt is timestamp && incoming().createdAt <= request.time;
-        allow update: if false;
+        allow update: if isSignedIn() && isValidId(chatId) && isValidId(msgId) &&
+          existing().senderId == request.auth.uid &&
+          incoming().senderId == existing().senderId &&
+          incoming().chatId == existing().chatId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited']) &&
+          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
+          incoming().edited == true;
         allow delete: if isSignedIn() && isValidId(chatId) && isValidId(msgId) &&
           (existing().senderId == request.auth.uid || isAdmin());
       }
@@ -2141,6 +2215,7 @@ service cloud.firestore {
         incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
         incoming().description is string && incoming().description.size() <= 300 &&
         incoming().subject is string && incoming().subject.size() >= 1 && incoming().subject.size() <= 50 &&
+        (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
         incoming().ownerId == request.auth.uid &&
         incoming().ownerName is string && incoming().ownerName.size() >= 1 && incoming().ownerName.size() <= 80 &&
         incoming().inviteCode is string && incoming().inviteCode.size() >= 5 && incoming().inviteCode.size() <= 16 &&
@@ -2148,6 +2223,10 @@ service cloud.firestore {
         incoming().publicSpace is bool &&
         incoming().onlyAdminsPost is bool &&
         (incoming().kind != 'CHANNEL' || incoming().onlyAdminsPost == true) &&
+        (!('slowModeSeconds' in incoming()) || incoming().slowModeSeconds in [0, 10, 30, 60]) &&
+        (!('suspended' in incoming()) || incoming().suspended == false) &&
+        (!('bannedUids' in incoming()) || (incoming().bannedUids is list && incoming().bannedUids.size() == 0)) &&
+        (!('memberNames' in incoming()) || incoming().memberNames is map) &&
         incoming().adminUids is list && incoming().adminUids.size() == 1 && request.auth.uid in incoming().adminUids &&
         incoming().memberUids is list && incoming().memberUids.size() == 1 && request.auth.uid in incoming().memberUids &&
         incoming().memberCount == 1 &&
@@ -2158,31 +2237,47 @@ service cloud.firestore {
         incoming().kind == existing().kind &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
-          // Owner / App admin updates settings or regenerates invite code
-          ((existing().ownerId == request.auth.uid || isAdmin()) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'updatedAt']) &&
+          // App admin super-control: suspend/unsuspend, manage everything
+          (isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'suspended', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt'])) ||
+          // Space owner updates settings, username, slow mode, invite code, promotes/demotes admins, kicks/bans
+          (existing().ownerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt']) &&
             (existing().kind != 'CHANNEL' || incoming().onlyAdminsPost == true) &&
+            existing().ownerId in incoming().adminUids &&
+            existing().ownerId in incoming().memberUids &&
             incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
             incoming().description is string && incoming().description.size() <= 300 &&
+            (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
+            (!('slowModeSeconds' in incoming()) || incoming().slowModeSeconds in [0, 10, 30, 60]) &&
             incoming().inviteCode is string && incoming().inviteCode.size() >= 5 && incoming().inviteCode.size() <= 16) ||
-          // Any member joining via invite or public space (only adds their own uid)
+          // Space admin can kick/ban/unban regular members (cannot remove or ban owner)
+          (request.auth.uid in existing().adminUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'bannedUids', 'adminUids', 'memberCount', 'updatedAt']) &&
+            existing().ownerId in incoming().adminUids &&
+            existing().ownerId in incoming().memberUids &&
+            !(existing().ownerId in incoming().get('bannedUids', []))) ||
+          // Any active, non-banned member joining via invite or public space (adds only their own uid)
           (isUserActiveForCommunity() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'updatedAt']) &&
+            existing().get('suspended', false) == false &&
+            !(request.auth.uid in existing().get('bannedUids', [])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'memberCount', 'updatedAt']) &&
             !(request.auth.uid in existing().memberUids) &&
             request.auth.uid in incoming().memberUids &&
             incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-            incoming().memberUids.size() <= 500 &&
+            incoming().memberUids.size() <= 1000 &&
             incoming().memberUids.hasAll(existing().memberUids) &&
             (existing().publicSpace == true || existing().inviteEnabled == true)) ||
           // Any non-owner member leaving (only removes their own uid)
           (request.auth.uid in existing().memberUids &&
             request.auth.uid != existing().ownerId &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'memberCount', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'adminUids', 'memberNames', 'memberCount', 'updatedAt']) &&
             !(request.auth.uid in incoming().memberUids) &&
             existing().memberUids.hasAll(incoming().memberUids) &&
             incoming().memberUids.size() + 1 == existing().memberUids.size()) ||
           // Member or admin updating last message preview after posting
           (isUserActiveForCommunity() &&
+            (isAdmin() || (existing().get('suspended', false) == false && !(request.auth.uid in existing().get('bannedUids', [])))) &&
             (request.auth.uid in existing().memberUids || isAdmin()) &&
             (!existing().onlyAdminsPost || request.auth.uid in existing().adminUids || isAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderName', 'lastMessageAt', 'updatedAt']) &&
@@ -2202,6 +2297,10 @@ service cloud.firestore {
           );
         allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(spaceId) && isValidId(msgId) &&
           exists(/databases/$(database)/documents/social_spaces/$(spaceId)) &&
+          (isAdmin() || (
+            get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('suspended', false) == false &&
+            !(request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('bannedUids', []))
+          )) &&
           incoming().spaceId == spaceId &&
           incoming().senderId == request.auth.uid &&
           isValidAuthorRoleForCaller(incoming().senderRole) &&
@@ -2212,6 +2311,15 @@ service cloud.firestore {
           incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
           incoming().senderTrack is string && incoming().senderTrack.size() >= 1 && incoming().senderTrack.size() <= 40 &&
           incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
+          (!('messageType' in incoming()) || incoming().messageType in ['TEXT', 'POLL']) &&
+          isValidMediaAttachment(incoming()) &&
+          (!('pollQuestion' in incoming()) || (incoming().pollQuestion is string && incoming().pollQuestion.size() <= 240)) &&
+          (!('pollOptions' in incoming()) || (incoming().pollOptions is list && incoming().pollOptions.size() <= 6)) &&
+          (!('pollVotes' in incoming()) || incoming().pollVotes is map) &&
+          (!('reactions' in incoming()) || incoming().reactions is map) &&
+          (!('edited' in incoming()) || incoming().edited == false) &&
+          (!('viewCount' in incoming()) || (incoming().viewCount is int && incoming().viewCount <= 1)) &&
+          (!('forwardedFromName' in incoming()) || (incoming().forwardedFromName is string && incoming().forwardedFromName.size() <= 80)) &&
           (!('replyToId' in incoming()) || (incoming().replyToId is string && incoming().replyToId.size() <= 128)) &&
           (!('replyToName' in incoming()) || (incoming().replyToName is string && incoming().replyToName.size() <= 80)) &&
           (!('replyToText' in incoming()) || (incoming().replyToText is string && incoming().replyToText.size() <= 200)) &&
@@ -2222,13 +2330,20 @@ service cloud.firestore {
           incoming().senderId == existing().senderId &&
           incoming().spaceId == existing().spaceId &&
           incoming().createdAt == existing().createdAt && (
+            // Space admin / app admin pins or unpins
             ((isAdmin() || (exists(/databases/$(database)/documents/social_spaces/$(spaceId)) &&
                 request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.adminUids)) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['pinned']) &&
               incoming().pinned is bool) ||
+            // Sender edits own text message
+            (existing().senderId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited']) &&
+              incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
+              incoming().edited == true) ||
+            // Like toggle (self only)
             (isUserActiveForCommunity() &&
               incoming().diff(existing()).affectedKeys().hasOnly(['likedBy']) &&
-              incoming().likedBy.size() <= 500 &&
+              incoming().likedBy.size() <= 1000 &&
               ((incoming().likedBy.size() == existing().likedBy.size() + 1 &&
                 request.auth.uid in incoming().likedBy &&
                 !(request.auth.uid in existing().likedBy) &&
@@ -2236,7 +2351,22 @@ service cloud.firestore {
                (incoming().likedBy.size() + 1 == existing().likedBy.size() &&
                 request.auth.uid in existing().likedBy &&
                 !(request.auth.uid in incoming().likedBy) &&
-                existing().likedBy.hasAll(incoming().likedBy))))
+                existing().likedBy.hasAll(incoming().likedBy)))) ||
+            // Reactions map update (signed-in active users)
+            (isUserActiveForCommunity() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
+              incoming().reactions is map &&
+              incoming().reactions.size() <= 12) ||
+            // Poll vote update (only for POLL messages)
+            (isUserActiveForCommunity() &&
+              existing().get('messageType', 'TEXT') == 'POLL' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['pollVotes']) &&
+              incoming().pollVotes is map &&
+              incoming().pollVotes.size() <= 1000) ||
+            // View counter increment (channel/group reads)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['viewCount']) &&
+              incoming().viewCount is int &&
+              incoming().viewCount == existing().get('viewCount', 0) + 1)
           );
         allow delete: if isSignedIn() && isValidId(spaceId) && isValidId(msgId) &&
           (existing().senderId == request.auth.uid || isAdmin() ||
@@ -2256,6 +2386,7 @@ service cloud.firestore {
         incoming().kind in ['GROUP', 'CHANNEL'] &&
         incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
         incoming().description is string && incoming().description.size() <= 300 &&
+        (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
         incoming().inviteEnabled is bool &&
         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
@@ -2264,7 +2395,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().spaceId == existing().spaceId &&
         incoming().inviteCode == existing().inviteCode &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'inviteEnabled', 'memberCount', 'updatedAt']) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'inviteEnabled', 'memberCount', 'updatedAt']) &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isSignedIn() &&
         (existing().ownerId == request.auth.uid || isAdmin());

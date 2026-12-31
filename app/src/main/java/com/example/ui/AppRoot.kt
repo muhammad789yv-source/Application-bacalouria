@@ -256,16 +256,19 @@ fun AppRoot(
     )
     val myDirectory by socialViewModel.myDirectory.collectAsStateWithLifecycle()
     val directoryState by socialViewModel.directoryState.collectAsStateWithLifecycle()
+    val blockedUsersState by socialViewModel.blockedUsersState.collectAsStateWithLifecycle()
     val friendRequestsState by socialViewModel.friendRequestsState.collectAsStateWithLifecycle()
     val directChatsState by socialViewModel.directChatsState.collectAsStateWithLifecycle()
     val mySpacesState by socialViewModel.mySpacesState.collectAsStateWithLifecycle()
     val publicChannelsState by socialViewModel.publicChannelsState.collectAsStateWithLifecycle()
+    val allSpacesAdminState by socialViewModel.allSpacesAdminState.collectAsStateWithLifecycle()
     val activeDirectChat by socialViewModel.activeDirectChat.collectAsStateWithLifecycle()
     val activeDirectMessagesState by socialViewModel.activeDirectMessagesState.collectAsStateWithLifecycle()
     val activeSpaceId by socialViewModel.activeSpaceId.collectAsStateWithLifecycle()
     val activeSpaceMessagesState by socialViewModel.activeSpaceMessagesState.collectAsStateWithLifecycle()
     val inviteLookupState by socialViewModel.inviteLookupState.collectAsStateWithLifecycle()
     val friendLookupState by socialViewModel.friendLookupState.collectAsStateWithLifecycle()
+    val usernameLookupState by socialViewModel.usernameLookupState.collectAsStateWithLifecycle()
     val incomingFriendRequestsCount = remember(friendRequestsState, currentUserId) {
         (friendRequestsState as? UiState.Success)?.data
             ?.count { it.isPending && it.toUserId == currentUserId } ?: 0
@@ -486,6 +489,7 @@ fun AppRoot(
 
     LaunchedEffect(isAdmin) {
         communityViewModel.setAdminAccess(isAdmin)
+        socialViewModel.setAdminAccess(isAdmin)
         competitionViewModel.setAdminAccess(isAdmin)
         liveMatchViewModel.setAdminAccess(isAdmin)
         libraryViewModel.setAdminAccess(isAdmin)
@@ -1421,55 +1425,95 @@ fun AppRoot(
                         myTrack = myTrack,
                         myRole = callerRole,
                         isAdmin = isAdmin,
+                        blobRepository = fileBlobRepository,
+                        autoDownloadMedia = appSettings.autoDownloadForumMedia,
+                        onOpenSettings = { currentTab = AppTab.SETTINGS },
                         myDirectory = myDirectory,
                         directoryState = directoryState,
+                        blockedUsersState = blockedUsersState,
                         friendRequestsState = friendRequestsState,
                         directChatsState = directChatsState,
                         mySpacesState = mySpacesState,
                         publicChannelsState = publicChannelsState,
+                        allSpacesAdminState = allSpacesAdminState,
                         activeDirectChat = activeDirectChat,
                         activeDirectMessagesState = activeDirectMessagesState,
                         activeSpaceId = activeSpaceId,
                         activeSpaceMessagesState = activeSpaceMessagesState,
                         inviteLookupState = inviteLookupState,
                         friendLookupState = friendLookupState,
+                        usernameLookupState = usernameLookupState,
                         initialJoinCode = initialJoinCode,
                         onConsumeInitialJoinCode = onConsumeJoinCode,
+                        onClaimUsername = { handle -> socialViewModel.claimUsername(handle, myName, myTrack) },
+                        onSavePrivacy = { allowSearch, allowDm, bio -> socialViewModel.updatePrivacy(allowSearch, allowDm, bio) },
+                        onLookupUsername = { socialViewModel.lookupUsername(it) },
+                        onClearUsernameLookup = { socialViewModel.clearUsernameLookup() },
+                        onBlockUser = { uid, name, uname, track -> socialViewModel.blockUser(uid, name, uname, track) },
+                        onUnblockUser = { uid, name -> socialViewModel.unblockUser(uid, name) },
+                        onReport = { type, id, parentSpaceId, authorId, authorName, snippet, reason ->
+                            communityViewModel.submitReport(
+                                reporterName = myName,
+                                targetType = type,
+                                targetId = id,
+                                parentPostId = parentSpaceId,
+                                targetAuthorId = authorId,
+                                targetAuthorName = authorName,
+                                targetSnippet = snippet,
+                                reason = reason,
+                            )
+                        },
                         onOpenDirectChat = { socialViewModel.openDirectChat(it) },
                         onStartDirectChat = { otherUid, otherName, otherTrack ->
                             socialViewModel.startDirectChat(myName, myTrack, otherUid, otherName, otherTrack)
                         },
-                        onSendDirectMessage = { chat, text, replyTo ->
-                            socialViewModel.sendDirectMessage(chat, myName, text, replyTo)
+                        onSendDirectMessage = { chat, text, replyTo, attachment ->
+                            socialViewModel.sendDirectMessage(chat, myName, text, replyTo, attachment)
+                        },
+                        onEditDirectMessage = { chatId, msgId, newText ->
+                            socialViewModel.editDirectMessage(chatId, msgId, newText)
                         },
                         onDeleteDirectMessage = { chatId, msgId ->
                             socialViewModel.deleteDirectMessage(chatId, msgId)
                         },
                         onOpenSpace = { socialViewModel.openSpace(it) },
-                        onCreateSpace = { kind, name, desc, subject, publicSpace, onlyAdminsPost ->
+                        onCreateSpace = { kind, name, desc, subject, username, publicSpace, onlyAdminsPost, slowModeSeconds ->
                             socialViewModel.createSpace(
                                 kind = kind,
                                 name = name,
                                 description = desc,
                                 subject = subject,
+                                username = username,
                                 publicSpace = publicSpace,
                                 onlyAdminsPost = onlyAdminsPost,
+                                slowModeSeconds = slowModeSeconds,
                                 ownerName = myName,
                             )
                         },
                         onLookupInvite = { socialViewModel.lookupInvite(it) },
                         onClearInviteLookup = { socialViewModel.clearInviteLookup() },
-                        onJoinByInvite = { socialViewModel.joinSpaceByInvite(it) },
-                        onJoinPublicSpace = { socialViewModel.joinPublicSpace(it) },
+                        onJoinByInvite = { socialViewModel.joinSpaceByInvite(it, myName) },
+                        onJoinPublicSpace = { socialViewModel.joinPublicSpace(it, myName) },
                         onLeaveSpace = { socialViewModel.leaveSpace(it) },
-                        onUpdateSpaceSettings = { space, name, desc, onlyAdminsPost, inviteEnabled, publicSpace ->
-                            socialViewModel.updateSpaceSettings(space, name, desc, onlyAdminsPost, inviteEnabled, publicSpace)
+                        onUpdateSpaceSettings = { space, name, desc, username, onlyAdminsPost, inviteEnabled, publicSpace, slowModeSeconds ->
+                            socialViewModel.updateSpaceSettings(space, name, desc, username, onlyAdminsPost, inviteEnabled, publicSpace, slowModeSeconds)
                         },
+                        onPromoteSpaceAdmin = { space, uid, name -> socialViewModel.promoteSpaceAdmin(space, uid, name) },
+                        onDemoteSpaceAdmin = { space, uid, name -> socialViewModel.demoteSpaceAdmin(space, uid, name) },
+                        onKickSpaceMember = { space, uid, name -> socialViewModel.kickMemberFromSpace(space, uid, name) },
+                        onBanSpaceMember = { space, uid, name -> socialViewModel.banMemberFromSpace(space, uid, name) },
+                        onUnbanSpaceMember = { space, uid -> socialViewModel.unbanMemberFromSpace(space, uid) },
+                        onToggleSpaceSuspended = { spaceId, suspended -> socialViewModel.setSpaceSuspended(spaceId, suspended) },
                         onRegenerateInvite = { socialViewModel.regenerateInviteCode(it) },
                         onDeleteSpace = { socialViewModel.deleteSpace(it) },
-                        onSendSpaceMessage = { space, text, replyTo ->
-                            socialViewModel.sendSpaceMessage(space, myName, myTrack, callerRole, text, replyTo)
+                        onSendSpaceMessage = { space, text, replyTo, attachment ->
+                            socialViewModel.sendSpaceMessage(space, myName, myTrack, callerRole, text, replyTo, attachment)
                         },
+                        onCreatePoll = { space, question, options ->
+                            socialViewModel.sendSpacePoll(space, myName, myTrack, callerRole, question, options)
+                        },
+                        onVotePoll = { spaceId, msgId, idx -> socialViewModel.voteInPoll(spaceId, msgId, idx) },
+                        onToggleReaction = { spaceId, msg, emoji -> socialViewModel.toggleSpaceReaction(spaceId, msg, emoji) },
                         onToggleSpaceLike = { _, msg ->
                             val sid = activeSpaceId ?: return@SocialHubTab
                             socialViewModel.toggleSpaceMessageLike(sid, msg)
@@ -1478,9 +1522,11 @@ fun AppRoot(
                             val sid = activeSpaceId ?: return@SocialHubTab
                             socialViewModel.toggleSpaceMessagePin(sid, msg)
                         },
+                        onEditSpaceMessage = { spaceId, msgId, newText -> socialViewModel.editSpaceMessage(spaceId, msgId, newText) },
                         onDeleteSpaceMessage = { spaceId, msgId ->
                             socialViewModel.deleteSpaceMessage(spaceId, msgId)
                         },
+                        onMarkMessageViewed = { spaceId, msgId -> socialViewModel.markMessageViewed(spaceId, msgId) },
                         onLookupFriendCode = { socialViewModel.lookupFriendCode(it) },
                         onClearFriendLookup = { socialViewModel.clearFriendLookup() },
                         onSendFriendRequest = { toUid, toName, toTrack ->
@@ -1729,6 +1775,11 @@ fun AppRoot(
                         "REPLY" -> report.parentPostId?.let { parentId ->
                             communityViewModel.deleteForumReply(parentId, report.targetId)
                         }
+                        "SPACE" -> socialViewModel.deleteSpaceById(report.targetId)
+                        "SPACE_MESSAGE" -> report.parentPostId?.let { spaceId ->
+                            socialViewModel.deleteSpaceMessage(spaceId, report.targetId)
+                        }
+                        "USER" -> mainViewModel.updateUserAccountStatus(report.targetAuthorId, com.example.data.AccountStatus.BANNED)
                         else -> communityViewModel.deleteForumPost(report.targetId)
                     }
                 },

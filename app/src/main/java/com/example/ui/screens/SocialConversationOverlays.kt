@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,21 +32,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AddReaction
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.ExitToApp
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,16 +57,16 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,6 +76,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -80,12 +86,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.DirectChat
 import com.example.data.DirectMessage
+import com.example.data.FileBlobRepository
+import com.example.data.MediaAttachment
 import com.example.data.SocialConstants
 import com.example.data.SocialSpace
 import com.example.data.SpaceMessage
 import com.example.data.UiState
 import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.ForumAttachmentControls
+import com.example.ui.components.ForumAttachmentViewer
 import com.example.ui.components.formatArabicRelativeTime
+import com.example.utils.VoiceNotePlayer
+import kotlinx.coroutines.delay
 
 private val ChatHeaderStart = Color(0xFF0F766E)
 private val ChatHeaderEnd = Color(0xFF0D9488)
@@ -98,10 +110,18 @@ fun DirectChatOverlay(
     chat: DirectChat,
     currentUserId: String,
     myName: String,
+    isAppAdmin: Boolean,
+    isOtherBlocked: Boolean,
     messagesState: UiState<List<DirectMessage>>,
+    blobRepository: FileBlobRepository?,
+    autoDownloadMedia: Boolean,
+    onOpenSettings: (() -> Unit)?,
     onBack: () -> Unit,
-    onSend: (text: String, replyTo: DirectMessage?) -> Unit,
+    onSend: (text: String, replyTo: DirectMessage?, attachment: MediaAttachment?) -> Unit,
+    onEdit: (msgId: String, newText: String) -> Unit,
     onDelete: (msgId: String) -> Unit,
+    onBlockToggle: (block: Boolean, uid: String, name: String, track: String) -> Unit,
+    onReportUser: (uid: String, name: String, reason: String) -> Unit,
     onNotify: (String) -> Unit,
 ) {
     Dialog(
@@ -109,11 +129,21 @@ fun DirectChatOverlay(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         BackHandler(onBack = onBack)
+        val context = LocalContext.current
         val clipboard = LocalClipboardManager.current
+        val audioPlayer = remember(context) { VoiceNotePlayer(context) }
+        var playingAudioKey by remember { mutableStateOf<String?>(null) }
+        DisposableEffect(Unit) { onDispose { audioPlayer.stop { playingAudioKey = null } } }
+
+        val otherUid = chat.otherUserId(currentUserId)
         val otherName = chat.otherName(currentUserId)
         val otherTrack = chat.otherTrack(currentUserId)
         var draft by remember { mutableStateOf("") }
+        var pendingAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
         var replyTarget by remember { mutableStateOf<DirectMessage?>(null) }
+        var headerMenuOpen by remember { mutableStateOf(false) }
+        var editingMessage by remember { mutableStateOf<DirectMessage?>(null) }
+        var showReportUser by remember { mutableStateOf(false) }
         val messages = (messagesState as? UiState.Success)?.data.orEmpty()
         val listState = rememberLazyListState()
 
@@ -128,7 +158,7 @@ fun DirectChatOverlay(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .imePadding(),
         ) {
-            // WhatsApp-style Header
+            // Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -143,7 +173,34 @@ fun DirectChatOverlay(
                 AuthorAvatarCircle(name = otherName, size = 40.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(otherName, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("محادثة خاصة • $otherTrack", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+                    Text(
+                        if (isOtherBlocked) "محظور • محادثة خاصة" else "محادثة خاصة • $otherTrack",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                }
+                Box {
+                    IconButton(onClick = { headerMenuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "خيارات المحادثة", tint = Color.White)
+                    }
+                    DropdownMenu(expanded = headerMenuOpen, onDismissRequest = { headerMenuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (isOtherBlocked) "فك الحظر" else "حظر المستخدم", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                headerMenuOpen = false
+                                onBlockToggle(!isOtherBlocked, otherUid, otherName, otherTrack)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("إبلاغ عن المستخدم", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = { Icon(Icons.Filled.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                            onClick = {
+                                headerMenuOpen = false
+                                showReportUser = true
+                            },
+                        )
+                    }
                 }
             }
 
@@ -159,7 +216,7 @@ fun DirectChatOverlay(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text("ابدأ المحادثة مع $otherName 👋", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("رسائلكما خاصة ومشفرة الصلاحيات بينكما فقط.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("يمكنك إرسال صور، ملفات PDF، ورسائل صوتية بأمان.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     } else {
                         LazyColumn(
@@ -183,7 +240,7 @@ fun DirectChatOverlay(
                                             bottomEnd = if (isMine) 18.dp else 4.dp,
                                         ),
                                         color = if (isMine) SentBubbleColor else MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier.widthIn(max = 300.dp),
+                                        modifier = Modifier.widthIn(max = 310.dp),
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             if (!msg.replyToText.isNullOrBlank()) {
@@ -197,17 +254,31 @@ fun DirectChatOverlay(
                                                     }
                                                 }
                                             }
-                                            Text(
-                                                text = msg.text,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
-                                            )
+                                            if (msg.attachment.hasContent) {
+                                                ForumAttachmentViewer(
+                                                    attachment = msg.attachment,
+                                                    itemKey = "dm_${msg.id}",
+                                                    playingAudioKey = playingAudioKey,
+                                                    audioPlayer = audioPlayer,
+                                                    onPlayingAudioChanged = { playingAudioKey = it },
+                                                    onNotify = onNotify,
+                                                    blobRepository = blobRepository,
+                                                    autoDownloadMedia = autoDownloadMedia,
+                                                )
+                                            }
+                                            if (msg.text.isNotBlank()) {
+                                                Text(
+                                                    text = msg.text,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                            }
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 Text(
-                                                    text = msg.createdAt?.let { formatArabicRelativeTime(it) } ?: "الآن",
+                                                    text = (msg.createdAt?.let { formatArabicRelativeTime(it) } ?: "الآن") + if (msg.edited) " • معدّلة" else "",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = if (isMine) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
@@ -219,11 +290,13 @@ fun DirectChatOverlay(
                                                         modifier = Modifier.size(16.dp).clickable { menuOpen = true },
                                                     )
                                                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("رد") },
-                                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
-                                                            onClick = { menuOpen = false; replyTarget = msg },
-                                                        )
+                                                        if (!isOtherBlocked) {
+                                                            DropdownMenuItem(
+                                                                text = { Text("رد") },
+                                                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
+                                                                onClick = { menuOpen = false; replyTarget = msg },
+                                                            )
+                                                        }
                                                         DropdownMenuItem(
                                                             text = { Text("نسخ") },
                                                             leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
@@ -233,7 +306,26 @@ fun DirectChatOverlay(
                                                                 onNotify("تم نسخ الرسالة")
                                                             },
                                                         )
+                                                        DropdownMenuItem(
+                                                            text = { Text("مشاركة") },
+                                                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                                            onClick = {
+                                                                menuOpen = false
+                                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                                    type = "text/plain"
+                                                                    putExtra(Intent.EXTRA_TEXT, msg.text)
+                                                                }
+                                                                context.startActivity(Intent.createChooser(intent, "مشاركة الرسالة"))
+                                                            },
+                                                        )
                                                         if (isMine) {
+                                                            DropdownMenuItem(
+                                                                text = { Text("تعديل") },
+                                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                                onClick = { menuOpen = false; editingMessage = msg },
+                                                            )
+                                                        }
+                                                        if (isMine || isAppAdmin) {
                                                             DropdownMenuItem(
                                                                 text = { Text("حذف", color = MaterialTheme.colorScheme.error) },
                                                                 leadingIcon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
@@ -270,46 +362,97 @@ fun DirectChatOverlay(
                 }
             }
 
-            // Input bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { if (it.length <= 1200) draft = it },
-                    placeholder = { Text("اكتب رسالة خاصة...") },
-                    shape = RoundedCornerShape(24.dp),
-                    maxLines = 4,
-                    modifier = Modifier.weight(1f).testTag("dm_message_input"),
-                )
-                Surface(
-                    onClick = {
-                        if (draft.isNotBlank()) {
-                            onSend(draft, replyTarget)
-                            draft = ""
-                            replyTarget = null
+            // Composer or Blocked banner
+            if (isOtherBlocked) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("قمت بحظر $otherName. ألغِ الحظر للمراسلة.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Button(onClick = { onBlockToggle(false, otherUid, otherName, otherTrack) }) {
+                            Text("فك الحظر")
                         }
-                    },
-                    enabled = draft.isNotBlank(),
-                    shape = CircleShape,
-                    color = if (draft.isNotBlank()) SentBubbleColor else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(48.dp).testTag("dm_send_button"),
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "إرسال",
-                            tint = if (draft.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
+                    ForumAttachmentControls(
+                        pendingAttachment = pendingAttachment,
+                        onAttachmentReady = { pendingAttachment = it },
+                        onNotify = onNotify,
+                        blobRepository = blobRepository,
+                        onOpenSettings = onOpenSettings,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { if (it.length <= 1200) draft = it },
+                            placeholder = { Text("اكتب رسالة خاصة...") },
+                            shape = RoundedCornerShape(24.dp),
+                            maxLines = 4,
+                            modifier = Modifier.weight(1f).testTag("dm_message_input"),
                         )
+                        val canSendNow = draft.isNotBlank() || pendingAttachment?.hasContent == true
+                        Surface(
+                            onClick = {
+                                if (canSendNow) {
+                                    onSend(draft, replyTarget, pendingAttachment)
+                                    draft = ""
+                                    replyTarget = null
+                                    pendingAttachment = null
+                                }
+                            },
+                            enabled = canSendNow,
+                            shape = CircleShape,
+                            color = if (canSendNow) SentBubbleColor else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(48.dp).testTag("dm_send_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "إرسال",
+                                    tint = if (canSendNow) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        editingMessage?.let { target ->
+            EditMessageDialog(
+                initialText = target.text,
+                onDismiss = { editingMessage = null },
+                onSave = { updated ->
+                    onEdit(target.id, updated)
+                    editingMessage = null
+                },
+            )
+        }
+
+        if (showReportUser) {
+            SocialReportDialog(
+                title = "إبلاغ عن $otherName",
+                onDismiss = { showReportUser = false },
+                onSubmit = { reason ->
+                    onReportUser(otherUid, otherName, reason)
+                    showReportUser = false
+                },
+            )
         }
     }
 }
@@ -320,17 +463,33 @@ fun SocialSpaceChatOverlay(
     currentUserId: String,
     isAppAdmin: Boolean,
     messagesState: UiState<List<SpaceMessage>>,
+    blobRepository: FileBlobRepository?,
+    autoDownloadMedia: Boolean,
+    onOpenSettings: (() -> Unit)?,
     onBack: () -> Unit,
-    onSend: (text: String, replyTo: SpaceMessage?) -> Unit,
+    onSend: (text: String, replyTo: SpaceMessage?, attachment: MediaAttachment?) -> Unit,
+    onCreatePoll: (question: String, options: List<String>) -> Unit,
+    onVotePoll: (msgId: String, optionIndex: Int) -> Unit,
+    onToggleReaction: (SpaceMessage, emoji: String) -> Unit,
     onToggleLike: (SpaceMessage) -> Unit,
     onTogglePin: (SpaceMessage) -> Unit,
+    onEditMessage: (msgId: String, newText: String) -> Unit,
     onDeleteMessage: (msgId: String) -> Unit,
+    onMarkViewed: (msgId: String) -> Unit,
     onJoin: () -> Unit,
     onLeave: () -> Unit,
-    onUpdateSettings: (name: String, desc: String, onlyAdminsPost: Boolean, inviteEnabled: Boolean, publicSpace: Boolean) -> Unit,
+    onUpdateSettings: (name: String, desc: String, username: String, onlyAdminsPost: Boolean, inviteEnabled: Boolean, publicSpace: Boolean, slowModeSeconds: Long) -> Unit,
+    onPromoteAdmin: (uid: String, name: String) -> Unit,
+    onDemoteAdmin: (uid: String, name: String) -> Unit,
+    onKickMember: (uid: String, name: String) -> Unit,
+    onBanMember: (uid: String, name: String) -> Unit,
+    onUnbanMember: (uid: String) -> Unit,
+    onToggleSuspended: (Boolean) -> Unit,
     onRegenerateInvite: () -> Unit,
     onDeleteSpace: () -> Unit,
     onAddFriendOrMessage: (uid: String, name: String, track: String) -> Unit,
+    onBlockUser: (uid: String, name: String, track: String) -> Unit,
+    onReport: (targetType: String, targetId: String, parentSpaceId: String?, authorId: String, authorName: String, snippet: String, reason: String) -> Unit,
     onShareInvite: () -> Unit,
     onNotify: (String) -> Unit,
 ) {
@@ -339,22 +498,41 @@ fun SocialSpaceChatOverlay(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         BackHandler(onBack = onBack)
+        val context = LocalContext.current
         val clipboard = LocalClipboardManager.current
+        val audioPlayer = remember(context) { VoiceNotePlayer(context) }
+        var playingAudioKey by remember { mutableStateOf<String?>(null) }
+        DisposableEffect(Unit) { onDispose { audioPlayer.stop { playingAudioKey = null } } }
+
         var draft by remember { mutableStateOf("") }
+        var pendingAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
         var replyTarget by remember { mutableStateOf<SpaceMessage?>(null) }
         var showInfoSheet by remember { mutableStateOf(false) }
+        var showPollDialog by remember { mutableStateOf(false) }
+        var editingMessage by remember { mutableStateOf<SpaceMessage?>(null) }
+        var reportingSpace by remember { mutableStateOf(false) }
+        var reportingMessage by remember { mutableStateOf<SpaceMessage?>(null) }
+        var slowRemainingSec by remember { mutableLongStateOf(0L) }
 
         val messages = (messagesState as? UiState.Success)?.data.orEmpty()
         val pinnedMessage = messages.lastOrNull { it.pinned }
         val isMember = space.isMember(currentUserId) || isAppAdmin
+        val isSpaceAdmin = space.isSpaceAdmin(currentUserId)
         val canManage = space.isOwner(currentUserId) || isAppAdmin
+        val isBanned = space.isBanned(currentUserId) && !isAppAdmin
         val canPost = space.canPost(currentUserId, isAppAdmin)
-        val headerStart = if (space.isChannel) ChannelHeaderStart else ChatHeaderStart
-        val headerEnd = if (space.isChannel) ChannelHeaderEnd else ChatHeaderEnd
+        val headerStart = if (space.suspended) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelHeaderStart else ChatHeaderStart
+        val headerEnd = if (space.suspended) MaterialTheme.colorScheme.error.copy(alpha = 0.85f) else if (space.isChannel) ChannelHeaderEnd else ChatHeaderEnd
         val listState = rememberLazyListState()
 
         LaunchedEffect(messages.size) {
             if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+        }
+        LaunchedEffect(slowRemainingSec) {
+            if (slowRemainingSec > 0L) {
+                delay(1000L)
+                slowRemainingSec = (slowRemainingSec - 1L).coerceAtLeast(0L)
+            }
         }
 
         Column(
@@ -385,9 +563,15 @@ fun SocialSpaceChatOverlay(
                 Column(modifier = Modifier.weight(1f).clickable { showInfoSheet = true }) {
                     Text(space.name, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        text = "${if (space.isChannel) "قناة" else "جروب"} • ${space.memberCount} عضو",
+                        text = buildString {
+                            append(if (space.isChannel) "قناة" else "جروب")
+                            append(" • ${space.memberCount} عضو")
+                            if (space.username.isNotBlank()) append(" • @${space.username}")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(onClick = onShareInvite) {
@@ -395,6 +579,18 @@ fun SocialSpaceChatOverlay(
                 }
                 IconButton(onClick = { showInfoSheet = true }) {
                     Icon(Icons.Filled.Info, contentDescription = "معلومات وإعدادات", tint = Color.White)
+                }
+            }
+
+            if (space.suspended) {
+                Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "تم إيقاف هذه المساحة مؤقتاً بواسطة إدارة التطبيق.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
                 }
             }
 
@@ -425,7 +621,7 @@ fun SocialSpaceChatOverlay(
                         ) {
                             Icon(if (space.isChannel) Icons.Filled.Campaign else Icons.Filled.Groups, contentDescription = null, tint = headerStart, modifier = Modifier.size(40.dp))
                             Text(if (space.isChannel) "لا توجد منشورات في القناة بعد" else "ابدأ أول رسالة في الجروب!", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            Text("رابط الدعوة جاهز لمشاركته مع أصدقائك.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("يدعم الصور، ملفات PDF، الصوت، والتصويتات التفاعلية.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     } else {
                         LazyColumn(
@@ -435,9 +631,11 @@ fun SocialSpaceChatOverlay(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             items(messages, key = { it.id }) { msg ->
+                                LaunchedEffect(msg.id) { onMarkViewed(msg.id) }
                                 val isMine = msg.senderId == currentUserId
                                 val liked = currentUserId in msg.likedBy
                                 var menuOpen by remember { mutableStateOf(false) }
+                                var showEmojiRow by remember { mutableStateOf(false) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = if (isMine && !space.isChannel) Arrangement.Start else Arrangement.End,
@@ -446,9 +644,11 @@ fun SocialSpaceChatOverlay(
                                         shape = RoundedCornerShape(18.dp),
                                         color = if (isMine && !space.isChannel) headerStart else MaterialTheme.colorScheme.surface,
                                         border = if (isMine && !space.isChannel) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.widthIn(max = if (space.isChannel) 360.dp else 300.dp),
+                                        modifier = Modifier.widthIn(max = if (space.isChannel) 370.dp else 310.dp),
                                     ) {
-                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        val onBubbleColor = if (isMine && !space.isChannel) Color.White else MaterialTheme.colorScheme.onSurface
+                                        val subtleColor = if (isMine && !space.isChannel) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -467,7 +667,7 @@ fun SocialSpaceChatOverlay(
                                                     Icon(
                                                         Icons.Filled.MoreVert,
                                                         contentDescription = "خيارات",
-                                                        tint = if (isMine && !space.isChannel) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        tint = subtleColor,
                                                         modifier = Modifier.size(16.dp).clickable { menuOpen = true },
                                                     )
                                                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -479,12 +679,29 @@ fun SocialSpaceChatOverlay(
                                                             )
                                                         }
                                                         DropdownMenuItem(
+                                                            text = { Text("تفاعل بإيموجي") },
+                                                            leadingIcon = { Icon(Icons.Filled.AddReaction, contentDescription = null) },
+                                                            onClick = { menuOpen = false; showEmojiRow = !showEmojiRow },
+                                                        )
+                                                        DropdownMenuItem(
                                                             text = { Text("نسخ") },
                                                             leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
                                                             onClick = {
                                                                 menuOpen = false
                                                                 clipboard.setText(AnnotatedString(msg.text))
                                                                 onNotify("تم نسخ الرسالة")
+                                                            },
+                                                        )
+                                                        DropdownMenuItem(
+                                                            text = { Text("مشاركة") },
+                                                            leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                                            onClick = {
+                                                                menuOpen = false
+                                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                                    type = "text/plain"
+                                                                    putExtra(Intent.EXTRA_TEXT, "${space.name}:\n${msg.text}")
+                                                                }
+                                                                context.startActivity(Intent.createChooser(intent, "مشاركة الرسالة"))
                                                             },
                                                         )
                                                         if (!isMine) {
@@ -495,15 +712,38 @@ fun SocialSpaceChatOverlay(
                                                                     onAddFriendOrMessage(msg.senderId, msg.senderName, msg.senderTrack)
                                                                 },
                                                             )
+                                                            DropdownMenuItem(
+                                                                text = { Text("حظر هذا المستخدم", color = MaterialTheme.colorScheme.error) },
+                                                                leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                                                onClick = {
+                                                                    menuOpen = false
+                                                                    onBlockUser(msg.senderId, msg.senderName, msg.senderTrack)
+                                                                },
+                                                            )
+                                                            DropdownMenuItem(
+                                                                text = { Text("إبلاغ عن الرسالة", color = MaterialTheme.colorScheme.error) },
+                                                                leadingIcon = { Icon(Icons.Filled.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                                                onClick = {
+                                                                    menuOpen = false
+                                                                    reportingMessage = msg
+                                                                },
+                                                            )
                                                         }
-                                                        if (canManage || space.isSpaceAdmin(currentUserId)) {
+                                                        if (isMine && !msg.isPoll) {
+                                                            DropdownMenuItem(
+                                                                text = { Text("تعديل") },
+                                                                leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                                                onClick = { menuOpen = false; editingMessage = msg },
+                                                            )
+                                                        }
+                                                        if (canManage || isSpaceAdmin) {
                                                             DropdownMenuItem(
                                                                 text = { Text(if (msg.pinned) "إلغاء التثبيت" else "تثبيت") },
                                                                 leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) },
                                                                 onClick = { menuOpen = false; onTogglePin(msg) },
                                                             )
                                                         }
-                                                        if (isMine || canManage || space.isSpaceAdmin(currentUserId)) {
+                                                        if (isMine || canManage || isSpaceAdmin) {
                                                             DropdownMenuItem(
                                                                 text = { Text("حذف", color = MaterialTheme.colorScheme.error) },
                                                                 leadingIcon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
@@ -513,31 +753,129 @@ fun SocialSpaceChatOverlay(
                                                     }
                                                 }
                                             }
+
                                             if (!msg.replyToText.isNullOrBlank()) {
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
                                                     color = if (isMine && !space.isChannel) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                                                 ) {
                                                     Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                                                        Text(msg.replyToName ?: "رسالة", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                                                        Text(msg.replyToText, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        Text(msg.replyToName ?: "رسالة", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = onBubbleColor)
+                                                        Text(msg.replyToText, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = subtleColor)
                                                     }
                                                 }
                                             }
-                                            Text(
-                                                text = msg.text,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (isMine && !space.isChannel) Color.White else MaterialTheme.colorScheme.onSurface,
-                                            )
+
+                                            if (msg.attachment.hasContent) {
+                                                ForumAttachmentViewer(
+                                                    attachment = msg.attachment,
+                                                    itemKey = "sp_${msg.id}",
+                                                    playingAudioKey = playingAudioKey,
+                                                    audioPlayer = audioPlayer,
+                                                    onPlayingAudioChanged = { playingAudioKey = it },
+                                                    onNotify = onNotify,
+                                                    blobRepository = blobRepository,
+                                                    autoDownloadMedia = autoDownloadMedia,
+                                                )
+                                            }
+
+                                            if (msg.isPoll) {
+                                                val totalVotes = msg.pollVotes.size
+                                                val myVote = msg.pollVotes[currentUserId]?.toInt()
+                                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text(
+                                                        "📊 ${msg.pollQuestion.orEmpty().ifBlank { msg.text }}",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = onBubbleColor,
+                                                    )
+                                                    msg.pollOptions.forEachIndexed { idx, opt ->
+                                                        val count = msg.pollVotes.values.count { it.toInt() == idx }
+                                                        val pct = if (totalVotes == 0) 0f else count.toFloat() / totalVotes
+                                                        val selected = myVote == idx
+                                                        Surface(
+                                                            onClick = { onVotePoll(msg.id, idx) },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (selected) headerStart.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                            border = if (selected) BorderStroke(1.dp, headerStart) else null,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        ) {
+                                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                                                                    Text(opt, style = MaterialTheme.typography.bodySmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, color = onBubbleColor)
+                                                                    Text("${(pct * 100).toInt()}% ($count)", style = MaterialTheme.typography.labelSmall, color = subtleColor)
+                                                                }
+                                                                LinearProgressIndicator(
+                                                                    progress = { pct },
+                                                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Text("إجمالي الأصوات: $totalVotes", style = MaterialTheme.typography.labelSmall, color = subtleColor)
+                                                }
+                                            } else if (msg.text.isNotBlank()) {
+                                                Text(text = msg.text, style = MaterialTheme.typography.bodyMedium, color = onBubbleColor)
+                                            }
+
+                                            // Emoji reaction picker bar
+                                            if (showEmojiRow) {
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    items(SocialConstants.REACTION_EMOJIS) { emoji ->
+                                                        Surface(
+                                                            onClick = {
+                                                                onToggleReaction(msg, emoji)
+                                                                showEmojiRow = false
+                                                            },
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                                        ) {
+                                                            Text(emoji, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Active reaction chips
+                                            if (msg.reactions.isNotEmpty()) {
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    items(msg.reactions.entries.toList()) { (emoji, uids) ->
+                                                        if (uids.isNotEmpty()) {
+                                                            val reactedByMe = currentUserId in uids
+                                                            Surface(
+                                                                onClick = { onToggleReaction(msg, emoji) },
+                                                                shape = RoundedCornerShape(999.dp),
+                                                                color = if (reactedByMe) headerStart.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                                                border = if (reactedByMe) BorderStroke(1.dp, headerStart) else null,
+                                                            ) {
+                                                                Text(
+                                                                    "$emoji ${uids.size}",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Meta footer (time, edited, views, like)
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
                                                 Text(
-                                                    text = msg.createdAt?.let { formatArabicRelativeTime(it) } ?: "الآن",
+                                                    text = (msg.createdAt?.let { formatArabicRelativeTime(it) } ?: "الآن") + if (msg.edited) " • معدّلة" else "",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (isMine && !space.isChannel) Color.White.copy(alpha = 0.72f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    color = subtleColor,
                                                 )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                                ) {
+                                                    Icon(Icons.Filled.Visibility, contentDescription = "المشاهدات", tint = subtleColor, modifier = Modifier.size(13.dp))
+                                                    Text("${msg.viewCount.coerceAtLeast(1L)}", style = MaterialTheme.typography.labelSmall, color = subtleColor)
+                                                }
                                                 Row(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(999.dp))
@@ -588,11 +926,20 @@ fun SocialSpaceChatOverlay(
                 }
             }
 
-            // Composer / Follow / Read-only footer
+            // Composer / Follow / Banned / Suspended / Read-only footer
             when {
+                isBanned -> Surface(color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "تم حظرك من هذه المساحة بواسطة الإدارة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(14.dp),
+                    )
+                }
                 !isMember -> Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onJoin,
+                        enabled = !space.suspended,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = headerStart),
                         modifier = Modifier.fillMaxWidth().padding(12.dp).height(48.dp),
@@ -602,43 +949,80 @@ fun SocialSpaceChatOverlay(
                 }
                 !canPost -> Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f), modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = if (space.isChannel) "هذه قناة بث — المشرف فقط ينشر، ويمكنك التفاعل ومشاركة الرابط." else "الإرسال متاح للمشرفين فقط في هذا الجروب حالياً.",
+                        text = when {
+                            space.suspended -> "هذه المساحة موقوفة مؤقتاً."
+                            space.isChannel -> "هذه قناة بث — المشرفون فقط ينشرون، ويمكنك التفاعل والتصويت ومشاركة الرابط."
+                            else -> "الإرسال متاح للمشرفين فقط في هذا الجروب حالياً."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp),
                     )
                 }
-                else -> Row(
+                else -> Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { if (it.length <= 1200) draft = it },
-                        placeholder = { Text(if (space.isChannel) "اكتب منشوراً للمتابعين..." else "اكتب رسالة للجروب...") },
-                        shape = RoundedCornerShape(24.dp),
-                        maxLines = 4,
-                        modifier = Modifier.weight(1f).testTag("space_message_input"),
-                    )
-                    Surface(
-                        onClick = {
-                            if (draft.isNotBlank()) {
-                                onSend(draft, replyTarget)
-                                draft = ""
-                                replyTarget = null
-                            }
-                        },
-                        enabled = draft.isNotBlank(),
-                        shape = CircleShape,
-                        color = if (draft.isNotBlank()) headerStart else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.size(48.dp).testTag("space_send_button"),
+                    if (space.slowModeSeconds > 0L && slowRemainingSec > 0L && !isSpaceAdmin && !isAppAdmin) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Filled.Timer, contentDescription = null, modifier = Modifier.size(14.dp), tint = headerStart)
+                            Text("الوضع البطيء: انتظر ${slowRemainingSec} ثانية قبل الإرسال.", style = MaterialTheme.typography.labelSmall, color = headerStart)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = if (draft.isNotBlank()) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                        ForumAttachmentControls(
+                            pendingAttachment = pendingAttachment,
+                            onAttachmentReady = { pendingAttachment = it },
+                            onNotify = onNotify,
+                            blobRepository = blobRepository,
+                            onOpenSettings = onOpenSettings,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { showPollDialog = true }) {
+                            Icon(Icons.Filled.Poll, contentDescription = "إنشاء تصويت", tint = headerStart)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { if (it.length <= 1200) draft = it },
+                            placeholder = { Text(if (space.isChannel) "اكتب منشوراً للمتابعين..." else "اكتب رسالة للجروب...") },
+                            shape = RoundedCornerShape(24.dp),
+                            maxLines = 4,
+                            modifier = Modifier.weight(1f).testTag("space_message_input"),
+                        )
+                        val slowBlocked = slowRemainingSec > 0L && !isSpaceAdmin && !isAppAdmin
+                        val canSendNow = (draft.isNotBlank() || pendingAttachment?.hasContent == true) && !slowBlocked
+                        Surface(
+                            onClick = {
+                                if (canSendNow) {
+                                    onSend(draft, replyTarget, pendingAttachment)
+                                    draft = ""
+                                    replyTarget = null
+                                    pendingAttachment = null
+                                    if (space.slowModeSeconds > 0L && !isSpaceAdmin && !isAppAdmin) {
+                                        slowRemainingSec = space.slowModeSeconds
+                                    }
+                                }
+                            },
+                            enabled = canSendNow,
+                            shape = CircleShape,
+                            color = if (canSendNow) headerStart else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.size(48.dp).testTag("space_send_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = if (canSendNow) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            }
                         }
                     }
                 }
@@ -650,6 +1034,8 @@ fun SocialSpaceChatOverlay(
                 space = space,
                 currentUserId = currentUserId,
                 canManage = canManage,
+                isSpaceAdmin = isSpaceAdmin,
+                isAppAdmin = isAppAdmin,
                 isMember = isMember,
                 onDismiss = { showInfoSheet = false },
                 onCopyInvite = {
@@ -659,9 +1045,26 @@ fun SocialSpaceChatOverlay(
                 },
                 onShareInvite = onShareInvite,
                 onRegenerateInvite = onRegenerateInvite,
-                onUpdateSettings = { n, d, ao, ie, pub ->
-                    onUpdateSettings(n, d, ao, ie, pub)
+                onUpdateSettings = { n, d, un, ao, ie, pub, slow ->
+                    onUpdateSettings(n, d, un, ao, ie, pub, slow)
                     showInfoSheet = false
+                },
+                onPromoteAdmin = onPromoteAdmin,
+                onDemoteAdmin = onDemoteAdmin,
+                onKickMember = onKickMember,
+                onBanMember = onBanMember,
+                onUnbanMember = onUnbanMember,
+                onMessageMember = { uid, name, track ->
+                    showInfoSheet = false
+                    onAddFriendOrMessage(uid, name, track)
+                },
+                onToggleSuspended = { suspended ->
+                    onToggleSuspended(suspended)
+                    showInfoSheet = false
+                },
+                onReportSpace = {
+                    showInfoSheet = false
+                    reportingSpace = true
                 },
                 onLeave = {
                     showInfoSheet = false
@@ -673,143 +1076,48 @@ fun SocialSpaceChatOverlay(
                 },
             )
         }
+
+        if (showPollDialog) {
+            CreatePollDialog(
+                onDismiss = { showPollDialog = false },
+                onCreate = { q, opts ->
+                    onCreatePoll(q, opts)
+                    showPollDialog = false
+                },
+            )
+        }
+
+        editingMessage?.let { target ->
+            EditMessageDialog(
+                initialText = target.text,
+                onDismiss = { editingMessage = null },
+                onSave = { updated ->
+                    onEditMessage(target.id, updated)
+                    editingMessage = null
+                },
+            )
+        }
+
+        if (reportingSpace) {
+            SocialReportDialog(
+                title = "إبلاغ عن ${space.name}",
+                onDismiss = { reportingSpace = false },
+                onSubmit = { reason ->
+                    onReport("SPACE", space.id, space.id, space.ownerId, space.ownerName, space.name, reason)
+                    reportingSpace = false
+                },
+            )
+        }
+
+        reportingMessage?.let { msg ->
+            SocialReportDialog(
+                title = "إبلاغ عن رسالة",
+                onDismiss = { reportingMessage = null },
+                onSubmit = { reason ->
+                    onReport("SPACE_MESSAGE", msg.id, space.id, msg.senderId, msg.senderName, msg.text.take(200), reason)
+                    reportingMessage = null
+                },
+            )
+        }
     }
-}
-
-@Composable
-private fun SpaceInfoDialog(
-    space: SocialSpace,
-    currentUserId: String,
-    canManage: Boolean,
-    isMember: Boolean,
-    onDismiss: () -> Unit,
-    onCopyInvite: () -> Unit,
-    onShareInvite: () -> Unit,
-    onRegenerateInvite: () -> Unit,
-    onUpdateSettings: (name: String, desc: String, onlyAdminsPost: Boolean, inviteEnabled: Boolean, publicSpace: Boolean) -> Unit,
-    onLeave: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    var name by remember(space) { mutableStateOf(space.name) }
-    var desc by remember(space) { mutableStateOf(space.description) }
-    var onlyAdminsPost by remember(space) { mutableStateOf(space.onlyAdminsPost) }
-    var inviteEnabled by remember(space) { mutableStateOf(space.inviteEnabled) }
-    var publicSpace by remember(space) { mutableStateOf(space.publicSpace) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (space.isChannel) "معلومات القناة والرابط" else "معلومات الجروب والرابط", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Text("رابط الدعوة", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                        }
-                        Text(
-                            text = "${SocialConstants.INVITE_DEEP_PREFIX}${space.inviteCode}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = onCopyInvite, modifier = Modifier.weight(1f).height(48.dp)) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("نسخ")
-                            }
-                            Button(onClick = onShareInvite, modifier = Modifier.weight(1f).height(48.dp)) {
-                                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("مشاركة")
-                            }
-                        }
-                        if (canManage) {
-                            TextButton(onClick = onRegenerateInvite, modifier = Modifier.align(Alignment.End)) {
-                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("إعادة توليد الرابط (إلغاء القديم)")
-                            }
-                        }
-                    }
-                }
-
-                if (canManage) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { if (it.length <= 80) name = it },
-                        label = { Text("الاسم") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = desc,
-                        onValueChange = { if (it.length <= 300) desc = it },
-                        label = { Text("الوصف") },
-                        minLines = 2,
-                        maxLines = 3,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("تفعيل رابط الدعوة", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = inviteEnabled, onCheckedChange = { inviteEnabled = it })
-                    }
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("ظاهر في القنوات/الجروبات العامة", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = publicSpace, onCheckedChange = { publicSpace = it })
-                    }
-                    if (space.isGroup) {
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Text("الإرسال للمشرفين فقط", style = MaterialTheme.typography.bodySmall)
-                            Switch(checked = onlyAdminsPost, onCheckedChange = { onlyAdminsPost = it })
-                        }
-                    }
-                } else {
-                    Text(space.description.ifBlank { "لا يوجد وصف مضاف." }, style = MaterialTheme.typography.bodySmall)
-                    Text("المشرف: ${space.ownerName} • الأعضاء: ${space.memberCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-
-                if (canManage) {
-                    TextButton(
-                        onClick = onDelete,
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) {
-                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (space.isChannel) "حذف القناة نهائياً" else "حذف الجروب نهائياً")
-                    }
-                } else if (isMember && !space.isOwner(currentUserId)) {
-                    TextButton(
-                        onClick = onLeave,
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    ) {
-                        Icon(Icons.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (space.isChannel) "إلغاء المتابعة" else "مغادرة الجروب")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (canManage) {
-                Button(
-                    onClick = { onUpdateSettings(name, desc, onlyAdminsPost, inviteEnabled, publicSpace) },
-                    enabled = name.trim().length >= 2,
-                ) {
-                    Text("حفظ")
-                }
-            } else {
-                TextButton(onClick = onDismiss) { Text("إغلاق") }
-            }
-        },
-        dismissButton = {
-            if (canManage) TextButton(onClick = onDismiss) { Text("إلغاء") }
-        },
-    )
 }

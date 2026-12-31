@@ -8,12 +8,15 @@ import com.example.data.DirectMessage
 import com.example.data.DirectoryUser
 import com.example.data.FriendCodeRecord
 import com.example.data.FriendRequest
+import com.example.data.MediaAttachment
 import com.example.data.SocialRepository
 import com.example.data.SocialSpace
 import com.example.data.SpaceInvite
 import com.example.data.SpaceMessage
 import com.example.data.UiState
+import com.example.data.UserBlock
 import com.example.data.UserRole
+import com.example.data.UsernameRecord
 import com.example.data.friendlyArabicFirestoreError
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -38,6 +41,7 @@ class SocialViewModel(
 ) : ViewModel() {
 
     private val _retryNonce = MutableStateFlow(0)
+    private val _isAdminAccess = MutableStateFlow(false)
     private val _myDirectory = MutableStateFlow<DirectoryUser?>(null)
     val myDirectory: StateFlow<DirectoryUser?> = _myDirectory.asStateFlow()
 
@@ -53,8 +57,13 @@ class SocialViewModel(
     private val _friendLookupState = MutableStateFlow<UiState<FriendCodeRecord>?>(null)
     val friendLookupState: StateFlow<UiState<FriendCodeRecord>?> = _friendLookupState.asStateFlow()
 
+    private val _usernameLookupState = MutableStateFlow<UiState<UsernameRecord>?>(null)
+    val usernameLookupState: StateFlow<UiState<UsernameRecord>?> = _usernameLookupState.asStateFlow()
+
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private val viewedMessageIds = mutableSetOf<String>()
 
     private fun Throwable.unwrapFirestoreOrRethrow(): Throwable {
         val firestoreError = generateSequence(this) { it.cause }
@@ -76,6 +85,19 @@ class SocialViewModel(
                     }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val blockedUsersState: StateFlow<UiState<List<UserBlock>>> =
+        _retryNonce
+            .flatMapLatest {
+                repository.observeBlockedUsers(currentUserId)
+                    .map<List<UserBlock>, UiState<List<UserBlock>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "blocked users error", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
 
     val friendRequestsState: StateFlow<UiState<List<FriendRequest>>> =
         _retryNonce
@@ -129,6 +151,23 @@ class SocialViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    val allSpacesAdminState: StateFlow<UiState<List<SocialSpace>>> =
+        combine(_isAdminAccess, _retryNonce) { isAdmin, _ -> isAdmin }
+            .flatMapLatest { isAdmin ->
+                if (!isAdmin) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    repository.observeAllSpacesForAdmin(currentUserId)
+                        .map<List<SocialSpace>, UiState<List<SocialSpace>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val root = error.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "admin spaces error", root)
+                            emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+
     val activeDirectMessagesState: StateFlow<UiState<List<DirectMessage>>> =
         combine(_activeDirectChat, _retryNonce) { chat, _ -> chat?.id }
             .flatMapLatest { chatId ->
@@ -167,6 +206,10 @@ class SocialViewModel(
         error.localizedMessage?.takeIf { it.isNotBlank() && !it.contains("PERMISSION") }
             ?: friendlyArabicFirestoreError(error)
 
+    fun setAdminAccess(isAdmin: Boolean) {
+        _isAdminAccess.value = isAdmin
+    }
+
     fun retryAll() {
         _retryNonce.value += 1
     }
@@ -175,6 +218,63 @@ class SocialViewModel(
         viewModelScope.launch {
             repository.ensureDirectoryProfile(displayName, studentTrack, role)
                 .onSuccess { _myDirectory.value = it }
+        }
+    }
+
+    fun claimUsername(handle: String, displayName: String, studentTrack: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.claimUserUsername(handle, displayName, studentTrack)
+                .onSuccess { saved ->
+                    _myDirectory.value = _myDirectory.value?.copy(username = saved)
+                    onNotify("تم حجز اليوزرنيم @$saved بنجاح!")
+                }
+                .onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun updatePrivacy(allowSearch: Boolean, allowDm: Boolean, bio: String) {
+        viewModelScope.launch {
+            repository.updatePrivacySettings(allowSearch, allowDm, bio)
+                .onSuccess {
+                    _myDirectory.value = _myDirectory.value?.copy(
+                        allowSearchByUsername = allowSearch,
+                        allowDirectMessages = allowDm,
+                        bio = bio.trim().take(160),
+                    )
+                    onNotify("تم حفظ إعدادات الخصوصية.")
+                }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun lookupUsername(rawHandle: String) {
+        viewModelScope.launch {
+            _usernameLookupState.value = UiState.Loading
+            repository.lookupUsername(rawHandle)
+                .onSuccess { _usernameLookupState.value = UiState.Success(it) }
+                .onFailure { _usernameLookupState.value = UiState.Error(friendlyError(it)) }
+        }
+    }
+
+    fun clearUsernameLookup() {
+        _usernameLookupState.value = null
+    }
+
+    fun blockUser(targetUid: String, targetName: String, targetUsername: String, targetTrack: String) {
+        viewModelScope.launch {
+            repository.blockUser(targetUid, targetName, targetUsername, targetTrack)
+                .onSuccess { onNotify("تم حظر $targetName ولن تصلك منه رسائل أو طلبات.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun unblockUser(targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.unblockUser(targetUid)
+                .onSuccess { onNotify("تم فك الحظر عن $targetName.") }
+                .onFailure { onNotify(friendlyError(it)) }
         }
     }
 
@@ -261,9 +361,18 @@ class SocialViewModel(
         senderName: String,
         text: String,
         replyTo: DirectMessage? = null,
+        attachment: MediaAttachment? = null,
     ) {
         viewModelScope.launch {
-            repository.sendDirectMessage(chat, senderName, text, replyTo)
+            repository.sendDirectMessage(chat, senderName, text, replyTo, attachment)
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun editDirectMessage(chatId: String, messageId: String, newText: String) {
+        viewModelScope.launch {
+            repository.editDirectMessage(chatId, messageId, newText)
+                .onSuccess { onNotify("تم تعديل الرسالة.") }
                 .onFailure { onNotify(friendlyError(it)) }
         }
     }
@@ -281,14 +390,26 @@ class SocialViewModel(
         name: String,
         description: String,
         subject: String,
+        username: String = "",
         publicSpace: Boolean,
         onlyAdminsPost: Boolean,
+        slowModeSeconds: Long = 0L,
         ownerName: String,
         onCreated: (SocialSpace) -> Unit = {},
     ) {
         viewModelScope.launch {
             _busy.value = true
-            repository.createSpace(kind, name, description, subject, publicSpace, onlyAdminsPost, ownerName)
+            repository.createSpace(
+                kind = kind,
+                name = name,
+                description = description,
+                subject = subject,
+                username = username,
+                publicSpace = publicSpace,
+                onlyAdminsPost = onlyAdminsPost,
+                slowModeSeconds = slowModeSeconds,
+                ownerName = ownerName,
+            )
                 .onSuccess { space ->
                     val label = if (space.isChannel) "القناة" else "الجروب"
                     onNotify("تم إنشاء $label «${space.name}» بنجاح!")
@@ -309,10 +430,10 @@ class SocialViewModel(
         }
     }
 
-    fun joinSpaceByInvite(rawInput: String, onJoined: () -> Unit = {}) {
+    fun joinSpaceByInvite(rawInput: String, myName: String = "عضو", onJoined: () -> Unit = {}) {
         viewModelScope.launch {
             _busy.value = true
-            repository.joinSpaceByInvite(rawInput)
+            repository.joinSpaceByInvite(rawInput, myName)
                 .onSuccess { space ->
                     val label = if (space.isChannel) "القناة" else "الجروب"
                     onNotify("تم الانضمام إلى $label «${space.name}»!")
@@ -325,9 +446,9 @@ class SocialViewModel(
         }
     }
 
-    fun joinPublicSpace(space: SocialSpace) {
+    fun joinPublicSpace(space: SocialSpace, myName: String = "عضو") {
         viewModelScope.launch {
-            repository.joinPublicSpace(space)
+            repository.joinPublicSpace(space, myName)
                 .onSuccess {
                     onNotify("تم الانضمام إلى «${space.name}»!")
                     _activeSpaceId.value = space.id
@@ -351,13 +472,65 @@ class SocialViewModel(
         space: SocialSpace,
         name: String,
         description: String,
+        username: String,
         onlyAdminsPost: Boolean,
         inviteEnabled: Boolean,
         publicSpace: Boolean,
+        slowModeSeconds: Long,
     ) {
         viewModelScope.launch {
-            repository.updateSpaceSettings(space, name, description, onlyAdminsPost, inviteEnabled, publicSpace)
+            repository.updateSpaceSettings(space, name, description, username, onlyAdminsPost, inviteEnabled, publicSpace, slowModeSeconds)
                 .onSuccess { onNotify("تم تحديث الإعدادات بنجاح.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun promoteSpaceAdmin(space: SocialSpace, targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.promoteSpaceAdmin(space, targetUid)
+                .onSuccess { onNotify("تمت ترقية $targetName إلى مشرف.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun demoteSpaceAdmin(space: SocialSpace, targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.demoteSpaceAdmin(space, targetUid)
+                .onSuccess { onNotify("تمت إزالة صلاحية الإشراف من $targetName.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun kickMemberFromSpace(space: SocialSpace, targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.kickMemberFromSpace(space, targetUid)
+                .onSuccess { onNotify("تم طرد $targetName.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun banMemberFromSpace(space: SocialSpace, targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.banMemberFromSpace(space, targetUid, targetName)
+                .onSuccess { onNotify("تم حظر $targetName ومنعه من الانضمام.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun unbanMemberFromSpace(space: SocialSpace, targetUid: String) {
+        viewModelScope.launch {
+            repository.unbanMemberFromSpace(space, targetUid)
+                .onSuccess { onNotify("تم فك الحظر.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun setSpaceSuspended(spaceId: String, suspended: Boolean) {
+        viewModelScope.launch {
+            repository.setSpaceSuspended(spaceId, suspended)
+                .onSuccess {
+                    onNotify(if (suspended) "تم إيقاف القناة/الجروب مؤقتاً." else "تمت إعادة التفعيل بنجاح.")
+                }
                 .onFailure { onNotify(friendlyError(it)) }
         }
     }
@@ -384,6 +557,17 @@ class SocialViewModel(
         }
     }
 
+    fun deleteSpaceById(spaceId: String) {
+        viewModelScope.launch {
+            repository.deleteSpaceById(spaceId)
+                .onSuccess {
+                    onNotify("تم حذف المساحة نهائياً.")
+                    if (_activeSpaceId.value == spaceId) _activeSpaceId.value = null
+                }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
     fun sendSpaceMessage(
         space: SocialSpace,
         senderName: String,
@@ -391,10 +575,56 @@ class SocialViewModel(
         senderRole: UserRole,
         text: String,
         replyTo: SpaceMessage? = null,
+        attachment: MediaAttachment? = null,
     ) {
         viewModelScope.launch {
-            repository.sendSpaceMessage(space, senderName, senderTrack, senderRole, text, replyTo)
+            repository.sendSpaceMessage(space, senderName, senderTrack, senderRole, text, replyTo, attachment)
                 .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun sendSpacePoll(
+        space: SocialSpace,
+        senderName: String,
+        senderTrack: String,
+        senderRole: UserRole,
+        question: String,
+        options: List<String>,
+    ) {
+        viewModelScope.launch {
+            repository.sendSpacePoll(space, senderName, senderTrack, senderRole, question, options)
+                .onSuccess { onNotify("تم نشر التصويت.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun voteInPoll(spaceId: String, messageId: String, optionIndex: Int) {
+        viewModelScope.launch {
+            repository.voteInPoll(spaceId, messageId, optionIndex)
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun toggleSpaceReaction(spaceId: String, message: SpaceMessage, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleSpaceReaction(spaceId, message, emoji)
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun editSpaceMessage(spaceId: String, messageId: String, newText: String) {
+        viewModelScope.launch {
+            repository.editSpaceMessage(spaceId, messageId, newText)
+                .onSuccess { onNotify("تم تعديل الرسالة.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun markMessageViewed(spaceId: String, messageId: String) {
+        val key = "$spaceId/$messageId"
+        if (!viewedMessageIds.add(key)) return
+        viewModelScope.launch {
+            repository.incrementSpaceMessageView(spaceId, messageId)
         }
     }
 

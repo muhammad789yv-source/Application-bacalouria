@@ -39,13 +39,41 @@ class SocialRepository(
         }
     }
 
-    // --- Public Privacy-Safe Directory & Friend Codes ---
+    private fun mediaAttachmentFields(attachment: MediaAttachment?): Map<String, Any> {
+        val effective = attachment?.takeIf { it.hasContent }
+        val fields = mutableMapOf<String, Any>(
+            "attachmentType" to (effective?.type ?: "NONE"),
+            "attachmentSizeBytes" to (effective?.sizeBytes ?: 0L),
+            "attachmentDurationSec" to (effective?.durationSec ?: 0L),
+        )
+        if (effective != null) {
+            if (effective.name.isNotBlank()) fields["attachmentName"] = effective.name.take(160)
+            if (effective.mime.isNotBlank()) fields["attachmentMime"] = effective.mime.take(100)
+            effective.url?.takeIf { it.isNotBlank() }?.let { fields["attachmentUrl"] = it.take(800) }
+            effective.base64?.takeIf { it.isNotBlank() }?.let { fields["attachmentBase64"] = it }
+            effective.blobId?.takeIf { it.isNotBlank() }?.let { fields["attachmentBlobId"] = it.take(128) }
+        }
+        return fields
+    }
+
+    private fun mediaPreviewText(text: String, attachment: MediaAttachment?): String {
+        val clean = text.trim().take(1200)
+        if (clean.isNotEmpty()) return clean
+        return when (attachment?.type) {
+            "IMAGE" -> "📷 صورة"
+            "AUDIO" -> "🎤 رسالة صوتية"
+            "FILE" -> "📎 ملف: ${attachment.name.ifBlank { "مرفق" }}"
+            else -> ""
+        }
+    }
+
+    // --- Public Privacy-Safe Directory, @Usernames & Friend Codes ---
 
     suspend fun ensureDirectoryProfile(
         displayName: String,
         studentTrack: String,
         role: UserRole,
-        bio: String = "",
+        bio: String? = null,
     ): Result<DirectoryUser> {
         val uid = try {
             requireUserId()
@@ -56,12 +84,15 @@ class SocialRepository(
         return try {
             val cleanName = displayName.trim().ifBlank { "طالب بكالوريا" }.take(80)
             val cleanTrack = studentTrack.trim().ifBlank { "علمي علوم" }.take(40)
-            val cleanBio = bio.trim().take(160)
             val friendCode = SocialConstants.generateFriendCode(uid)
 
             val dirRef = db.collection("user_directory").document(uid)
             val existing = dirRef.get().await()
             val effectiveCode = existing.getString("friendCode")?.takeIf { it.isNotBlank() } ?: friendCode
+            val existingUsername = existing.getString("username").orEmpty()
+            val existingAllowSearch = existing.getBoolean("allowSearchByUsername") ?: true
+            val existingAllowDm = existing.getBoolean("allowDirectMessages") ?: true
+            val effectiveBio = (bio ?: existing.getString("bio").orEmpty()).trim().take(160)
 
             val payload = mapOf(
                 "userId" to uid,
@@ -69,7 +100,10 @@ class SocialRepository(
                 "studentTrack" to cleanTrack,
                 "role" to role.name,
                 "friendCode" to effectiveCode,
-                "bio" to cleanBio,
+                "username" to existingUsername,
+                "allowSearchByUsername" to existingAllowSearch,
+                "allowDirectMessages" to existingAllowDm,
+                "bio" to effectiveBio,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
             dirRef.set(payload).await()
@@ -103,13 +137,127 @@ class SocialRepository(
                     studentTrack = cleanTrack,
                     role = role.name,
                     friendCode = effectiveCode,
-                    bio = cleanBio,
+                    username = existingUsername,
+                    allowSearchByUsername = existingAllowSearch,
+                    allowDirectMessages = existingAllowDm,
+                    bio = effectiveBio,
                 ),
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun claimUserUsername(
+        rawHandle: String,
+        displayName: String,
+        studentTrack: String,
+    ): Result<String> {
+        val handle = SocialConstants.normalizeUsername(rawHandle)
+        if (!SocialConstants.isValidUsername(handle)) {
+            return Result.failure(IllegalArgumentException("اليوزرنيم يجب أن يبدأ بحرف إنجليزي (4–24 حرف أو رقم أو _)."))
+        }
+        val path = "usernames/$handle"
+        return try {
+            val uid = requireUserId()
+            val dirRef = db.collection("user_directory").document(uid)
+            val dirSnap = dirRef.get().await()
+            val oldHandle = dirSnap.getString("username").orEmpty()
+
+            if (oldHandle != handle) {
+                val handleRef = db.collection("usernames").document(handle)
+                val existing = handleRef.get().await()
+                if (existing.exists() && existing.getString("ownerUid") != uid) {
+                    return Result.failure(IllegalArgumentException("هذا اليوزرنيم محجوز بالفعل، اختر غيره."))
+                }
+                if (!existing.exists()) {
+                    handleRef.set(
+                        mapOf(
+                            "handle" to handle,
+                            "ownerUid" to uid,
+                            "targetType" to SocialConstants.TARGET_USER,
+                            "userId" to uid,
+                            "spaceId" to "",
+                            "displayName" to displayName.trim().ifBlank { "طالب بكالوريا" }.take(80),
+                            "studentTrack" to studentTrack.trim().ifBlank { "علمي علوم" }.take(40),
+                            "kind" to "",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+                dirRef.update(
+                    mapOf(
+                        "username" to handle,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+                if (oldHandle.isNotBlank() && oldHandle != handle) {
+                    runCatching { db.collection("usernames").document(oldHandle).delete().await() }
+                }
+            }
+            Result.success(handle)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePrivacySettings(
+        allowSearchByUsername: Boolean,
+        allowDirectMessages: Boolean,
+        bio: String,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "user_directory/$uid"
+        return try {
+            db.collection("user_directory").document(uid).update(
+                mapOf(
+                    "allowSearchByUsername" to allowSearchByUsername,
+                    "allowDirectMessages" to allowDirectMessages,
+                    "bio" to bio.trim().take(160),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun lookupUsername(rawHandle: String): Result<UsernameRecord> {
+        val handle = SocialConstants.normalizeUsername(rawHandle)
+        if (!SocialConstants.isValidUsername(handle)) {
+            return Result.failure(IllegalArgumentException("أدخل @username صحيح (4–24 حرف إنجليزي/أرقام/_)."))
+        }
+        val path = "usernames/$handle"
+        return try {
+            requireUserId()
+            val snap = db.collection("usernames").document(handle).get().await()
+            if (!snap.exists()) {
+                return Result.failure(IllegalArgumentException("لم يتم العثور على حساب أو قناة بهذا اليوزرنيم."))
+            }
+            val record = snap.toObject(
+                UsernameRecord::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+            ) ?: return Result.failure(IllegalStateException("تعذر قراءة بيانات اليوزرنيم."))
+            Result.success(record)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
             Result.failure(e)
         }
     }
@@ -158,6 +306,81 @@ class SocialRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Personal Blocking ---
+
+    fun observeBlockedUsers(userId: String): Flow<List<UserBlock>> = flow {
+        val path = "user_blocks/$userId/blocked"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserBlock::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, userId)
+                    throw error
+                },
+        )
+    }
+
+    suspend fun blockUser(
+        targetUid: String,
+        targetName: String,
+        targetUsername: String,
+        targetTrack: String,
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "user_blocks/$uid/blocked/$targetUid"
+        return try {
+            require(targetUid.isNotBlank() && targetUid != uid) { "لا يمكنك حظر نفسك." }
+            db.collection("user_blocks").document(uid)
+                .collection("blocked").document(targetUid)
+                .set(
+                    mapOf(
+                        "ownerUid" to uid,
+                        "blockedUserId" to targetUid,
+                        "blockedName" to targetName.trim().ifBlank { "مستخدم" }.take(80),
+                        "blockedUsername" to SocialConstants.normalizeUsername(targetUsername),
+                        "blockedTrack" to targetTrack.trim().take(40),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUser(targetUid: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "user_blocks/$uid/blocked/$targetUid"
+        return try {
+            db.collection("user_blocks").document(uid)
+                .collection("blocked").document(targetUid)
+                .delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -395,31 +618,36 @@ class SocialRepository(
         senderName: String,
         text: String,
         replyTo: DirectMessage? = null,
+        attachment: MediaAttachment? = null,
+        forwardedFromName: String? = null,
     ): Result<Unit> {
         var path = "direct_chats/${chat.id}/messages"
         return try {
             val uid = requireUserId()
-            val cleanText = text.trim().take(1200)
-            require(cleanText.isNotEmpty()) { "اكتب رسالتك أولاً." }
+            val effectiveText = mediaPreviewText(text, attachment)
+            require(effectiveText.isNotEmpty()) { "اكتب رسالتك أو أرفق ملفاً أولاً." }
             val msgRef = db.collection("direct_chats").document(chat.id)
                 .collection("messages").document()
             path = msgRef.path
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "chatId" to chat.id,
                 "participantUids" to chat.participantUids,
                 "senderId" to uid,
                 "senderName" to senderName.trim().ifBlank { "طالب بكالوريا" }.take(80),
-                "text" to cleanText,
-                "replyToId" to replyTo?.id?.ifBlank { null },
-                "replyToName" to replyTo?.senderName?.take(80)?.ifBlank { null },
-                "replyToText" to replyTo?.text?.take(200)?.ifBlank { null },
+                "text" to effectiveText,
+                "edited" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
-            ).filterValues { it != null }
+            )
+            payload.putAll(mediaAttachmentFields(attachment))
+            replyTo?.id?.takeIf { it.isNotBlank() }?.let { payload["replyToId"] = it }
+            replyTo?.senderName?.takeIf { it.isNotBlank() }?.let { payload["replyToName"] = it.take(80) }
+            replyTo?.text?.takeIf { it.isNotBlank() }?.let { payload["replyToText"] = it.take(200) }
+            forwardedFromName?.takeIf { it.isNotBlank() }?.let { payload["forwardedFromName"] = it.take(80) }
             msgRef.set(payload).await()
 
             db.collection("direct_chats").document(chat.id).update(
                 mapOf(
-                    "lastMessageText" to cleanText.take(200),
+                    "lastMessageText" to effectiveText.take(200),
                     "lastMessageSenderId" to uid,
                     "lastMessageAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -430,6 +658,25 @@ class SocialRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun editDirectMessage(chatId: String, messageId: String, newText: String): Result<Unit> {
+        val path = "direct_chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            val clean = newText.trim().take(1200)
+            require(clean.isNotEmpty()) { "النص لا يمكن أن يكون فارغاً." }
+            db.collection("direct_chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(mapOf("text" to clean, "edited" to true))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -450,7 +697,7 @@ class SocialRepository(
         }
     }
 
-    // --- WhatsApp-Style Groups & Channels ---
+    // --- Telegram-Style Groups & Channels ---
 
     fun observeMySpaces(userId: String): Flow<List<SocialSpace>> = flow {
         val path = "social_spaces"
@@ -491,13 +738,34 @@ class SocialRepository(
         )
     }
 
+    fun observeAllSpacesForAdmin(userId: String): Flow<List<SocialSpace>> = flow {
+        val path = "social_spaces"
+        emitAll(
+            db.collection(path)
+                .limit(150L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SocialSpace::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, userId)
+                    throw error
+                },
+        )
+    }
+
     suspend fun createSpace(
         kind: String,
         name: String,
         description: String,
         subject: String,
+        username: String = "",
         publicSpace: Boolean,
         onlyAdminsPost: Boolean,
+        slowModeSeconds: Long = 0L,
         ownerName: String,
     ): Result<SocialSpace> {
         var path = "social_spaces"
@@ -509,7 +777,18 @@ class SocialRepository(
             val cleanDesc = description.trim().take(300)
             val cleanSubject = subject.trim().ifBlank { "عام" }.take(50)
             val cleanOwnerName = ownerName.trim().ifBlank { "طالب بكالوريا" }.take(80)
+            val cleanHandle = SocialConstants.normalizeUsername(username)
+            if (cleanHandle.isNotEmpty() && !SocialConstants.isValidUsername(cleanHandle)) {
+                return Result.failure(IllegalArgumentException("معرّف القناة/الجروب غير صالح (4–24 حرف إنجليزي/أرقام/_)."))
+            }
+            if (cleanHandle.isNotEmpty()) {
+                val snap = db.collection("usernames").document(cleanHandle).get().await()
+                if (snap.exists()) {
+                    return Result.failure(IllegalArgumentException("المعرّف @$cleanHandle محجوز بالفعل."))
+                }
+            }
             val effectiveAdminsOnly = if (cleanKind == SocialConstants.KIND_CHANNEL) true else onlyAdminsPost
+            val effectiveSlowMode = if (slowModeSeconds in SocialConstants.SLOW_MODE_OPTIONS) slowModeSeconds else 0L
             val inviteCode = SocialConstants.generateInviteCode(8)
 
             val spaceRef = db.collection("social_spaces").document()
@@ -519,14 +798,19 @@ class SocialRepository(
                 "name" to cleanName,
                 "description" to cleanDesc,
                 "subject" to cleanSubject,
+                "username" to cleanHandle,
                 "ownerId" to uid,
                 "ownerName" to cleanOwnerName,
                 "inviteCode" to inviteCode,
                 "inviteEnabled" to true,
                 "publicSpace" to publicSpace,
                 "onlyAdminsPost" to effectiveAdminsOnly,
+                "slowModeSeconds" to effectiveSlowMode,
+                "suspended" to false,
                 "adminUids" to listOf(uid),
                 "memberUids" to listOf(uid),
+                "bannedUids" to emptyList<String>(),
+                "memberNames" to mapOf(uid to cleanOwnerName),
                 "memberCount" to 1L,
                 "lastMessageText" to "",
                 "lastMessageSenderName" to "",
@@ -535,6 +819,25 @@ class SocialRepository(
             )
             spaceRef.set(payload).await()
 
+            if (cleanHandle.isNotEmpty()) {
+                runCatching {
+                    db.collection("usernames").document(cleanHandle).set(
+                        mapOf(
+                            "handle" to cleanHandle,
+                            "ownerUid" to uid,
+                            "targetType" to SocialConstants.TARGET_SPACE,
+                            "userId" to "",
+                            "spaceId" to spaceRef.id,
+                            "displayName" to cleanName,
+                            "studentTrack" to "",
+                            "kind" to cleanKind,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+
             db.collection("space_invites").document(inviteCode).set(
                 mapOf(
                     "spaceId" to spaceRef.id,
@@ -542,6 +845,7 @@ class SocialRepository(
                     "kind" to cleanKind,
                     "name" to cleanName,
                     "description" to cleanDesc,
+                    "username" to cleanHandle,
                     "ownerId" to uid,
                     "memberCount" to 1L,
                     "inviteEnabled" to true,
@@ -557,14 +861,19 @@ class SocialRepository(
                     name = cleanName,
                     description = cleanDesc,
                     subject = cleanSubject,
+                    username = cleanHandle,
                     ownerId = uid,
                     ownerName = cleanOwnerName,
                     inviteCode = inviteCode,
                     inviteEnabled = true,
                     publicSpace = publicSpace,
                     onlyAdminsPost = effectiveAdminsOnly,
+                    slowModeSeconds = effectiveSlowMode,
+                    suspended = false,
                     adminUids = listOf(uid),
                     memberUids = listOf(uid),
+                    bannedUids = emptyList(),
+                    memberNames = mapOf(uid to cleanOwnerName),
                     memberCount = 1L,
                 ),
             )
@@ -604,12 +913,13 @@ class SocialRepository(
         }
     }
 
-    suspend fun joinSpaceByInvite(rawInput: String): Result<SocialSpace> {
+    suspend fun joinSpaceByInvite(rawInput: String, myName: String = "عضو"): Result<SocialSpace> {
         val inviteResult = lookupInvite(rawInput)
         val invite = inviteResult.getOrElse { return Result.failure(it) }
         val path = "social_spaces/${invite.spaceId}"
         return try {
             val uid = requireUserId()
+            val cleanName = myName.trim().ifBlank { "عضو" }.take(80)
             val spaceRef = db.collection("social_spaces").document(invite.spaceId)
             val snap = spaceRef.get().await()
             if (!snap.exists()) {
@@ -619,13 +929,21 @@ class SocialRepository(
                 SocialSpace::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
             ) ?: return Result.failure(IllegalStateException("تعذر قراءة بيانات الجروب."))
+            if (currentSpace.suspended) {
+                return Result.failure(IllegalArgumentException("تم إيقاف هذه المساحة مؤقتاً من قِبل الإدارة."))
+            }
+            if (currentSpace.isBanned(uid)) {
+                return Result.failure(IllegalArgumentException("تم حظرك من الانضمام إلى هذه المساحة."))
+            }
             if (!currentSpace.inviteEnabled || currentSpace.inviteCode != invite.inviteCode) {
                 return Result.failure(IllegalArgumentException("انتهت صلاحية رابط الدعوة. اطلب رابطاً جديداً."))
             }
             if (uid !in currentSpace.memberUids) {
+                val updatedNames = currentSpace.memberNames.toMutableMap().apply { put(uid, cleanName) }
                 spaceRef.update(
                     mapOf(
                         "memberUids" to FieldValue.arrayUnion(uid),
+                        "memberNames" to updatedNames,
                         "memberCount" to FieldValue.increment(1L),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
@@ -633,6 +951,7 @@ class SocialRepository(
             }
             val updated = currentSpace.copy(
                 memberUids = (currentSpace.memberUids + uid).distinct(),
+                memberNames = currentSpace.memberNames + (uid to cleanName),
                 memberCount = if (uid in currentSpace.memberUids) currentSpace.memberCount else currentSpace.memberCount + 1L,
             )
             Result.success(updated)
@@ -644,14 +963,23 @@ class SocialRepository(
         }
     }
 
-    suspend fun joinPublicSpace(space: SocialSpace): Result<Unit> {
+    suspend fun joinPublicSpace(space: SocialSpace, myName: String = "عضو"): Result<Unit> {
         val path = "social_spaces/${space.id}"
         return try {
             val uid = requireUserId()
+            if (space.suspended) {
+                return Result.failure(IllegalArgumentException("تم إيقاف هذه المساحة مؤقتاً من قِبل الإدارة."))
+            }
+            if (space.isBanned(uid)) {
+                return Result.failure(IllegalArgumentException("تم حظرك من الانضمام إلى هذه المساحة."))
+            }
             if (uid in space.memberUids) return Result.success(Unit)
+            val cleanName = myName.trim().ifBlank { "عضو" }.take(80)
+            val updatedNames = space.memberNames.toMutableMap().apply { put(uid, cleanName) }
             db.collection("social_spaces").document(space.id).update(
                 mapOf(
                     "memberUids" to FieldValue.arrayUnion(uid),
+                    "memberNames" to updatedNames,
                     "memberCount" to FieldValue.increment(1L),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
@@ -670,10 +998,12 @@ class SocialRepository(
         return try {
             val uid = requireUserId()
             require(space.ownerId != uid) { "بصفتك المالك لا يمكنك المغادرة؛ يمكنك حذف الجروب أو القناة بدلاً من ذلك." }
+            val updatedNames = space.memberNames.toMutableMap().apply { remove(uid) }
             db.collection("social_spaces").document(space.id).update(
                 mapOf(
                     "memberUids" to FieldValue.arrayRemove(uid),
                     "adminUids" to FieldValue.arrayRemove(uid),
+                    "memberNames" to updatedNames,
                     "memberCount" to FieldValue.increment(-1L),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
@@ -691,39 +1021,217 @@ class SocialRepository(
         space: SocialSpace,
         name: String,
         description: String,
+        username: String,
         onlyAdminsPost: Boolean,
         inviteEnabled: Boolean,
         publicSpace: Boolean,
+        slowModeSeconds: Long,
     ): Result<Unit> {
         val path = "social_spaces/${space.id}"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             val cleanName = name.trim().take(80)
             require(cleanName.length >= 2) { "الاسم قصير جداً." }
             val cleanDesc = description.trim().take(300)
+            val cleanHandle = SocialConstants.normalizeUsername(username)
+            if (cleanHandle.isNotEmpty() && !SocialConstants.isValidUsername(cleanHandle)) {
+                return Result.failure(IllegalArgumentException("المعرّف @username غير صالح."))
+            }
+            if (cleanHandle != space.username && cleanHandle.isNotEmpty()) {
+                val snap = db.collection("usernames").document(cleanHandle).get().await()
+                if (snap.exists() && snap.getString("spaceId") != space.id) {
+                    return Result.failure(IllegalArgumentException("المعرّف @$cleanHandle محجوز بالفعل."))
+                }
+            }
             val effectiveAdminsOnly = if (space.isChannel) true else onlyAdminsPost
+            val effectiveSlow = if (slowModeSeconds in SocialConstants.SLOW_MODE_OPTIONS) slowModeSeconds else 0L
             db.collection("social_spaces").document(space.id).update(
                 mapOf(
                     "name" to cleanName,
                     "description" to cleanDesc,
+                    "username" to cleanHandle,
                     "onlyAdminsPost" to effectiveAdminsOnly,
                     "inviteEnabled" to inviteEnabled,
                     "publicSpace" to publicSpace,
+                    "slowModeSeconds" to effectiveSlow,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             ).await()
+            if (cleanHandle != space.username) {
+                if (cleanHandle.isNotEmpty()) {
+                    runCatching {
+                        db.collection("usernames").document(cleanHandle).set(
+                            mapOf(
+                                "handle" to cleanHandle,
+                                "ownerUid" to space.ownerId.ifBlank { uid },
+                                "targetType" to SocialConstants.TARGET_SPACE,
+                                "userId" to "",
+                                "spaceId" to space.id,
+                                "displayName" to cleanName,
+                                "studentTrack" to "",
+                                "kind" to space.kind,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            ),
+                        ).await()
+                    }
+                }
+                if (space.username.isNotBlank()) {
+                    runCatching { db.collection("usernames").document(space.username).delete().await() }
+                }
+            } else if (cleanHandle.isNotEmpty()) {
+                runCatching {
+                    db.collection("usernames").document(cleanHandle).update(
+                        mapOf("displayName" to cleanName, "updatedAt" to FieldValue.serverTimestamp()),
+                    ).await()
+                }
+            }
             if (space.inviteCode.isNotBlank()) {
                 runCatching {
                     db.collection("space_invites").document(space.inviteCode).update(
                         mapOf(
                             "name" to cleanName,
                             "description" to cleanDesc,
+                            "username" to cleanHandle,
                             "inviteEnabled" to inviteEnabled,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
                     ).await()
                 }
             }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun promoteSpaceAdmin(space: SocialSpace, targetUid: String): Result<Unit> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            db.collection("social_spaces").document(space.id).update(
+                mapOf(
+                    "adminUids" to FieldValue.arrayUnion(targetUid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun demoteSpaceAdmin(space: SocialSpace, targetUid: String): Result<Unit> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            require(targetUid != space.ownerId) { "لا يمكن إزالة إشراف المالك." }
+            db.collection("social_spaces").document(space.id).update(
+                mapOf(
+                    "adminUids" to FieldValue.arrayRemove(targetUid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun kickMemberFromSpace(space: SocialSpace, targetUid: String): Result<Unit> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            require(targetUid != space.ownerId) { "لا يمكن طرد المالك." }
+            val updatedMembers = space.memberUids.filter { it != targetUid }
+            val updatedAdmins = space.adminUids.filter { it != targetUid }
+            val updatedNames = space.memberNames.toMutableMap().apply { remove(targetUid) }
+            db.collection("social_spaces").document(space.id).update(
+                mapOf(
+                    "memberUids" to updatedMembers,
+                    "adminUids" to updatedAdmins,
+                    "memberNames" to updatedNames,
+                    "memberCount" to updatedMembers.size.toLong().coerceAtLeast(1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun banMemberFromSpace(space: SocialSpace, targetUid: String, targetName: String): Result<Unit> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            require(targetUid != space.ownerId) { "لا يمكن حظر المالك." }
+            val updatedMembers = space.memberUids.filter { it != targetUid }
+            val updatedAdmins = space.adminUids.filter { it != targetUid }
+            val updatedBanned = (space.bannedUids + targetUid).distinct()
+            val updatedNames = space.memberNames.toMutableMap().apply {
+                put(targetUid, targetName.trim().ifBlank { get(targetUid) ?: "محظور" }.take(80))
+            }
+            db.collection("social_spaces").document(space.id).update(
+                mapOf(
+                    "memberUids" to updatedMembers,
+                    "adminUids" to updatedAdmins,
+                    "bannedUids" to updatedBanned,
+                    "memberNames" to updatedNames,
+                    "memberCount" to updatedMembers.size.toLong().coerceAtLeast(1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unbanMemberFromSpace(space: SocialSpace, targetUid: String): Result<Unit> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            db.collection("social_spaces").document(space.id).update(
+                mapOf(
+                    "bannedUids" to FieldValue.arrayRemove(targetUid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setSpaceSuspended(spaceId: String, suspended: Boolean): Result<Unit> {
+        val path = "social_spaces/$spaceId"
+        return try {
+            requireUserId()
+            db.collection("social_spaces").document(spaceId).update(
+                mapOf(
+                    "suspended" to suspended,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -746,6 +1254,7 @@ class SocialRepository(
                     "kind" to space.kind,
                     "name" to space.name,
                     "description" to space.description,
+                    "username" to space.username,
                     "ownerId" to uid,
                     "memberCount" to space.memberCount,
                     "inviteEnabled" to true,
@@ -779,6 +1288,9 @@ class SocialRepository(
             if (space.inviteCode.isNotBlank()) {
                 runCatching { db.collection("space_invites").document(space.inviteCode).delete().await() }
             }
+            if (space.username.isNotBlank()) {
+                runCatching { db.collection("usernames").document(space.username).delete().await() }
+            }
             db.collection("social_spaces").document(space.id).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -789,7 +1301,30 @@ class SocialRepository(
         }
     }
 
-    // --- Group / Channel Messages ---
+    suspend fun deleteSpaceById(spaceId: String): Result<Unit> {
+        val path = "social_spaces/$spaceId"
+        return try {
+            requireUserId()
+            val snap = db.collection("social_spaces").document(spaceId).get().await()
+            val inviteCode = snap.getString("inviteCode").orEmpty()
+            val handle = snap.getString("username").orEmpty()
+            if (inviteCode.isNotBlank()) {
+                runCatching { db.collection("space_invites").document(inviteCode).delete().await() }
+            }
+            if (handle.isNotBlank()) {
+                runCatching { db.collection("usernames").document(handle).delete().await() }
+            }
+            db.collection("social_spaces").document(spaceId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Group / Channel Messages, Media, Polls, Reactions & Views ---
 
     fun observeSpaceMessages(userId: String, spaceId: String): Flow<List<SpaceMessage>> = flow {
         val path = "social_spaces/$spaceId/messages"
@@ -817,36 +1352,44 @@ class SocialRepository(
         senderRole: UserRole,
         text: String,
         replyTo: SpaceMessage? = null,
+        attachment: MediaAttachment? = null,
+        forwardedFromName: String? = null,
     ): Result<Unit> {
         var path = "social_spaces/${space.id}/messages"
         return try {
             val uid = requireUserId()
-            val cleanText = text.trim().take(1200)
-            require(cleanText.isNotEmpty()) { "اكتب رسالتك أولاً." }
+            val effectiveText = mediaPreviewText(text, attachment)
+            require(effectiveText.isNotEmpty()) { "اكتب رسالتك أو أرفق ملفاً أولاً." }
             val cleanName = senderName.trim().ifBlank { "طالب بكالوريا" }.take(80)
             val msgRef = db.collection("social_spaces").document(space.id)
                 .collection("messages").document()
             path = msgRef.path
-            val payload = mapOf(
+            val payload = mutableMapOf<String, Any>(
                 "spaceId" to space.id,
                 "senderId" to uid,
                 "senderName" to cleanName,
                 "senderTrack" to senderTrack.trim().ifBlank { "علمي علوم" }.take(40),
                 "senderRole" to senderRole.name,
-                "text" to cleanText,
-                "replyToId" to replyTo?.id?.ifBlank { null },
-                "replyToName" to replyTo?.senderName?.take(80)?.ifBlank { null },
-                "replyToText" to replyTo?.text?.take(200)?.ifBlank { null },
+                "messageType" to SocialConstants.MSG_TYPE_TEXT,
+                "text" to effectiveText,
                 "pinned" to false,
+                "edited" to false,
+                "viewCount" to 1L,
                 "likedBy" to emptyList<String>(),
+                "reactions" to emptyMap<String, List<String>>(),
                 "createdAt" to FieldValue.serverTimestamp(),
-            ).filterValues { it != null }
+            )
+            payload.putAll(mediaAttachmentFields(attachment))
+            replyTo?.id?.takeIf { it.isNotBlank() }?.let { payload["replyToId"] = it }
+            replyTo?.senderName?.takeIf { it.isNotBlank() }?.let { payload["replyToName"] = it.take(80) }
+            replyTo?.text?.takeIf { it.isNotBlank() }?.let { payload["replyToText"] = it.take(200) }
+            forwardedFromName?.takeIf { it.isNotBlank() }?.let { payload["forwardedFromName"] = it.take(80) }
             msgRef.set(payload).await()
 
             runCatching {
                 db.collection("social_spaces").document(space.id).update(
                     mapOf(
-                        "lastMessageText" to cleanText.take(200),
+                        "lastMessageText" to effectiveText.take(200),
                         "lastMessageSenderName" to cleanName,
                         "lastMessageAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
@@ -859,6 +1402,143 @@ class SocialRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
+        }
+    }
+
+    suspend fun sendSpacePoll(
+        space: SocialSpace,
+        senderName: String,
+        senderTrack: String,
+        senderRole: UserRole,
+        question: String,
+        options: List<String>,
+    ): Result<Unit> {
+        var path = "social_spaces/${space.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanQuestion = question.trim().take(240)
+            val cleanOptions = options.map { it.trim().take(80) }.filter { it.isNotEmpty() }.distinct().take(6)
+            require(cleanQuestion.length >= 3 && cleanOptions.size >= 2) { "اكتب سؤالاً وخيارين على الأقل." }
+            val cleanName = senderName.trim().ifBlank { "طالب بكالوريا" }.take(80)
+            val msgRef = db.collection("social_spaces").document(space.id)
+                .collection("messages").document()
+            path = msgRef.path
+            val payload = mapOf(
+                "spaceId" to space.id,
+                "senderId" to uid,
+                "senderName" to cleanName,
+                "senderTrack" to senderTrack.trim().ifBlank { "علمي علوم" }.take(40),
+                "senderRole" to senderRole.name,
+                "messageType" to SocialConstants.MSG_TYPE_POLL,
+                "text" to "📊 تصويت: $cleanQuestion",
+                "pollQuestion" to cleanQuestion,
+                "pollOptions" to cleanOptions,
+                "pollVotes" to emptyMap<String, Long>(),
+                "attachmentType" to "NONE",
+                "attachmentSizeBytes" to 0L,
+                "attachmentDurationSec" to 0L,
+                "pinned" to false,
+                "edited" to false,
+                "viewCount" to 1L,
+                "likedBy" to emptyList<String>(),
+                "reactions" to emptyMap<String, List<String>>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            msgRef.set(payload).await()
+            runCatching {
+                db.collection("social_spaces").document(space.id).update(
+                    mapOf(
+                        "lastMessageText" to "📊 تصويت: $cleanQuestion".take(200),
+                        "lastMessageSenderName" to cleanName,
+                        "lastMessageAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun voteInPoll(spaceId: String, messageId: String, optionIndex: Int): Result<Unit> {
+        val path = "social_spaces/$spaceId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("social_spaces").document(spaceId).collection("messages").document(messageId)
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                val existingVotes = (snap.get("pollVotes") as? Map<*, *>)
+                    ?.mapNotNull { (k, v) ->
+                        val key = k as? String ?: return@mapNotNull null
+                        val num = (v as? Number)?.toLong() ?: return@mapNotNull null
+                        key to num
+                    }?.toMap()?.toMutableMap() ?: mutableMapOf()
+                existingVotes[uid] = optionIndex.toLong()
+                tx.update(ref, "pollVotes", existingVotes)
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSpaceReaction(spaceId: String, message: SpaceMessage, emoji: String): Result<Unit> {
+        val path = "social_spaces/$spaceId/messages/${message.id}"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("social_spaces").document(spaceId).collection("messages").document(message.id)
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                val current = (snap.get("reactions") as? Map<*, *>)
+                    ?.mapNotNull { (k, v) ->
+                        val key = k as? String ?: return@mapNotNull null
+                        val list = (v as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                        key to list.toMutableList()
+                    }?.toMap()?.toMutableMap() ?: mutableMapOf()
+                val bucket = current.getOrPut(emoji) { mutableListOf() }
+                if (uid in bucket) bucket.remove(uid) else bucket.add(uid)
+                if (bucket.isEmpty()) current.remove(emoji)
+                tx.update(ref, "reactions", current)
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun editSpaceMessage(spaceId: String, messageId: String, newText: String): Result<Unit> {
+        val path = "social_spaces/$spaceId/messages/$messageId"
+        return try {
+            requireUserId()
+            val clean = newText.trim().take(1200)
+            require(clean.isNotEmpty()) { "النص لا يمكن أن يكون فارغاً." }
+            db.collection("social_spaces").document(spaceId)
+                .collection("messages").document(messageId)
+                .update(mapOf("text" to clean, "edited" to true))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun incrementSpaceMessageView(spaceId: String, messageId: String) {
+        runCatching {
+            val ref = db.collection("social_spaces").document(spaceId).collection("messages").document(messageId)
+            ref.update("viewCount", FieldValue.increment(1L)).await()
         }
     }
 

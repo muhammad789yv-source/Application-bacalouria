@@ -1401,6 +1401,9 @@ private fun OwnerReportsManager(
                                         text = when (report.targetType) {
                                             "MESSAGE" -> "بلاغ رسالة محادثة"
                                             "REPLY" -> "بلاغ رد في المنتدى"
+                                            "SPACE" -> "بلاغ قناة أو جروب"
+                                            "SPACE_MESSAGE" -> "بلاغ رسالة داخل قناة/جروب"
+                                            "USER" -> "بلاغ مستخدم"
                                             else -> "بلاغ منشور"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
