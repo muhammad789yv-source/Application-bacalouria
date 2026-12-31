@@ -271,15 +271,28 @@ class SocialViewModel(
         }
     }
 
-    fun claimUsername(handle: String, displayName: String, studentTrack: String) {
+    fun claimUsername(
+        handle: String,
+        displayName: String,
+        studentTrack: String,
+        onDone: (Boolean, String?) -> Unit = { _, _ -> },
+    ) {
         viewModelScope.launch {
             _busy.value = true
             repository.claimUserUsername(handle, displayName, studentTrack)
                 .onSuccess { saved ->
-                    _myDirectory.value = _myDirectory.value?.copy(username = saved)
-                    onNotify("تم حجز اليوزرنيم @$saved بنجاح!")
+                    _myDirectory.value = _myDirectory.value?.copy(
+                        username = saved,
+                        allowSearchByUsername = true,
+                    )
+                    onNotify("تم تثبيت اسم المستخدم @$saved نهائياً!")
+                    onDone(true, null)
                 }
-                .onFailure { onNotify(friendlyError(it)) }
+                .onFailure {
+                    val msg = friendlyError(it)
+                    onNotify(msg)
+                    onDone(false, msg)
+                }
             _busy.value = false
         }
     }

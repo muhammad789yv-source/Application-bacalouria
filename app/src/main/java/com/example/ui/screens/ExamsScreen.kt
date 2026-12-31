@@ -55,11 +55,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.Exam
+import com.example.data.ExamAccessStatus
 import com.example.data.ExamGradingStatus
 import com.example.data.ExamKind
 import com.example.data.ExamQuestion
@@ -78,6 +85,7 @@ import com.example.data.ExamSubmission
 import com.example.data.StudentExamResult
 import com.example.data.UiState
 import com.example.data.VideoCourse
+import com.example.data.formatExamDateTime
 import com.example.ui.viewmodel.ExamViewModel
 
 private data class ExamReviewSnapshot(
@@ -122,6 +130,15 @@ fun ExamsScreen(
     var gradingExam by remember { mutableStateOf<Exam?>(null) }
     var honorRollExamId by remember { mutableStateOf<String?>(null) }
     var showHonorRoll by remember { mutableStateOf(false) }
+    var codePromptExam by remember { mutableStateOf<Exam?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     val myResults = (myResultsState as? UiState.Success)?.data.orEmpty()
     val allExams = (examsState as? UiState.Success)?.data.orEmpty()
@@ -376,16 +393,39 @@ fun ExamsScreen(
                     } else {
                         items(filteredExams, key = { it.id }) { exam ->
                             val latest = latestResultByExam[exam.id]
+                            val accessStatus = exam.accessStatus(nowMs)
                             ExamCard(
                                 exam = exam,
+                                accessStatus = accessStatus,
                                 latestResult = latest,
                                 isAdmin = isAdmin,
                                 onStart = {
-                                    if (!exam.allowRetake && latest != null && !isAdmin) {
-                                        onNotify("أديت هذا الامتحان بالفعل ولا يُسمح بإعادته.")
-                                    } else {
-                                        runningExam = exam
+                                    if (!isAdmin) {
+                                        when (accessStatus) {
+                                            ExamAccessStatus.CLOSED -> {
+                                                onNotify("هذا الامتحان مغلق حالياً من قِبل الإدارة.")
+                                                return@ExamCard
+                                            }
+                                            ExamAccessStatus.NOT_STARTED -> {
+                                                onNotify("سيُفتح هذا الامتحان في: ${formatExamDateTime(exam.startsAtMs)}")
+                                                return@ExamCard
+                                            }
+                                            ExamAccessStatus.ENDED -> {
+                                                onNotify("انتهى موعد هذا الامتحان.")
+                                                return@ExamCard
+                                            }
+                                            ExamAccessStatus.OPEN -> Unit
+                                        }
+                                        if (!exam.allowRetake && latest != null) {
+                                            onNotify("أديت هذا الامتحان بالفعل ولا يُسمح بإعادته.")
+                                            return@ExamCard
+                                        }
+                                        if (exam.requiresAccessCode) {
+                                            codePromptExam = exam
+                                            return@ExamCard
+                                        }
                                     }
+                                    runningExam = exam
                                 },
                                 onOpenGrading = {
                                     gradingExam = exam
@@ -410,6 +450,7 @@ fun ExamsScreen(
                                     showCreateEditor = true
                                 },
                                 onTogglePublish = { viewModel.togglePublished(exam) },
+                                onToggleClosed = { viewModel.toggleClosed(exam) },
                                 onDelete = { viewModel.deleteExam(exam.id) },
                             )
                         }
@@ -500,7 +541,7 @@ fun ExamsScreen(
             courses = courses,
             isSaving = isSaving,
             onDismiss = { showCreateEditor = false },
-            onSave = { title, subject, desc, cId, cTitle, minutes, passPct, allowRetake, published, qs ->
+            onSave = { title, subject, desc, cId, cTitle, minutes, passPct, allowRetake, published, isClosed, accessCode, startsAtMs, endsAtMs, coverBase64, qs ->
                 viewModel.saveExam(
                     examId = editingExam?.id,
                     title = title,
@@ -512,10 +553,31 @@ fun ExamsScreen(
                     passingPercent = passPct,
                     allowRetake = allowRetake,
                     published = published,
+                    isClosed = isClosed,
+                    accessCode = accessCode,
+                    startsAtMs = startsAtMs,
+                    endsAtMs = endsAtMs,
+                    coverBase64 = coverBase64,
                     questions = qs,
                     authorName = currentUserName,
                     onSaved = { showCreateEditor = false },
                 )
+            },
+        )
+    }
+
+    codePromptExam?.let { target ->
+        ExamAccessCodeDialog(
+            examTitle = target.title,
+            onDismiss = { codePromptExam = null },
+            onVerify = { input ->
+                if (target.matchesAccessCode(input)) {
+                    codePromptExam = null
+                    runningExam = target
+                    true
+                } else {
+                    false
+                }
             },
         )
     }
@@ -560,6 +622,7 @@ fun ExamsScreen(
 @Composable
 fun ExamCard(
     exam: Exam,
+    accessStatus: ExamAccessStatus = exam.accessStatus(),
     latestResult: StudentExamResult?,
     isAdmin: Boolean,
     onStart: () -> Unit,
@@ -568,6 +631,7 @@ fun ExamCard(
     onEdit: () -> Unit,
     onDuplicate: () -> Unit = {},
     onTogglePublish: () -> Unit,
+    onToggleClosed: () -> Unit = {},
     onDelete: () -> Unit,
 ) {
     val accent = when (exam.kindEnum) {
@@ -575,169 +639,228 @@ fun ExamCard(
         ExamKind.ESSAY_ONLY -> Color(0xFF7C3AED)
         ExamKind.MIXED -> Color(0xFF0F766E)
     }
+    val statusColor = examStatusColor(accessStatus)
+    val lockedForStudent = !isAdmin && accessStatus != ExamAccessStatus.OPEN
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Column {
+            if (exam.coverBase64.isNotBlank()) {
+                ExamCoverImageBanner(
+                    coverBase64 = exam.coverBase64,
+                    title = exam.title,
+                    height = 148.dp,
+                    cornerRadius = 0.dp,
+                    badgeText = accessStatus.labelAr,
+                    badgeColor = statusColor,
+                )
+            }
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = accent.copy(alpha = 0.14f),
-                    modifier = Modifier.size(44.dp),
+                Row(
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (exam.hasEssay) Icons.Filled.FactCheck else Icons.Filled.Quiz,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(22.dp),
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = accent.copy(alpha = 0.14f),
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (lockedForStudent) Icons.Filled.Lock else if (exam.hasEssay) Icons.Filled.FactCheck else Icons.Filled.Quiz,
+                                contentDescription = null,
+                                tint = if (lockedForStudent) statusColor else accent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = exam.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f, fill = false),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (!exam.published) {
-                            Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.errorContainer) {
-                                Text(
-                                    text = "مخفي",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = exam.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f, fill = false),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!exam.published) {
+                                Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.errorContainer) {
+                                    Text(
+                                        text = "مخفي",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ExamMetaChip(exam.subject.ifBlank { "عام" }, accent)
-                        ExamMetaChip(exam.kindEnum.labelAr, accent)
-                        ExamMetaChip("${exam.timeLimitMinutes} د", Color(0xFFD97706))
-                        ExamMetaChip("${exam.totalPoints} درجة", Color(0xFF059669))
-                        if (exam.courseTitle.isNotBlank()) {
-                            ExamMetaChip(exam.courseTitle, Color(0xFF4F46E5))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            ExamMetaChip(accessStatus.labelAr, statusColor)
+                            if (exam.requiresAccessCode) {
+                                ExamMetaChip("بكود دخول", Color(0xFF9333EA))
+                            }
+                            ExamMetaChip(exam.subject.ifBlank { "عام" }, accent)
+                            ExamMetaChip(exam.kindEnum.labelAr, accent)
+                            ExamMetaChip("${exam.timeLimitMinutes} د", Color(0xFFD97706))
+                            ExamMetaChip("${exam.totalPoints} درجة", Color(0xFF059669))
+                            if (exam.courseTitle.isNotBlank()) {
+                                ExamMetaChip(exam.courseTitle, Color(0xFF4F46E5))
+                            }
                         }
-                    }
-                    Text(
-                        text = "اختياري: ${exam.mcqCount} • مقالي: ${exam.essayCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-
-            if (latestResult != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (latestResult.statusEnum == ExamGradingStatus.PENDING_REVIEW) {
-                        Color(0xFFD97706).copy(alpha = 0.12f)
-                    } else {
-                        Color(0xFF059669).copy(alpha = 0.12f)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = if (latestResult.statusEnum == ExamGradingStatus.PENDING_REVIEW) Color(0xFFD97706) else Color(0xFF059669),
-                            modifier = Modifier.size(16.dp),
-                        )
                         Text(
-                            text = "آخر نتيجة: ${latestResult.totalScore}/${latestResult.maxScore} (${latestResult.percentage}%) • ${latestResult.statusEnum.labelAr}",
+                            text = "اختياري: ${exam.mcqCount} • مقالي: ${exam.essayCount}" +
+                                if (isAdmin && exam.requiresAccessCode) " • الكود: ${exam.accessCode}" else "",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = onStart,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).testTag("exam_start_${exam.id}"),
-                ) {
-                    Text(if (latestResult != null && exam.allowRetake) "إعادة الامتحان" else "ابدأ الامتحان")
-                }
-                if (exam.honorRollEnabled || isAdmin) {
-                    OutlinedButton(
-                        onClick = onOpenHonorRoll,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f)),
-                        modifier = Modifier.testTag("exam_honor_roll_${exam.id}"),
-                    ) {
-                        Icon(
-                            Icons.Filled.EmojiEvents,
-                            contentDescription = "لوحة الشرف",
-                            tint = Color(0xFFD97706),
-                            modifier = Modifier.size(18.dp),
-                        )
-                        if (exam.honorRollEntries.isNotEmpty()) {
-                            Spacer(Modifier.width(4.dp))
+                        if (exam.hasScheduleWindow) {
+                            val scheduleLabel = buildString {
+                                if (exam.startsAtMs > 0L) append("يبدأ: ${formatExamDateTime(exam.startsAtMs)}")
+                                if (exam.startsAtMs > 0L && exam.endsAtMs > 0L) append(" • ")
+                                if (exam.endsAtMs > 0L) append("ينتهي: ${formatExamDateTime(exam.endsAtMs)}")
+                            }
                             Text(
-                                text = "${exam.honorRollEntries.size}",
-                                color = Color(0xFFD97706),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
+                                text = scheduleLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                                fontWeight = FontWeight.Medium,
                             )
                         }
                     }
                 }
-                if (isAdmin) {
-                    FilledTonalButton(
-                        onClick = onOpenGrading,
+
+                if (latestResult != null) {
+                    Surface(
                         shape = RoundedCornerShape(12.dp),
+                        color = if (latestResult.statusEnum == ExamGradingStatus.PENDING_REVIEW) {
+                            Color(0xFFD97706).copy(alpha = 0.12f)
+                        } else {
+                            Color(0xFF059669).copy(alpha = 0.12f)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Filled.Grading, contentDescription = "التصحيح", modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("التصحيح", maxLines = 1)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = if (latestResult.statusEnum == ExamGradingStatus.PENDING_REVIEW) Color(0xFFD97706) else Color(0xFF059669),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "آخر نتيجة: ${latestResult.totalScore}/${latestResult.maxScore} (${latestResult.percentage}%) • ${latestResult.statusEnum.labelAr}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
-            }
-            if (isAdmin) {
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onDuplicate) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ الامتحان")
+                    Button(
+                        onClick = onStart,
+                        enabled = !lockedForStudent,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("exam_start_${exam.id}"),
+                    ) {
+                        val btnLabel = when {
+                            isAdmin -> "معاينة / حل الامتحان"
+                            accessStatus == ExamAccessStatus.CLOSED -> "الامتحان مغلق"
+                            accessStatus == ExamAccessStatus.NOT_STARTED -> "لم يبدأ بعد"
+                            accessStatus == ExamAccessStatus.ENDED -> "انتهى الوقت"
+                            exam.requiresAccessCode -> "دخول بالكود"
+                            latestResult != null && exam.allowRetake -> "إعادة الامتحان"
+                            else -> "ابدأ الامتحان"
+                        }
+                        if (exam.requiresAccessCode && !lockedForStudent && !isAdmin) {
+                            Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                        } else if (lockedForStudent) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text(btnLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    IconButton(onClick = onEdit) {
-                        Icon(Icons.Filled.Edit, contentDescription = "تعديل الامتحان")
+                    if (exam.honorRollEnabled || isAdmin) {
+                        OutlinedButton(
+                            onClick = onOpenHonorRoll,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f)),
+                            modifier = Modifier.testTag("exam_honor_roll_${exam.id}"),
+                        ) {
+                            Icon(
+                                Icons.Filled.EmojiEvents,
+                                contentDescription = "لوحة الشرف",
+                                tint = Color(0xFFD97706),
+                                modifier = Modifier.size(18.dp),
+                            )
+                            if (exam.honorRollEntries.isNotEmpty()) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "${exam.honorRollEntries.size}",
+                                    color = Color(0xFFD97706),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
-                    IconButton(onClick = onTogglePublish) {
-                        Icon(
-                            if (exam.published) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                            contentDescription = if (exam.published) "إخفاء الامتحان" else "نشر الامتحان",
-                        )
+                    if (isAdmin) {
+                        FilledTonalButton(
+                            onClick = onOpenGrading,
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            Icon(Icons.Filled.Grading, contentDescription = "التصحيح", modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("التصحيح", maxLines = 1)
+                        }
                     }
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Filled.Delete, contentDescription = "حذف الامتحان", tint = MaterialTheme.colorScheme.error)
+                }
+                if (isAdmin) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(
+                            onClick = onToggleClosed,
+                            modifier = Modifier.testTag("exam_toggle_closed_${exam.id}"),
+                        ) {
+                            Icon(
+                                if (exam.isClosed) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                contentDescription = if (exam.isClosed) "فتح الامتحان" else "إغلاق الامتحان",
+                                tint = if (exam.isClosed) Color(0xFFDC2626) else Color(0xFF059669),
+                            )
+                        }
+                        IconButton(onClick = onDuplicate) {
+                            Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ الامتحان")
+                        }
+                        IconButton(onClick = onEdit) {
+                            Icon(Icons.Filled.Edit, contentDescription = "تعديل الامتحان")
+                        }
+                        IconButton(onClick = onTogglePublish) {
+                            Icon(
+                                if (exam.published) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                                contentDescription = if (exam.published) "إخفاء الامتحان" else "نشر الامتحان",
+                            )
+                        }
+                        IconButton(onClick = onDelete) {
+                            Icon(Icons.Filled.Delete, contentDescription = "حذف الامتحان", tint = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
@@ -831,6 +954,8 @@ fun CourseExamsSection(
         } else {
             exams.forEach { exam ->
                 val latest = myResults.filter { it.examId == exam.id }.maxByOrNull { it.submittedAt?.seconds ?: 0L }
+                val st = exam.accessStatus()
+                val stColor = examStatusColor(st)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -844,18 +969,32 @@ fun CourseExamsSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(Icons.Filled.FactCheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column(modifier = Modifier.weight(1f)) {
+                        Icon(
+                            if (!isAdmin && st != ExamAccessStatus.OPEN) Icons.Filled.Lock else Icons.Filled.FactCheck,
+                            contentDescription = null,
+                            tint = if (!isAdmin && st != ExamAccessStatus.OPEN) stColor else MaterialTheme.colorScheme.primary,
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(exam.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                text = "${exam.kindEnum.labelAr} • ${exam.questions.size} سؤال • ${exam.timeLimitMinutes} دقيقة" +
+                                text = "${st.labelAr}" +
+                                    (if (exam.requiresAccessCode) " • بكود" else "") +
+                                    " • ${exam.kindEnum.labelAr} • ${exam.questions.size} سؤال • ${exam.timeLimitMinutes} دقيقة" +
                                     if (latest != null) " • آخر درجة: ${latest.totalScore}/${latest.maxScore}" else "",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (!isAdmin && st != ExamAccessStatus.OPEN) stColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         FilledTonalButton(onClick = { onStartExam(exam) }, shape = RoundedCornerShape(10.dp)) {
-                            Text("ابدأ")
+                            Text(
+                                text = when {
+                                    isAdmin -> "فتح"
+                                    st != ExamAccessStatus.OPEN -> st.labelAr
+                                    exam.requiresAccessCode -> "بكود"
+                                    else -> "ابدأ"
+                                },
+                                maxLines = 1,
+                            )
                         }
                     }
                 }

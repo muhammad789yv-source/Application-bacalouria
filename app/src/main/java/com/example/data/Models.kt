@@ -104,11 +104,16 @@ data class UserProfile(
     val ownerPinHash: String? = null,
     val ownerPinLength: Long = 0L,
     val ownerPinUpdatedAtMs: Long = 0L,
+    val accountPhotoUrl: String? = null,
+    val adminPhotoBase64: String? = null,
+    val avatarSource: String = "ACCOUNT",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     val accountStatusEnum: AccountStatus get() = AccountStatus.fromRaw(accountStatus)
     val roleEnum: UserRole get() = UserRole.fromRaw(role)
+    val useAdminPhoto: Boolean
+        get() = avatarSource.equals("ADMIN", ignoreCase = true) && !adminPhotoBase64.isNullOrBlank()
     val isContactVerified: Boolean
         get() = !governorate.isNullOrBlank() &&
             !academicYear.isNullOrBlank() &&

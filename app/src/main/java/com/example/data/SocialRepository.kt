@@ -197,17 +197,28 @@ class SocialRepository(
         return try {
             val uid = requireUserId()
             val dirRef = db.collection("user_directory").document(uid)
-            val dirSnap = dirRef.get().await()
-            val oldHandle = dirSnap.getString("username").orEmpty()
+            val handleRef = db.collection("usernames").document(handle)
 
-            if (oldHandle != handle) {
-                val handleRef = db.collection("usernames").document(handle)
-                val existing = handleRef.get().await()
+            db.runTransaction { tx ->
+                val dirSnap = tx.get(dirRef)
+                if (!dirSnap.exists()) {
+                    throw IllegalStateException("تعذر العثور على ملف الدليل بعد، أعد المحاولة بعد لحظة.")
+                }
+                val oldHandle = dirSnap.getString("username").orEmpty().trim()
+                if (oldHandle.isNotBlank()) {
+                    if (oldHandle == handle) {
+                        return@runTransaction handle
+                    }
+                    throw IllegalStateException("تم تعيين اسم المستخدم مسبقاً (@$oldHandle) ولا يمكن تغييره.")
+                }
+
+                val existing = tx.get(handleRef)
                 if (existing.exists() && existing.getString("ownerUid") != uid) {
-                    return Result.failure(IllegalArgumentException("هذا اليوزرنيم محجوز بالفعل، اختر غيره."))
+                    throw IllegalArgumentException("هذا اليوزرنيم محجوز بالفعل، اختر غيره.")
                 }
                 if (!existing.exists()) {
-                    handleRef.set(
+                    tx.set(
+                        handleRef,
                         mapOf(
                             "handle" to handle,
                             "ownerUid" to uid,
@@ -220,18 +231,19 @@ class SocialRepository(
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp(),
                         ),
-                    ).await()
+                    )
                 }
-                dirRef.update(
+                tx.update(
+                    dirRef,
                     mapOf(
                         "username" to handle,
+                        "allowSearchByUsername" to true,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
-                ).await()
-                if (oldHandle.isNotBlank() && oldHandle != handle) {
-                    runCatching { db.collection("usernames").document(oldHandle).delete().await() }
-                }
-            }
+                )
+                handle
+            }.await()
+
             Result.success(handle)
         } catch (e: CancellationException) {
             throw e

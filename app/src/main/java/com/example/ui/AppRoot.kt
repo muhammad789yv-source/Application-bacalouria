@@ -1726,6 +1726,9 @@ fun AppRoot(
                 onSetUserTwoStepPin = { uid, salt, hash, len, updatedAt ->
                     mainViewModel.setUserTwoStepPinByOwner(uid, salt, hash, len, updatedAt)
                 },
+                onUpdateUserAvatar = { uid, b64, useAdmin ->
+                    mainViewModel.updateStudentAvatarByAdmin(uid, b64, useAdmin)
+                },
                 onUpdateReportStatus = { id, status -> communityViewModel.updateReportStatus(id, status) },
                 onDeleteReport = { id -> communityViewModel.deleteReport(id) },
                 onDeleteReportedContent = { report ->
@@ -1875,6 +1878,11 @@ fun AppRoot(
                 paymentInstructions = liveConfig.bannerMessage.ifBlank { com.example.data.SocialConstants.DEFAULT_PAYMENT_INFO },
                 onSavePremiumStyle = { themeKey, statusEmoji ->
                     socialViewModel.updateMyPremiumStyle(themeKey, statusEmoji)
+                },
+                onClaimUsername = { handle, onDone ->
+                    val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
+                    val myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم"
+                    socialViewModel.claimUsername(handle, myName, myTrack, onDone)
                 },
                 onSubmitVerification = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
                     val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName

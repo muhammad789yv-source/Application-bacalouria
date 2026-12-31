@@ -181,6 +181,11 @@ class ExamRepository(private val db: FirebaseFirestore) {
                         passingPercent = (doc.getLong("passingPercent") ?: 50L).toInt(),
                         allowRetake = doc.getBoolean("allowRetake") ?: true,
                         published = doc.getBoolean("published") ?: true,
+                        isClosed = doc.getBoolean("isClosed") ?: false,
+                        accessCode = doc.getString("accessCode").orEmpty(),
+                        startsAtMs = doc.getLong("startsAtMs") ?: 0L,
+                        endsAtMs = doc.getLong("endsAtMs") ?: 0L,
+                        coverBase64 = doc.getString("coverBase64").orEmpty(),
                         kind = doc.getString("kind").orEmpty().ifBlank { inferExamKind(qs) },
                         questions = qs,
                         totalPoints = (doc.getLong("totalPoints") ?: qs.sumOf { it.points }.toLong()).toInt(),
@@ -294,12 +299,24 @@ class ExamRepository(private val db: FirebaseFirestore) {
         passingPercent: Int,
         allowRetake: Boolean,
         published: Boolean,
+        isClosed: Boolean = false,
+        accessCode: String = "",
+        startsAtMs: Long = 0L,
+        endsAtMs: Long = 0L,
+        coverBase64: String = "",
         questions: List<ExamQuestion>,
         authorName: String,
     ): Result<String> = try {
         val uid = requireUid()
         require(title.trim().length >= 2) { "اكتب عنوان الامتحان أولاً." }
         require(questions.isNotEmpty()) { "أضف سؤالاً واحداً على الأقل." }
+        val safeStarts = startsAtMs.coerceAtLeast(0L)
+        val safeEnds = endsAtMs.coerceAtLeast(0L)
+        require(safeStarts == 0L || safeEnds == 0L || safeEnds > safeStarts) {
+            "موعد انتهاء الامتحان يجب أن يكون بعد موعد البداية."
+        }
+        val cleanCode = accessCode.trim().take(32)
+        val cleanCover = coverBase64.take(260_000)
         val cleanQuestions = questions.take(60).mapIndexed { idx, q ->
             val qId = q.id.ifBlank { "q_${idx + 1}_${UUID.randomUUID().toString().take(4)}" }
             q.copy(id = qId).toMap(idx)
@@ -321,6 +338,11 @@ class ExamRepository(private val db: FirebaseFirestore) {
                     "passingPercent" to passingPercent.coerceIn(1, 100),
                     "allowRetake" to allowRetake,
                     "published" to published,
+                    "isClosed" to isClosed,
+                    "accessCode" to cleanCode,
+                    "startsAtMs" to safeStarts,
+                    "endsAtMs" to safeEnds,
+                    "coverBase64" to cleanCover,
                     "kind" to kind,
                     "questions" to cleanQuestions,
                     "totalPoints" to totalPts,
@@ -343,6 +365,11 @@ class ExamRepository(private val db: FirebaseFirestore) {
                     "passingPercent" to passingPercent.coerceIn(1, 100),
                     "allowRetake" to allowRetake,
                     "published" to published,
+                    "isClosed" to isClosed,
+                    "accessCode" to cleanCode,
+                    "startsAtMs" to safeStarts,
+                    "endsAtMs" to safeEnds,
+                    "coverBase64" to cleanCover,
                     "kind" to kind,
                     "questions" to cleanQuestions,
                     "totalPoints" to totalPts,
@@ -382,6 +409,19 @@ class ExamRepository(private val db: FirebaseFirestore) {
         Result.failure(e)
     }
 
+    suspend fun toggleClosed(examId: String, isClosed: Boolean): Result<Unit> = try {
+        requireUid()
+        examsCol.document(examId).update(
+            mapOf("isClosed" to isClosed, "updatedAt" to FieldValue.serverTimestamp()),
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "exams/$examId")
+        Result.failure(e)
+    }
+
     /**
      * Submits a student's attempt, auto-grading MCQ questions immediately and flagging essays
      * as PENDING_REVIEW (unless already graded by AI on request before/after submit).
@@ -396,8 +436,23 @@ class ExamRepository(private val db: FirebaseFirestore) {
         elapsedSeconds: Int,
         preGradedAiEssays: Map<String, EssayGrade> = emptyMap(),
         essayImages: Map<String, String> = emptyMap(),
+        isAdmin: Boolean = false,
     ): Result<StudentExamResult> = try {
         val uid = requireUid()
+        if (!isAdmin) {
+            when (exam.accessStatus()) {
+                ExamAccessStatus.CLOSED -> throw IllegalStateException("هذا الامتحان مغلق حالياً من قِبل الإدارة.")
+                ExamAccessStatus.NOT_STARTED -> throw IllegalStateException("لم يبدأ موعد هذا الامتحان بعد.")
+                ExamAccessStatus.ENDED -> {
+                    // Small grace window (5 min) for in-progress auto-submit right at end time
+                    val now = System.currentTimeMillis()
+                    if (exam.endsAtMs > 0L && now > exam.endsAtMs + 300_000L) {
+                        throw IllegalStateException("انتهى موعد تسليم هذا الامتحان.")
+                    }
+                }
+                ExamAccessStatus.OPEN -> Unit
+            }
+        }
         var mcqScore = 0
         var mcqMax = 0
         var essayScore = 0

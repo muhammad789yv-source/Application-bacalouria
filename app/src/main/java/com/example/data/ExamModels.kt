@@ -1,6 +1,16 @@
 package com.example.data
 
 import com.google.firebase.Timestamp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class ExamAccessStatus(val labelAr: String) {
+    OPEN("مفتوح"),
+    CLOSED("مغلق"),
+    NOT_STARTED("لم يبدأ بعد"),
+    ENDED("انتهى"),
+}
 
 enum class ExamQuestionType(val key: String, val labelAr: String) {
     MCQ("MCQ", "اختياري"),
@@ -97,6 +107,11 @@ data class Exam(
     val passingPercent: Int = 50,
     val allowRetake: Boolean = true,
     val published: Boolean = true,
+    val isClosed: Boolean = false,
+    val accessCode: String = "",
+    val startsAtMs: Long = 0L,
+    val endsAtMs: Long = 0L,
+    val coverBase64: String = "",
     val kind: String = ExamKind.MIXED.key,
     val questions: List<ExamQuestion> = emptyList(),
     val totalPoints: Int = 0,
@@ -116,6 +131,24 @@ data class Exam(
     val mcqCount: Int get() = questions.count { !it.isEssay }
     val essayCount: Int get() = questions.count { it.isEssay }
     val hasEssay: Boolean get() = essayCount > 0
+    val requiresAccessCode: Boolean get() = accessCode.isNotBlank()
+    val hasScheduleWindow: Boolean get() = startsAtMs > 0L || endsAtMs > 0L
+
+    fun accessStatus(nowMs: Long = System.currentTimeMillis()): ExamAccessStatus = when {
+        isClosed -> ExamAccessStatus.CLOSED
+        startsAtMs > 0L && nowMs < startsAtMs -> ExamAccessStatus.NOT_STARTED
+        endsAtMs > 0L && nowMs >= endsAtMs -> ExamAccessStatus.ENDED
+        else -> ExamAccessStatus.OPEN
+    }
+
+    fun matchesAccessCode(raw: String): Boolean =
+        accessCode.isBlank() || raw.trim().equals(accessCode.trim(), ignoreCase = true)
+}
+
+fun formatExamDateTime(epochMs: Long): String {
+    if (epochMs <= 0L) return "غير محدد"
+    val fmt = SimpleDateFormat("yyyy/MM/dd • hh:mm a", Locale("ar"))
+    return fmt.format(Date(epochMs))
 }
 
 data class ExamAnswer(

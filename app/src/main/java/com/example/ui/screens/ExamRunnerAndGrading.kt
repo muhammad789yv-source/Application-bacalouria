@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -210,6 +212,13 @@ fun ExamRunnerDialog(
                     .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (exam.coverBase64.isNotBlank()) {
+                    ExamCoverImageBanner(
+                        coverBase64 = exam.coverBase64,
+                        title = exam.title,
+                        height = 132.dp,
+                    )
+                }
                 if (exam.description.isNotBlank()) {
                     Text(exam.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -727,7 +736,23 @@ fun ExamEditorDialog(
     courses: List<VideoCourse>,
     isSaving: Boolean,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String, Int, Int, Boolean, Boolean, List<ExamQuestion>) -> Unit,
+    onSave: (
+        title: String,
+        subject: String,
+        description: String,
+        courseId: String,
+        courseTitle: String,
+        timeLimitMinutes: Int,
+        passingPercent: Int,
+        allowRetake: Boolean,
+        published: Boolean,
+        isClosed: Boolean,
+        accessCode: String,
+        startsAtMs: Long,
+        endsAtMs: Long,
+        coverBase64: String,
+        questions: List<ExamQuestion>,
+    ) -> Unit,
 ) {
     var title by remember { mutableStateOf(existing?.title ?: initialTitle) }
     var subject by remember { mutableStateOf(existing?.subject ?: initialSubject.ifBlank { "فيزياء" }) }
@@ -737,6 +762,12 @@ fun ExamEditorDialog(
     var passingText by remember { mutableStateOf((existing?.passingPercent ?: 50).toString()) }
     var allowRetake by remember { mutableStateOf(existing?.allowRetake ?: true) }
     var published by remember { mutableStateOf(existing?.published ?: true) }
+    var isClosed by remember { mutableStateOf(existing?.isClosed ?: false) }
+    var accessCode by remember { mutableStateOf(existing?.accessCode.orEmpty()) }
+    var startsAtMs by remember { mutableStateOf(existing?.startsAtMs ?: 0L) }
+    var endsAtMs by remember { mutableStateOf(existing?.endsAtMs ?: 0L) }
+    var coverBase64 by remember { mutableStateOf(existing?.coverBase64.orEmpty()) }
+    var scheduleError by remember { mutableStateOf<String?>(null) }
     val questions = remember {
         mutableStateListOf<ExamQuestion>().apply {
             addAll(existing?.questions ?: initialQuestions)
@@ -769,12 +800,21 @@ fun ExamEditorDialog(
         if (uri == null || target == null) return@rememberLauncherForActivityResult
         draftImageError = null
         isEncodingDraftImage = true
-        val maxDim = if (target == "question") 720 else 560
-        val maxB = if (target == "question") 85_000 else 55_000
+        val maxDim = when (target) {
+            "cover" -> 900
+            "question" -> 720
+            else -> 560
+        }
+        val maxB = when (target) {
+            "cover" -> 140_000
+            "question" -> 85_000
+            else -> 55_000
+        }
         scope.launch {
             encodeCompactExamImage(context, uri, maxDimension = maxDim, maxBytes = maxB)
                 .onSuccess { b64 ->
                     when (target) {
+                        "cover" -> coverBase64 = b64
                         "question" -> qDraftImageBase64 = b64
                         else -> {
                             val idx = target.removePrefix("opt_").toIntOrNull()
@@ -872,6 +912,144 @@ fun ExamEditorDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("منشور للطلاب", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                     Switch(checked = published, onCheckedChange = { published = it })
+                }
+                HorizontalDivider()
+                // Exam Cover Image picker
+                Text("صورة غلاف الامتحان (اختياري)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                if (coverBase64.isNotBlank()) {
+                    ExamCoverImageBanner(
+                        coverBase64 = coverBase64,
+                        title = title.ifBlank { "الامتحان" },
+                        height = 128.dp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !isEncodingDraftImage,
+                            onClick = {
+                                pendingPickTarget = "cover"
+                                draftImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            modifier = Modifier.weight(1f).testTag("exam_editor_change_cover"),
+                        ) {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("تغيير الغلاف", style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(
+                            onClick = { coverBase64 = "" },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = "حذف صورة الغلاف", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("إزالة", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = !isEncodingDraftImage,
+                        onClick = {
+                            pendingPickTarget = "cover"
+                            draftImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("exam_editor_pick_cover"),
+                    ) {
+                        Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("اختيار صورة غلاف للامتحان", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                HorizontalDivider()
+                // Access Controls: Lock / Access Code / Start & End Schedule
+                Text("التحكم في فتح وإغلاق الامتحان", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isClosed) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f) else Color(0xFF059669).copy(alpha = 0.1f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = if (isClosed) MaterialTheme.colorScheme.error else Color(0xFF059669),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isClosed) "الامتحان مغلق حالياً" else "الامتحان مفتوح للطلاب",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (isClosed) "لن يتمكن الطلاب من الدخول أو التسليم" else "يمكن للطلاب البدء حسب الموعد والكود",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = isClosed,
+                            onCheckedChange = { isClosed = it },
+                            modifier = Modifier.testTag("exam_editor_closed_switch"),
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = accessCode,
+                        onValueChange = { accessCode = it.trim().take(32) },
+                        label = { Text("كود الدخول (اختياري)") },
+                        leadingIcon = { Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).testTag("exam_editor_access_code"),
+                    )
+                    FilledTonalButton(
+                        onClick = { accessCode = generateRandomExamCode(6) },
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("توليد", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                ExamSchedulePickerField(
+                    label = "موعد البداية (اختياري)",
+                    epochMs = startsAtMs,
+                    onPick = {
+                        startsAtMs = it
+                        scheduleError = if (endsAtMs > 0L && endsAtMs <= it) {
+                            "موعد الانتهاء يجب أن يكون بعد موعد البداية."
+                        } else null
+                    },
+                    onClear = {
+                        startsAtMs = 0L
+                        scheduleError = null
+                    },
+                    testTag = "exam_editor_pick_start",
+                )
+                ExamSchedulePickerField(
+                    label = "موعد الانتهاء (اختياري)",
+                    epochMs = endsAtMs,
+                    onPick = {
+                        endsAtMs = it
+                        scheduleError = if (startsAtMs > 0L && it <= startsAtMs) {
+                            "موعد الانتهاء يجب أن يكون بعد موعد البداية."
+                        } else null
+                    },
+                    onClear = {
+                        endsAtMs = 0L
+                        scheduleError = null
+                    },
+                    testTag = "exam_editor_pick_end",
+                )
+                if (scheduleError != null) {
+                    Text(
+                        text = scheduleError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
                 HorizontalDivider()
                 Text("الأسئلة المضافة (${questions.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -1107,13 +1285,17 @@ fun ExamEditorDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isSaving && !isEncodingDraftImage && title.trim().length >= 2 && questions.isNotEmpty(),
+                enabled = !isSaving && !isEncodingDraftImage && title.trim().length >= 2 && questions.isNotEmpty() && scheduleError == null,
                 onClick = {
-                    val approxImageChars = questions.sumOf { q ->
+                    if (startsAtMs > 0L && endsAtMs > 0L && endsAtMs <= startsAtMs) {
+                        scheduleError = "موعد الانتهاء يجب أن يكون بعد موعد البداية."
+                        return@Button
+                    }
+                    val approxImageChars = coverBase64.length + questions.sumOf { q ->
                         q.imageBase64.length + q.optionImages.sumOf { it.length }
                     }
-                    if (approxImageChars > 780_000) {
-                        saveSizeWarning = "مجموع حجم الصور في الامتحان كبير جداً للحفظ السحابي. قلّل عدد الصور أو استبدلها بصور أصغر."
+                    if (approxImageChars > 820_000) {
+                        saveSizeWarning = "مجموع حجم الصور والغلاف في الامتحان كبير جداً للحفظ السحابي. قلّل عدد الصور أو استبدلها بصور أصغر."
                         return@Button
                     }
                     saveSizeWarning = null
@@ -1128,6 +1310,11 @@ fun ExamEditorDialog(
                         (passingText.toIntOrNull() ?: 50).coerceIn(1, 100),
                         allowRetake,
                         published,
+                        isClosed,
+                        accessCode.trim(),
+                        startsAtMs,
+                        endsAtMs,
+                        coverBase64,
                         questions.toList(),
                     )
                 },

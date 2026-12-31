@@ -98,6 +98,11 @@ class ExamViewModel(
         passingPercent: Int,
         allowRetake: Boolean,
         published: Boolean,
+        isClosed: Boolean = false,
+        accessCode: String = "",
+        startsAtMs: Long = 0L,
+        endsAtMs: Long = 0L,
+        coverBase64: String = "",
         questions: List<ExamQuestion>,
         authorName: String,
         onSaved: (String) -> Unit = {},
@@ -116,13 +121,18 @@ class ExamViewModel(
                 passingPercent = passingPercent,
                 allowRetake = allowRetake,
                 published = published,
+                isClosed = isClosed,
+                accessCode = accessCode,
+                startsAtMs = startsAtMs,
+                endsAtMs = endsAtMs,
+                coverBase64 = coverBase64,
                 questions = questions,
                 authorName = authorName,
             ).onSuccess { id ->
                 onNotify(if (examId.isNullOrBlank()) "تم إنشاء الامتحان ونشره بنجاح." else "تم حفظ تعديلات الامتحان.")
                 onSaved(id)
             }.onFailure { err ->
-                onNotify(friendlyArabicFirestoreError(err))
+                onNotify(err.localizedMessage?.takeIf { it.isNotBlank() && !it.contains("PERMISSION") } ?: friendlyArabicFirestoreError(err))
             }
             _isSaving.value = false
         }
@@ -140,6 +150,15 @@ class ExamViewModel(
         viewModelScope.launch {
             examRepository.togglePublished(exam.id, !exam.published)
                 .onSuccess { onNotify(if (!exam.published) "تم نشر الامتحان للطلاب." else "تم إخفاء الامتحان مؤقتاً.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun toggleClosed(exam: Exam) {
+        viewModelScope.launch {
+            val nextClosed = !exam.isClosed
+            examRepository.toggleClosed(exam.id, nextClosed)
+                .onSuccess { onNotify(if (nextClosed) "تم إغلاق الامتحان أمام الطلاب." else "تم فتح الامتحان للطلاب.") }
                 .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
         }
     }
@@ -227,6 +246,7 @@ class ExamViewModel(
                     elapsedSeconds = elapsedSeconds,
                     preGradedAiEssays = aiGrades,
                     essayImages = essayImages,
+                    isAdmin = isAdmin,
                 ).onSuccess { result ->
                     val msg = when (result.statusEnum) {
                         ExamGradingStatus.PENDING_REVIEW -> "تم تسليم الامتحان! الاختياري اتصحّح والمقالي بانتظار المراجعة."
@@ -236,7 +256,7 @@ class ExamViewModel(
                     onNotify(msg)
                     onSubmitted(result)
                 }.onFailure { err ->
-                    onNotify(friendlyArabicFirestoreError(err))
+                    onNotify(err.localizedMessage?.takeIf { it.isNotBlank() && !it.contains("PERMISSION") } ?: friendlyArabicFirestoreError(err))
                 }
             } catch (e: CancellationException) {
                 throw e

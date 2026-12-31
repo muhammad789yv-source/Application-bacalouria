@@ -113,6 +113,9 @@ service cloud.firestore {
         (!('ownerPinHash' in data) || (data.ownerPinHash is string && data.ownerPinHash.size() <= 128)) &&
         (!('ownerPinLength' in data) || (data.ownerPinLength is int && data.ownerPinLength >= 4 && data.ownerPinLength <= 6)) &&
         (!('ownerPinUpdatedAtMs' in data) || (data.ownerPinUpdatedAtMs is int && data.ownerPinUpdatedAtMs >= 0)) &&
+        (!('accountPhotoUrl' in data) || (data.accountPhotoUrl is string && data.accountPhotoUrl.size() <= 800 && (data.accountPhotoUrl.size() == 0 || data.accountPhotoUrl.matches('^https?://.+')))) &&
+        (!('adminPhotoBase64' in data) || (data.adminPhotoBase64 is string && data.adminPhotoBase64.size() <= 200000)) &&
+        (!('avatarSource' in data) || data.avatarSource in ['ACCOUNT', 'ADMIN']) &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -452,7 +455,12 @@ service cloud.firestore {
         data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 60 &&
         data.timeLimitMinutes is int && data.timeLimitMinutes >= 1 && data.timeLimitMinutes <= 240 &&
         data.passingPercent is int && data.passingPercent >= 1 && data.passingPercent <= 100 &&
-        data.totalPoints is int && data.totalPoints >= 1 && data.totalPoints <= 6000;
+        data.totalPoints is int && data.totalPoints >= 1 && data.totalPoints <= 6000 &&
+        (!('isClosed' in data) || data.isClosed is bool) &&
+        (!('accessCode' in data) || (data.accessCode is string && data.accessCode.size() <= 32)) &&
+        (!('startsAtMs' in data) || (data.startsAtMs is int && data.startsAtMs >= 0)) &&
+        (!('endsAtMs' in data) || (data.endsAtMs is int && data.endsAtMs >= 0)) &&
+        (!('coverBase64' in data) || (data.coverBase64 is string && data.coverBase64.size() <= 320000));
     }
 
     function isValidExamScoreBreakdown(d) {
@@ -488,7 +496,7 @@ service cloud.firestore {
         isValidId(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'governorate', 'academicYear', 'address', 'phoneNumber', 'preferredDarkMode', 'accountStatus', 'role', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'accountPhotoUrl', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'governorate', 'academicYear', 'address', 'phoneNumber', 'preferredDarkMode', 'accountStatus', 'role', 'createdAt', 'updatedAt']) &&
         (!('accountStatus' in incoming()) || incoming().accountStatus == 'ACTIVE') &&
         (!('role' in incoming()) || incoming().role == 'STUDENT' || (incoming().role == 'OWNER' && isPrimaryOwner()) || (incoming().role == 'MODERATOR' && isAdmin())) &&
         isValidUserProfile(incoming());
@@ -497,15 +505,15 @@ service cloud.firestore {
         isValidUserProfile(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt && (
-          // Profile owner can edit their own study & contact fields (never status/role/adminNote)
+          // Profile owner can edit their own study & contact fields (never status/role/adminNote/adminPhoto)
           (isOwner(userId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'governorate', 'academicYear', 'address', 'phoneNumber', 'preferredDarkMode', 'lastWatched', 'updatedAt'])) ||
-          // Admin / Owner can moderate account status and admin notes
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'accountPhotoUrl', 'studentTrack', 'dailyGoalMinutes', 'examDateEpochDays', 'streakDays', 'totalStudyMinutes', 'schoolName', 'governorate', 'academicYear', 'address', 'phoneNumber', 'preferredDarkMode', 'lastWatched', 'updatedAt'])) ||
+          // Admin / Owner can moderate account status, notes, and student avatar override
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'adminNote', 'adminPhotoBase64', 'avatarSource', 'updatedAt'])) ||
           // Primary owner can additionally assign/revoke roles and manage remote app security PIN reset/hash
           (isPrimaryOwner() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['email', 'accountStatus', 'role', 'adminNote', 'securityResetAtMs', 'ownerPinSalt', 'ownerPinHash', 'ownerPinLength', 'ownerPinUpdatedAtMs', 'updatedAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['email', 'accountStatus', 'role', 'adminNote', 'adminPhotoBase64', 'avatarSource', 'securityResetAtMs', 'ownerPinSalt', 'ownerPinHash', 'ownerPinLength', 'ownerPinUpdatedAtMs', 'updatedAt']))
         );
 
       allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(userId);
@@ -1997,6 +2005,7 @@ service cloud.firestore {
           isValidId(examId) && isValidId(subId) &&
           exists(/databases/$(database)/documents/exams/$(examId)) &&
           (get(/databases/$(database)/documents/exams/$(examId)).data.published == true || isAdmin()) &&
+          (isAdmin() || get(/databases/$(database)/documents/exams/$(examId)).data.get('isClosed', false) != true) &&
           incoming().examId == examId &&
           incoming().userId == request.auth.uid &&
           incoming().answers is list && incoming().answers.size() <= 60 &&
@@ -2046,6 +2055,7 @@ service cloud.firestore {
           incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
           isValidAuthorRoleForCaller(incoming().role) &&
           (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
+          (!('username' in incoming().diff(existing()).affectedKeys()) || existing().get('username', '') == '' || incoming().username == existing().username) &&
           (!('allowSearchByUsername' in incoming()) || incoming().allowSearchByUsername is bool) &&
           (!('allowDirectMessages' in incoming()) || incoming().allowDirectMessages is bool) &&
           (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
@@ -2131,7 +2141,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentTrack', 'kind', 'updatedAt']) &&
         incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80;
       allow delete: if isSignedIn() && isValidUsernameHandle(handle) &&
-        (existing().ownerUid == request.auth.uid || isAdmin());
+        (isAdmin() || (existing().ownerUid == request.auth.uid && existing().targetType == 'SPACE'));
     }
 
     match /user_blocks/{ownerUid}/blocked/{targetUid} {

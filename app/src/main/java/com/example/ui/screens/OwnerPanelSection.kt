@@ -50,10 +50,24 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import coil.compose.AsyncImage
+import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.encodeCompactExamImage
 import com.example.utils.AppSecurityManager
+import kotlinx.coroutines.launch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -150,6 +164,7 @@ fun OwnerPanelSection(
     onDeleteUserRecord: (userId: String) -> Unit,
     onResetUserTwoStep: (userId: String) -> Unit = {},
     onSetUserTwoStepPin: (userId: String, saltB64: String, hashB64: String, pinLength: Int, updatedAtMs: Long) -> Unit = { _, _, _, _, _ -> },
+    onUpdateUserAvatar: (userId: String, adminPhotoBase64: String?, useAdminPhoto: Boolean) -> Unit = { _, _, _ -> },
     onUpdateReportStatus: (reportId: String, status: String) -> Unit,
     onDeleteReport: (reportId: String) -> Unit,
     onDeleteReportedContent: (ForumReport) -> Unit,
@@ -718,6 +733,7 @@ fun OwnerPanelSection(
                         onDeleteUser = onDeleteUserRecord,
                         onResetUserTwoStep = onResetUserTwoStep,
                         onSetUserTwoStepPin = onSetUserTwoStepPin,
+                        onUpdateUserAvatar = onUpdateUserAvatar,
                     )
 
                     2 -> OwnerReportsManager(
@@ -828,13 +844,38 @@ private fun OwnerUsersManager(
     onDeleteUser: (String) -> Unit,
     onResetUserTwoStep: (String) -> Unit,
     onSetUserTwoStepPin: (String, String, String, Int, Long) -> Unit,
+    onUpdateUserAvatar: (String, String?, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf("ALL") }
     var noteTarget by remember { mutableStateOf<UserProfile?>(null) }
     var deleteTarget by remember { mutableStateOf<UserProfile?>(null) }
     var securityTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var avatarTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var avatarBusyUserId by remember { mutableStateOf<String?>(null) }
+    var pendingAvatarUserId by remember { mutableStateOf<String?>(null) }
+
+    val studentPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        val targetUid = pendingAvatarUserId
+        pendingAvatarUserId = null
+        if (uri == null || targetUid.isNullOrBlank()) return@rememberLauncherForActivityResult
+        avatarBusyUserId = targetUid
+        scope.launch {
+            encodeCompactExamImage(context, uri, maxDimension = 320, maxBytes = 40_000)
+                .onSuccess { b64 ->
+                    onUpdateUserAvatar(targetUid, b64, true)
+                    avatarTarget = null
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "تعذر تجهيز الصورة.", Toast.LENGTH_SHORT).show()
+                }
+            avatarBusyUserId = null
+        }
+    }
 
     when (allUsersState) {
         UiState.Loading -> Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -927,8 +968,37 @@ private fun OwnerUsersManager(
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    val studentAdminBmp = rememberDecodedBase64Bitmap(
+                                        if (user.useAdminPhoto) user.adminPhotoBase64 else null,
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surface),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        when {
+                                            studentAdminBmp != null -> Image(
+                                                bitmap = studentAdminBmp.asImageBitmap(),
+                                                contentDescription = "صورة ${user.displayName} من الإدارة",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(48.dp).clip(CircleShape),
+                                            )
+                                            !user.accountPhotoUrl.isNullOrBlank() -> AsyncImage(
+                                                model = user.accountPhotoUrl,
+                                                contentDescription = "صورة حساب ${user.displayName}",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(48.dp).clip(CircleShape),
+                                            )
+                                            else -> AuthorAvatarCircle(
+                                                name = user.displayName,
+                                                size = 44.dp,
+                                            )
+                                        }
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(user.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
@@ -1084,6 +1154,18 @@ private fun OwnerUsersManager(
 
                                 if (!isTargetPrimaryOwner) {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        item {
+                                            OutlinedButton(
+                                                onClick = { avatarTarget = user },
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("owner_user_avatar_${user.userId}"),
+                                            ) {
+                                                Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(if (user.useAdminPhoto) "صورة مخصصة" else "الصورة", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
                                         item {
                                             val muted = user.accountStatusEnum == AccountStatus.MUTED
                                             OutlinedButton(
@@ -1336,6 +1418,110 @@ private fun OwnerUsersManager(
             },
             dismissButton = {
                 TextButton(onClick = { securityTarget = null }) { Text("إغلاق") }
+            },
+        )
+    }
+    avatarTarget?.let { user ->
+        val adminBmp = rememberDecodedBase64Bitmap(user.adminPhotoBase64)
+        val isBusy = avatarBusyUserId == user.userId
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) avatarTarget = null },
+            title = { Text("صورة الطالب: ${user.displayName}", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            user.useAdminPhoto && adminBmp != null -> Image(
+                                bitmap = adminBmp.asImageBitmap(),
+                                contentDescription = "الصورة المخصصة الحالية",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(92.dp).clip(CircleShape),
+                            )
+                            !user.accountPhotoUrl.isNullOrBlank() -> AsyncImage(
+                                model = user.accountPhotoUrl,
+                                contentDescription = "صورة حساب الطالب",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(92.dp).clip(CircleShape),
+                            )
+                            else -> AuthorAvatarCircle(name = user.displayName, size = 84.dp)
+                        }
+                    }
+                    Text(
+                        text = if (user.useAdminPhoto) "المصدر الحالي: صورة معيّنة من الإدارة" else if (!user.accountPhotoUrl.isNullOrBlank()) "المصدر الحالي: صورة حساب Google" else "المصدر الحالي: الأحرف الأولى (لا توجد صورة حساب)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        enabled = !isBusy,
+                        onClick = {
+                            pendingAvatarUserId = user.userId
+                            studentPhotoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("owner_pick_student_photo_button"),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            Spacer(Modifier.width(8.dp))
+                            Text("جارٍ رفع الصورة...")
+                        } else {
+                            Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("رفع صورة من جهازي")
+                        }
+                    }
+                    if (user.useAdminPhoto) {
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                onUpdateUserAvatar(user.userId, user.adminPhotoBase64, false)
+                                avatarTarget = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("owner_revert_student_photo_button"),
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("التبديل لصورة حساب الطالب")
+                        }
+                    }
+                    if (!user.adminPhotoBase64.isNullOrBlank()) {
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = {
+                                onUpdateUserAvatar(user.userId, "", false)
+                                avatarTarget = null
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("حذف الصورة المخصصة نهائياً")
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(enabled = !isBusy, onClick = { avatarTarget = null }) { Text("إغلاق") }
             },
         )
     }

@@ -122,6 +122,9 @@ class AppRepository(
                 val ref = db.collection("users").document(uid)
                 val snap = ref.get().await()
                 val currentEmail = auth.currentUser?.email?.trim()?.take(120)
+                val currentPhotoUrl = auth.currentUser?.photoUrl?.toString()?.trim()
+                    ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                    ?.take(800)
                 val normalizedEmail = currentEmail?.lowercase()
                 val emailVerified = auth.currentUser?.isEmailVerified == true
                 val initialRole = when {
@@ -136,6 +139,7 @@ class AppRepository(
                         "userId" to uid,
                         "displayName" to safeName,
                         "email" to currentEmail?.ifBlank { null },
+                        "accountPhotoUrl" to currentPhotoUrl,
                         "studentTrack" to BaccalaureateDefaults.tracks.first(),
                         "dailyGoalMinutes" to 180L,
                         "examDateEpochDays" to targetExamEpochDay,
@@ -152,6 +156,9 @@ class AppRepository(
                     val updates = mutableMapOf<String, Any>()
                     if (!currentEmail.isNullOrBlank() && snap.getString("email").isNullOrBlank()) {
                         updates["email"] = currentEmail
+                    }
+                    if (!currentPhotoUrl.isNullOrBlank() && snap.getString("accountPhotoUrl") != currentPhotoUrl) {
+                        updates["accountPhotoUrl"] = currentPhotoUrl
                     }
                     if (emailVerified &&
                         normalizedEmail == BaccalaureateDefaults.PRIMARY_OWNER_EMAIL.lowercase() &&
@@ -928,6 +935,33 @@ class AppRepository(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     ),
                 )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStudentAvatarByAdmin(
+        targetUserId: String,
+        adminPhotoBase64: String?,
+        useAdminPhoto: Boolean,
+    ): Result<Unit> {
+        val path = "users/$targetUserId"
+        return try {
+            requireUserId()
+            val payload = mutableMapOf<String, Any>(
+                "avatarSource" to if (useAdminPhoto && !adminPhotoBase64.isNullOrBlank()) "ADMIN" else "ACCOUNT",
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (adminPhotoBase64 != null) {
+                payload["adminPhotoBase64"] = adminPhotoBase64.take(195_000)
+            }
+            db.collection("users").document(targetUserId)
+                .update(payload)
                 .await()
             Result.success(Unit)
         } catch (e: CancellationException) {

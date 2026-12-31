@@ -584,6 +584,25 @@ class MainViewModel(
         }
     }
 
+    fun updateStudentAvatarByAdmin(
+        targetUserId: String,
+        adminPhotoBase64: String?,
+        useAdminPhoto: Boolean,
+    ) {
+        val msg = when {
+            useAdminPhoto && !adminPhotoBase64.isNullOrBlank() -> "تم تحديث صورة الطالب بنجاح"
+            adminPhotoBase64 == "" -> "تم حذف الصورة المخصصة والرجوع لصورة الحساب"
+            else -> "تم التبديل إلى صورة حساب الطالب"
+        }
+        runMutation(msg) {
+            repository.updateStudentAvatarByAdmin(
+                targetUserId = targetUserId,
+                adminPhotoBase64 = adminPhotoBase64,
+                useAdminPhoto = useAdminPhoto,
+            )
+        }
+    }
+
     fun publishResource(
         subject: String,
         title: String,

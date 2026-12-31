@@ -139,8 +139,15 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.ui.text.input.KeyboardType
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import coil.compose.AsyncImage
 import com.example.utils.AppSecurityManager
 import com.example.utils.SecureLocalVault
 import com.example.utils.currentEpochDay
@@ -191,6 +198,7 @@ fun UserProfileScreen(
     ownedSpaces: List<SocialSpace> = emptyList(),
     paymentInstructions: String = SocialConstants.DEFAULT_PAYMENT_INFO,
     onSavePremiumStyle: (themeKey: String, statusEmoji: String) -> Unit = { _, _ -> },
+    onClaimUsername: (handle: String, onDone: (Boolean, String?) -> Unit) -> Unit = { _, _ -> },
     onSubmitVerification: (
         targetType: String,
         targetId: String,
@@ -268,6 +276,10 @@ fun UserProfileScreen(
             LocalAvatarStore.loadAvatarBitmap(context, avatarKey)
         }
     }
+    val adminAssignedBitmap = rememberDecodedBase64Bitmap(
+        if (profile?.useAdminPhoto == true) profile.adminPhotoBase64 else null,
+    )
+    val accountPhotoUrl = profile?.accountPhotoUrl?.takeIf { it.isNotBlank() }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -376,8 +388,16 @@ fun UserProfileScreen(
                                         .align(Alignment.Center),
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        if (avatarBitmap != null) {
-                                            Image(
+                                        when {
+                                            adminAssignedBitmap != null -> Image(
+                                                bitmap = adminAssignedBitmap.asImageBitmap(),
+                                                contentDescription = "صورة حسابك المعتمدة من الإدارة",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(CircleShape),
+                                            )
+                                            avatarBitmap != null -> Image(
                                                 bitmap = avatarBitmap!!.asImageBitmap(),
                                                 contentDescription = "صورة حسابك",
                                                 contentScale = ContentScale.Crop,
@@ -385,8 +405,15 @@ fun UserProfileScreen(
                                                     .fillMaxSize()
                                                     .clip(CircleShape),
                                             )
-                                        } else {
-                                            AuthorAvatarCircle(
+                                            accountPhotoUrl != null -> AsyncImage(
+                                                model = accountPhotoUrl,
+                                                contentDescription = "صورة حساب Google",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(CircleShape),
+                                            )
+                                            else -> AuthorAvatarCircle(
                                                 name = profile?.displayName ?: "طالب",
                                                 size = 66.dp,
                                             )
@@ -614,6 +641,210 @@ fun UserProfileScreen(
                         onSubmit = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
                             onSubmitVerification(targetType, targetId, targetName, plan, method, ref, receipt, notes)
                             showVerificationDialog = false
+                        },
+                    )
+                }
+            }
+
+            // One-Time Immutable @username Card for Private Chats (Telegram / WhatsApp style)
+            item(key = "username_once_card") {
+                val lockedHandle = myDirectory?.username.orEmpty().trim()
+                var handleDraft by remember { mutableStateOf("") }
+                var handleError by remember { mutableStateOf<String?>(null) }
+                var isClaiming by remember { mutableStateOf(false) }
+                var showConfirmLock by remember { mutableStateOf(false) }
+
+                val normalizedDraft = SocialConstants.normalizeUsername(handleDraft)
+                val isValidDraft = SocialConstants.isValidUsername(normalizedDraft)
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("profile_username_once_card"),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardBg),
+                    border = BorderStroke(
+                        width = if (lockedHandle.isNotBlank()) 1.2.dp else 1.dp,
+                        color = if (lockedHandle.isNotBlank()) Color(0xFF0284C7).copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF0284C7).copy(alpha = 0.14f),
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AlternateEmail,
+                                        contentDescription = null,
+                                        tint = Color(0xFF0284C7),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "اسم المستخدم للمراسلة الخاصة",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (lockedHandle.isNotBlank()) {
+                                        "مثبّت نهائياً — يمكن لأي صديق مراسلتك خاص عبره"
+                                    } else {
+                                        "يُعيَّن مرة واحدة فقط ولا يمكن تغييره لاحقاً"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (lockedHandle.isNotBlank()) Color(0xFF0284C7) else MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            if (lockedHandle.isNotBlank()) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = "مثبّت نهائياً",
+                                    tint = Color(0xFF0284C7),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+
+                        if (lockedHandle.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF0284C7).copy(alpha = 0.1f),
+                                border = BorderStroke(1.dp, Color(0xFF0284C7).copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "@$lockedHandle",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF0284C7),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("profile_locked_username_text"),
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("username", "@$lockedHandle"))
+                                            Toast.makeText(context, "تم نسخ @$lockedHandle", Toast.LENGTH_SHORT).show()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("profile_copy_username_button"),
+                                    ) {
+                                        Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("نسخ", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    androidx.compose.material3.IconButton(
+                                        onClick = {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    "ابحث عني وكلمني خاص على تطبيق بكالوريا باستخدام اسم المستخدم: @$lockedHandle",
+                                                )
+                                            }
+                                            runCatching {
+                                                context.startActivity(Intent.createChooser(shareIntent, "مشاركة اسم المستخدم"))
+                                            }
+                                        },
+                                    ) {
+                                        Icon(Icons.Filled.Share, contentDescription = "مشاركة اسم المستخدم", tint = Color(0xFF0284C7))
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = handleDraft,
+                                onValueChange = { raw ->
+                                    handleDraft = raw.take(25)
+                                    handleError = null
+                                },
+                                label = { Text("مثال: ahmed_bac2027") },
+                                prefix = { Text("@", fontWeight = FontWeight.Bold) },
+                                singleLine = true,
+                                isError = handleError != null || (normalizedDraft.isNotEmpty() && !isValidDraft),
+                                supportingText = {
+                                    Text(
+                                        text = when {
+                                            handleError != null -> handleError.orEmpty()
+                                            normalizedDraft.isNotEmpty() && !isValidDraft -> "يجب أن يبدأ بحرف إنجليزي (4–24 حرف أو رقم أو _)."
+                                            normalizedDraft.isNotEmpty() -> "سيُحفظ باسم: @$normalizedDraft"
+                                            else -> "حروف إنجليزية صغيرة وأرقام و _ فقط (4–24 حرفاً)."
+                                        },
+                                    )
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_username_input"),
+                            )
+                            Button(
+                                enabled = !isClaiming && isValidDraft,
+                                onClick = { showConfirmLock = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("profile_claim_username_button"),
+                            ) {
+                                Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isClaiming) "جارٍ التثبيت..." else "تثبيت اسم المستخدم نهائياً")
+                            }
+                        }
+                    }
+                }
+
+                if (showConfirmLock) {
+                    AlertDialog(
+                        onDismissRequest = { showConfirmLock = false },
+                        icon = { Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                        title = { Text("تأكيد تعيين اسم المستخدم", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Text(
+                                text = "تنبيه هام: يمكنك تعيين اسم المستخدم (@$normalizedDraft) مرة واحدة فقط ولن تتمكن من تغييره أو حذفه لاحقاً.\nهل أنت متأكد من المتابعة؟",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    showConfirmLock = false
+                                    isClaiming = true
+                                    handleError = null
+                                    onClaimUsername(normalizedDraft) { ok, err ->
+                                        isClaiming = false
+                                        if (ok) {
+                                            handleDraft = ""
+                                        } else {
+                                            handleError = err ?: "تعذر تثبيت اسم المستخدم، جرّب اسماً آخر."
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("profile_confirm_username_lock_button"),
+                            ) {
+                                Text("تأكيد نهائي")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showConfirmLock = false }) { Text("مراجعة") }
                         },
                     )
                 }
@@ -1442,6 +1673,20 @@ fun UserProfileScreen(
             title = { Text("صورة الحساب") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (profile?.useAdminPhoto == true) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "الإدارة قامت بتعيين صورة معتمدة لحسابك وتظهر حالياً في ملفك الشخصي.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
                     Text(
                         text = "اختر صورة شخصية من معرض صورك لتظهر داخل حسابك (تُحفظ بأمان على جهازك فقط بدون أذونات إضافية).",
                         style = MaterialTheme.typography.bodyMedium,
