@@ -94,10 +94,28 @@ import com.example.data.SocialSpace
 import com.example.data.SpaceInvite
 import com.example.data.SpaceMessage
 import com.example.data.UiState
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.example.data.PremiumThemePreset
+import com.example.data.SpamBotAppeal
 import com.example.data.UserBlock
 import com.example.data.UserRole
 import com.example.data.UsernameRecord
+import com.example.data.VerificationPlanOption
+import com.example.data.VerificationRequest
 import com.example.ui.components.AuthorAvatarCircle
+import com.example.ui.components.PremiumAnimatedGradientBox
+import com.example.ui.components.PremiumNameRow
+import com.example.ui.components.PremiumStylePickerDialog
+import com.example.ui.components.VerificationPaymentDialog
+import com.example.ui.components.VerifiedStarBadge
 import com.example.ui.components.formatArabicRelativeTime
 
 private val WhatsAppEmerald = Color(0xFF0F766E)
@@ -175,6 +193,30 @@ fun SocialHubTab(
     onRemoveFriendship: (requestId: String) -> Unit,
     onRetryAll: () -> Unit,
     onNotify: (String) -> Unit,
+    myVerificationRequestsState: UiState<List<VerificationRequest>> = UiState.Success(emptyList()),
+    allVerificationRequestsState: UiState<List<VerificationRequest>> = UiState.Success(emptyList()),
+    activeSpaceAppealsState: UiState<List<SpamBotAppeal>> = UiState.Success(emptyList()),
+    paymentInstructions: String = SocialConstants.DEFAULT_PAYMENT_INFO,
+    onSavePremiumStyle: (themeKey: String, statusEmoji: String) -> Unit = { _, _ -> },
+    onSubmitVerification: (
+        targetType: String,
+        targetId: String,
+        targetName: String,
+        plan: VerificationPlanOption,
+        paymentMethod: String,
+        transferReference: String,
+        receiptBase64: String?,
+        notes: String,
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onResolveVerification: (request: VerificationRequest, approve: Boolean) -> Unit = { _, _ -> },
+    onGrantManualVerification: (targetType: String, targetId: String, durationDays: Int, planLabel: String, emoji: String) -> Unit = { _, _, _, _, _ -> },
+    onRevokeVerification: (targetType: String, targetId: String, suspendSpace: Boolean) -> Unit = { _, _, _ -> },
+    onEnforceExpiredSpaces: (List<SocialSpace>) -> Unit = {},
+    onToggleSpamBot: (spaceId: String, enabled: Boolean) -> Unit = { _, _ -> },
+    onSendBotMessage: (SocialSpace, String) -> Unit = { _, _ -> },
+    onSubmitSpamBotAppeal: (SocialSpace, appealType: String, reason: String) -> Unit = { _, _, _ -> },
+    onResolveSpamBotAppeal: (SpamBotAppeal, SocialSpace?, approve: Boolean) -> Unit = { _, _, _ -> },
+    onRestoreAllBanned: (SocialSpace, List<SpamBotAppeal>) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -186,6 +228,10 @@ fun SocialHubTab(
     var joinInput by remember { mutableStateOf("") }
     var showAddFriendDialog by remember { mutableStateOf(false) }
     var showUsernamePrivacyDialog by remember { mutableStateOf(false) }
+    var showPremiumStyleDialog by remember { mutableStateOf(false) }
+    var showVerificationDialog by remember { mutableStateOf(false) }
+    var verifyInitialSpace by remember { mutableStateOf<SocialSpace?>(null) }
+    var showAdminVerifyQueue by remember { mutableStateOf(true) }
     var friendCodeInput by remember { mutableStateOf("") }
     var usernameSearchInput by remember { mutableStateOf("") }
     var directorySearch by remember { mutableStateOf("") }
@@ -242,6 +288,26 @@ fun SocialHubTab(
         else mySpaces.firstOrNull { it.id == activeSpaceId }
             ?: publicSpaces.firstOrNull { it.id == activeSpaceId }
             ?: allAdminSpaces.firstOrNull { it.id == activeSpaceId }
+    }
+    val ownedSpaces = remember(mySpaces, currentUserId) { mySpaces.filter { it.isOwner(currentUserId) } }
+    val allVerificationRequests = (allVerificationRequestsState as? UiState.Success)?.data.orEmpty()
+    val pendingVerificationCount = remember(allVerificationRequests) {
+        allVerificationRequests.count { it.status == SocialConstants.VERIFY_PENDING }
+    }
+    val activeSpaceAppeals = (activeSpaceAppealsState as? UiState.Success)?.data.orEmpty()
+    val isMeOwner = myRole == UserRole.OWNER
+    val isMeVerified = isMeOwner || (myDirectory?.isVerifiedActive() == true)
+    val myTheme = myDirectory?.effectiveTheme ?: PremiumThemePreset.ROYAL_GOLD
+    val myEmoji = myDirectory?.effectiveStatusEmoji.orEmpty().ifBlank { if (isMeOwner) "👑" else if (isMeVerified) "⭐" else "" }
+
+    LaunchedEffect(mySpaces, publicSpaces, allAdminSpaces) {
+        val uniqueSpaces = (mySpaces + publicSpaces + allAdminSpaces).distinctBy { it.id }
+        val expiredNeedingFlag = uniqueSpaces.filter {
+            it.isSubscriptionExpired() && (!it.suspended || !it.expiredSubscription || it.verified)
+        }
+        if (expiredNeedingFlag.isNotEmpty()) {
+            onEnforceExpiredSpaces(expiredNeedingFlag)
+        }
     }
 
     fun shareText(text: String, chooserTitle: String) {
@@ -302,17 +368,14 @@ fun SocialHubTab(
                 }
             }
 
-            // My @username & Friend Code Security Card
+            // My Telegram Premium / @username & Friend Code Security Card
             item(key = "my_identity_card") {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = WhatsAppEmerald.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, WhatsAppEmerald.copy(alpha = 0.28f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                val idCardContent: @Composable () -> Unit = {
+                    val onCardText = if (isMeVerified) Color.White else MaterialTheme.colorScheme.onSurface
+                    val onCardSubtle = if (isMeVerified) Color.White.copy(alpha = 0.86f) else WhatsAppEmerald
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -321,33 +384,37 @@ fun SocialHubTab(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .size(40.dp)
                                     .clip(CircleShape)
-                                    .background(WhatsAppEmerald.copy(alpha = 0.16f)),
+                                    .background(if (isMeVerified) Color.White.copy(alpha = 0.22f) else WhatsAppEmerald.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Filled.QrCode2, contentDescription = null, tint = WhatsAppEmerald, modifier = Modifier.size(20.dp))
+                                if (isMeVerified) {
+                                    VerifiedStarBadge(isOwner = isMeOwner, size = 22.dp, statusEmoji = "")
+                                } else {
+                                    Icon(Icons.Filled.QrCode2, contentDescription = null, tint = WhatsAppEmerald, modifier = Modifier.size(20.dp))
+                                }
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (myUsername.isNotBlank()) "معرّفك: @$myUsername" else "فعّل اليوزرنيم الخاص بك للأمان (@username)",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (myUsername.isNotBlank()) ChannelViolet else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                PremiumNameRow(
+                                    name = if (myUsername.isNotBlank()) "@$myUsername" else myName,
+                                    isOwner = isMeOwner,
+                                    isVerified = isMeVerified,
+                                    statusEmoji = myEmoji,
+                                    textColor = onCardText,
+                                    badgeSize = 15.dp,
                                 )
                                 Text(
-                                    text = "كود الصداقة: $myFriendCode • محظورين: ${blockedUsers.size}",
+                                    text = "كود: $myFriendCode • محظورين: ${blockedUsers.size}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = WhatsAppEmerald,
+                                    color = onCardSubtle,
                                 )
                             }
                             IconButton(
                                 onClick = { showUsernamePrivacyDialog = true },
                                 modifier = Modifier.testTag("open_username_privacy_btn"),
                             ) {
-                                Icon(Icons.Filled.Security, contentDescription = "اليوزرنيم والأمان والحظر", tint = ChannelViolet, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Filled.Security, contentDescription = "اليوزرنيم والأمان والحظر", tint = if (isMeVerified) Color.White else ChannelViolet, modifier = Modifier.size(20.dp))
                             }
                             IconButton(
                                 onClick = {
@@ -355,15 +422,63 @@ fun SocialHubTab(
                                     onNotify("تم النسخ!")
                                 },
                             ) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ المعرّف", tint = WhatsAppEmerald, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ المعرّف", tint = if (isMeVerified) Color.White else WhatsAppEmerald, modifier = Modifier.size(18.dp))
                             }
                             IconButton(
                                 onClick = { shareText(SocialConstants.friendShareText(myName, myFriendCode, myUsername), "مشاركة حسابك") },
                             ) {
-                                Icon(Icons.Filled.Share, contentDescription = "مشاركة حسابك", tint = WhatsAppEmerald, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.Share, contentDescription = "مشاركة حسابك", tint = if (isMeVerified) Color.White else WhatsAppEmerald, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                onClick = { showPremiumStyleDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isMeVerified) Color.White.copy(alpha = 0.2f) else ChannelViolet.copy(alpha = 0.12f),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = if (isMeVerified) Color(0xFFFDE047) else ChannelViolet, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("مظهر بريميوم", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold, color = if (isMeVerified) Color.White else ChannelViolet)
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    verifyInitialSpace = null
+                                    showVerificationDialog = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isMeVerified) Color(0xFF0284C7).copy(alpha = 0.85f) else Color(0xFF0284C7).copy(alpha = 0.12f),
+                                modifier = Modifier.weight(1f).height(48.dp),
+                            ) {
+                                Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.Verified, contentDescription = null, tint = if (isMeVerified) Color.White else Color(0xFF0284C7), modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("التوثيق والدفع", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold, color = if (isMeVerified) Color.White else Color(0xFF0284C7))
+                                }
                             }
                         }
                     }
+                }
+                if (isMeVerified) {
+                    PremiumAnimatedGradientBox(
+                        theme = myTheme,
+                        cornerRadius = 18.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                        content = idCardContent,
+                    )
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = WhatsAppEmerald.copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, WhatsAppEmerald.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth(),
+                        content = idCardContent,
+                    )
                 }
             }
 
@@ -399,6 +514,112 @@ fun SocialHubTab(
 
             // App Owner / Admin Super Management Tab
             if (subFilter == 5 && isAdmin) {
+                item(key = "admin_verify_queue_card") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFF0EA5E9).copy(alpha = 0.08f),
+                        border = BorderStroke(1.dp, Color(0xFF0284C7).copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Icon(Icons.Filled.Payments, contentDescription = null, tint = Color(0xFF0284C7))
+                                    Text(
+                                        text = "طلبات التوثيق والدفع ($pendingVerificationCount معلّق)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
+                                TextButton(onClick = { showAdminVerifyQueue = !showAdminVerifyQueue }) {
+                                    Text(if (showAdminVerifyQueue) "إخفاء" else "عرض")
+                                }
+                            }
+                            if (showAdminVerifyQueue) {
+                                if (allVerificationRequests.isEmpty()) {
+                                    Text("لا توجد طلبات توثيق أو دفع حالياً.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                } else {
+                                    allVerificationRequests.take(15).forEach { req ->
+                                        val receiptBmp = remember(req.receiptBase64) { decodeReceiptBitmap(req.receiptBase64) }
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                                                    Text(
+                                                        text = (if (req.targetType == SocialConstants.TARGET_SPACE) "قناة/جروب: " else "حساب: ") + req.targetName,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.Bold,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    Text(
+                                                        text = when (req.status) {
+                                                            SocialConstants.VERIFY_APPROVED -> "مقبول ✅"
+                                                            SocialConstants.VERIFY_REJECTED -> "مرفوض"
+                                                            else -> "معلّق"
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = when (req.status) {
+                                                            SocialConstants.VERIFY_APPROVED -> Color(0xFF059669)
+                                                            SocialConstants.VERIFY_REJECTED -> MaterialTheme.colorScheme.error
+                                                            else -> Color(0xFFD97706)
+                                                        },
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = "${req.planLabel} • ${req.amountEgp} ج.م • ${req.paymentMethod}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                )
+                                                Text(
+                                                    text = "مرجع التحويل: ${req.transferReference} • الطالب: ${req.requesterName}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                if (req.notes.isNotBlank()) {
+                                                    Text("ملاحظة: ${req.notes}", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                receiptBmp?.let { bmp ->
+                                                    Image(
+                                                        bitmap = bmp.asImageBitmap(),
+                                                        contentDescription = "صورة إيصال التحويل",
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(10.dp)),
+                                                    )
+                                                }
+                                                if (req.status == SocialConstants.VERIFY_PENDING) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Button(
+                                                            onClick = { onResolveVerification(req, true) },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                                                            modifier = Modifier.weight(1f).height(48.dp),
+                                                        ) {
+                                                            Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("قبول وتفعيل")
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = { onResolveVerification(req, false) },
+                                                            modifier = Modifier.weight(1f).height(48.dp),
+                                                        ) { Text("رفض", color = MaterialTheme.colorScheme.error) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "admin_spaces_header") {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -415,7 +636,7 @@ fun SocialHubTab(
                                 )
                             }
                             Text(
-                                text = "بصفتك المالك/المشرف يمكنك فتح، إيقاف، أو حذف أي قناة أو جروب على التطبيق نهائياً.",
+                                text = "بصفتك المالك/المشرف يمكنك فتح، توثيق، إيقاف، أو حذف أي قناة أو جروب على التطبيق نهائياً.",
                                 style = MaterialTheme.typography.bodySmall,
                             )
                             OutlinedTextField(
@@ -440,7 +661,8 @@ fun SocialHubTab(
                     }
                 } else {
                     items(filteredAdmin, key = { "adm_${it.id}" }) { space ->
-                        val accent = if (space.suspended) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelViolet else WhatsAppTeal
+                        val isExpired = space.isSubscriptionExpired()
+                        val accent = if (space.suspended || isExpired) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelViolet else WhatsAppTeal
                         Surface(
                             onClick = { onOpenSpace(space.id) },
                             shape = RoundedCornerShape(16.dp),
@@ -452,17 +674,39 @@ fun SocialHubTab(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Icon(if (space.isChannel) Icons.Filled.Campaign else Icons.Filled.Groups, contentDescription = null, tint = accent)
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = space.name + if (space.suspended) " (موقوف)" else "",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                        PremiumNameRow(
+                                            name = space.name + when {
+                                                isExpired -> " (منتهي)"
+                                                space.suspended -> " (موقوف)"
+                                                else -> ""
+                                            },
+                                            isVerified = space.isVerifiedActive(),
+                                            statusEmoji = if (space.isVerifiedActive()) space.verifiedEmoji else "",
+                                            badgeSize = 15.dp,
                                         )
                                         Text(
-                                            text = "المالك: ${space.ownerName} • ${space.memberCount} عضو" + if (space.username.isNotBlank()) " • @${space.username}" else "",
+                                            text = buildString {
+                                                append("المالك: ${space.ownerName} • ${space.memberCount} عضو")
+                                                if (space.isVerifiedActive() && space.remainingVerificationDays() > 0) {
+                                                    append(" • متبقي ${space.remainingVerificationDays()}ي")
+                                                }
+                                                if (space.username.isNotBlank()) append(" • @${space.username}")
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(onClick = {
+                                        if (space.isVerifiedActive()) {
+                                            onRevokeVerification(SocialConstants.TARGET_SPACE, space.id, false)
+                                        } else {
+                                            onGrantManualVerification(SocialConstants.TARGET_SPACE, space.id, 30, "توثيق مالك — شهر", "✅")
+                                        }
+                                    }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Verified,
+                                            contentDescription = if (space.isVerifiedActive()) "إلغاء التوثيق" else "توثيق 30 يوم",
+                                            tint = if (space.isVerifiedActive()) Color(0xFF0284C7) else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                     }
                                     IconButton(onClick = { onToggleSpaceSuspended(space.id, !space.suspended) }) {
@@ -883,6 +1127,48 @@ fun SocialHubTab(
                 )
             },
             onNotify = onNotify,
+            appeals = activeSpaceAppeals,
+            onToggleSpamBot = { enabled -> onToggleSpamBot(activeSpace.id, enabled) },
+            onSendBotMessage = { botText -> onSendBotMessage(activeSpace, botText) },
+            onSubmitSpamBotAppeal = { appealType, reason -> onSubmitSpamBotAppeal(activeSpace, appealType, reason) },
+            onResolveSpamBotAppeal = { appeal, approve -> onResolveSpamBotAppeal(appeal, activeSpace, approve) },
+            onRestoreAllBanned = { onRestoreAllBanned(activeSpace, activeSpaceAppeals) },
+            onRequestVerification = {
+                verifyInitialSpace = activeSpace
+                showVerificationDialog = true
+            },
+        )
+    }
+
+    if (showPremiumStyleDialog) {
+        PremiumStylePickerDialog(
+            currentThemeKey = myTheme.key,
+            currentEmoji = myEmoji,
+            canCustomize = isMeVerified,
+            onDismiss = { showPremiumStyleDialog = false },
+            onSave = { themeKey, emoji ->
+                onSavePremiumStyle(themeKey, emoji)
+                showPremiumStyleDialog = false
+            },
+            onOpenVerification = {
+                verifyInitialSpace = null
+                showVerificationDialog = true
+            },
+        )
+    }
+
+    if (showVerificationDialog) {
+        VerificationPaymentDialog(
+            currentUserId = currentUserId,
+            myName = myName,
+            ownedSpaces = ownedSpaces,
+            initialTargetSpace = verifyInitialSpace,
+            paymentInstructions = paymentInstructions,
+            onDismiss = { showVerificationDialog = false },
+            onSubmit = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
+                onSubmitVerification(targetType, targetId, targetName, plan, method, ref, receipt, notes)
+                showVerificationDialog = false
+            },
         )
     }
 
@@ -1280,12 +1566,13 @@ private fun SocialSpaceRowCard(
     onShareInvite: () -> Unit,
     onJoin: () -> Unit,
 ) {
-    val accent = if (space.suspended) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelViolet else WhatsAppTeal
+    val isExpired = space.isSubscriptionExpired()
+    val accent = if (space.suspended || isExpired) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelViolet else WhatsAppTeal
     Surface(
         onClick = onOpen,
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(if (space.isVerifiedActive()) 1.5.dp else 1.dp, if (space.isVerifiedActive()) Color(0xFF0284C7).copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().testTag("space_row_${space.id}"),
     ) {
         Row(
@@ -1309,10 +1596,21 @@ private fun SocialSpaceRowCard(
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(space.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    PremiumNameRow(
+                        name = space.name,
+                        isVerified = space.isVerifiedActive(),
+                        statusEmoji = if (space.isVerifiedActive()) space.verifiedEmoji else "",
+                        badgeSize = 15.dp,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     Surface(shape = RoundedCornerShape(6.dp), color = accent.copy(alpha = 0.14f)) {
                         Text(
-                            text = if (space.suspended) "موقوف" else if (space.isChannel) "قناة" else "جروب",
+                            text = when {
+                                isExpired -> "منتهي • محظور"
+                                space.suspended -> "موقوف"
+                                space.isChannel -> "قناة"
+                                else -> "جروب"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = accent,
                             fontWeight = FontWeight.Bold,
@@ -1334,6 +1632,9 @@ private fun SocialSpaceRowCard(
                 Text(
                     text = buildString {
                         append("${space.memberCount} عضو")
+                        if (space.isVerifiedActive() && space.remainingVerificationDays() > 0) {
+                            append(" • موثّق (${space.remainingVerificationDays()}ي)")
+                        }
                         if (space.username.isNotBlank()) append(" • @${space.username}")
                         else append(" • كود: ${space.inviteCode}")
                     },
@@ -1504,4 +1805,14 @@ private fun CreateSpaceDialog(
         },
         dismissButton = { OutlinedButton(onClick = onDismiss) { Text("إلغاء") } },
     )
+}
+
+private fun decodeReceiptBitmap(base64: String?): android.graphics.Bitmap? {
+    if (base64.isNullOrBlank()) return null
+    return try {
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    } catch (_: Exception) {
+        null
+    }
 }

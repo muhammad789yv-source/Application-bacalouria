@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
@@ -88,13 +89,17 @@ import com.example.data.DirectChat
 import com.example.data.DirectMessage
 import com.example.data.FileBlobRepository
 import com.example.data.MediaAttachment
+import com.example.data.PremiumThemePreset
 import com.example.data.SocialConstants
 import com.example.data.SocialSpace
 import com.example.data.SpaceMessage
+import com.example.data.SpamBotAppeal
 import com.example.data.UiState
 import com.example.ui.components.AuthorAvatarCircle
 import com.example.ui.components.ForumAttachmentControls
 import com.example.ui.components.ForumAttachmentViewer
+import com.example.ui.components.PremiumNameRow
+import com.example.ui.components.VerifiedStarBadge
 import com.example.ui.components.formatArabicRelativeTime
 import com.example.utils.VoiceNotePlayer
 import kotlinx.coroutines.delay
@@ -232,6 +237,8 @@ fun DirectChatOverlay(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = if (isMine) Arrangement.Start else Arrangement.End,
                                 ) {
+                                    val dmVerified = msg.senderVerified || msg.senderEmoji.isNotBlank()
+                                    val dmAccent = if (msg.senderTheme.isNotBlank()) Color(PremiumThemePreset.fromKey(msg.senderTheme).accentHex) else Color(0xFFFDE047)
                                     Surface(
                                         shape = RoundedCornerShape(
                                             topStart = 18.dp,
@@ -240,9 +247,20 @@ fun DirectChatOverlay(
                                             bottomEnd = if (isMine) 18.dp else 4.dp,
                                         ),
                                         color = if (isMine) SentBubbleColor else MaterialTheme.colorScheme.surfaceVariant,
+                                        border = if (dmVerified) BorderStroke(1.5.dp, dmAccent.copy(alpha = 0.75f)) else null,
                                         modifier = Modifier.widthIn(max = 310.dp),
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (dmVerified) {
+                                                PremiumNameRow(
+                                                    name = if (isMine) "أنت" else msg.senderName,
+                                                    isOwner = msg.senderEmoji == "👑",
+                                                    isVerified = msg.senderVerified,
+                                                    statusEmoji = msg.senderEmoji,
+                                                    textColor = if (isMine) Color.White else MaterialTheme.colorScheme.primary,
+                                                    badgeSize = 14.dp,
+                                                )
+                                            }
                                             if (!msg.replyToText.isNullOrBlank()) {
                                                 Surface(
                                                     shape = RoundedCornerShape(8.dp),
@@ -492,6 +510,13 @@ fun SocialSpaceChatOverlay(
     onReport: (targetType: String, targetId: String, parentSpaceId: String?, authorId: String, authorName: String, snippet: String, reason: String) -> Unit,
     onShareInvite: () -> Unit,
     onNotify: (String) -> Unit,
+    appeals: List<SpamBotAppeal> = emptyList(),
+    onToggleSpamBot: (Boolean) -> Unit = {},
+    onSendBotMessage: (String) -> Unit = {},
+    onSubmitSpamBotAppeal: (appealType: String, reason: String) -> Unit = { _, _ -> },
+    onResolveSpamBotAppeal: (appeal: SpamBotAppeal, approve: Boolean) -> Unit = { _, _ -> },
+    onRestoreAllBanned: () -> Unit = {},
+    onRequestVerification: () -> Unit = {},
 ) {
     Dialog(
         onDismissRequest = onBack,
@@ -512,6 +537,7 @@ fun SocialSpaceChatOverlay(
         var editingMessage by remember { mutableStateOf<SpaceMessage?>(null) }
         var reportingSpace by remember { mutableStateOf(false) }
         var reportingMessage by remember { mutableStateOf<SpaceMessage?>(null) }
+        var showSpamBotDialog by remember { mutableStateOf(false) }
         var slowRemainingSec by remember { mutableLongStateOf(0L) }
 
         val messages = (messagesState as? UiState.Success)?.data.orEmpty()
@@ -520,10 +546,37 @@ fun SocialSpaceChatOverlay(
         val isSpaceAdmin = space.isSpaceAdmin(currentUserId)
         val canManage = space.isOwner(currentUserId) || isAppAdmin
         val isBanned = space.isBanned(currentUserId) && !isAppAdmin
+        val isExpired = space.isSubscriptionExpired()
         val canPost = space.canPost(currentUserId, isAppAdmin)
-        val headerStart = if (space.suspended) MaterialTheme.colorScheme.error else if (space.isChannel) ChannelHeaderStart else ChatHeaderStart
-        val headerEnd = if (space.suspended) MaterialTheme.colorScheme.error.copy(alpha = 0.85f) else if (space.isChannel) ChannelHeaderEnd else ChatHeaderEnd
+        val headerStart = when {
+            space.suspended || isExpired -> MaterialTheme.colorScheme.error
+            space.isChannel -> ChannelHeaderStart
+            else -> ChatHeaderStart
+        }
+        val headerEnd = when {
+            space.suspended || isExpired -> MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+            space.isChannel -> ChannelHeaderEnd
+            else -> ChatHeaderEnd
+        }
         val listState = rememberLazyListState()
+
+        fun handleBotCommand(rawCmd: String) {
+            val cmd = rawCmd.trim().lowercase()
+            val response = when {
+                cmd.startsWith("/الاوامر") || cmd.startsWith("/سبام") || cmd == "/help" ->
+                    "أهلاً بك في بوت سبام 🤖\nالأوامر المتاحة:\n• /الاوامر — عرض قائمة الأوامر\n• /حسابي — فحص حالة حسابك والبلاغات\n• /البلاغات — ملخص الحظر وطلبات الاسترجاع\n• /استرجاع — خطوات فك الحظر واسترجاع الحساب\nكما يمكنك الضغط على أيقونة الروبوت بالأعلى لفتح لوحة البوت الكاملة!"
+                cmd.startsWith("/حسابي") ->
+                    "تقرير بوت سبام عن حسابك:\n• الحالة: ${if (isBanned) "محظور ⚠️" else "سليم ومفعّل ✅"}\n• الصلاحية: ${if (isAppAdmin) "إدارة التطبيق" else if (isSpaceAdmin) "مشرف المساحة" else "عضو"}\n• القناة/الجروب: ${if (isExpired) "اشتراك منتهي" else if (space.suspended) "موقوف مؤقتاً" else "نشط وآمن"}"
+                cmd.startsWith("/البلاغات") ->
+                    "ملخص الأمان من بوت سبام:\n• الحماية التلقائية: ${if (space.spamBotEnabled) "مفعّلة 🛡️" else "متوقفة"}\n• الحسابات المحظورة: ${space.bannedUids.size}\n• طلبات الاسترجاع المعلّقة: ${appeals.count { it.spaceId == space.id && it.status == SocialConstants.APPEAL_PENDING }}"
+                cmd.startsWith("/استرجاع") ->
+                    "لاسترجاع حساب محظور أو مراجعة بلاغ:\nافتح بوت سبام من أيقونة الروبوت بالأعلى → تبويب «استرجاع» وأرسل طلبك، أو يضغط المشرف «استرجاع حسابات الكل»."
+                else -> null
+            }
+            if (response != null) {
+                onSendBotMessage(response)
+            }
+        }
 
         LaunchedEffect(messages.size) {
             if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
@@ -561,18 +614,34 @@ fun SocialSpaceChatOverlay(
                     Icon(if (space.isChannel) Icons.Filled.Campaign else Icons.Filled.Groups, contentDescription = null, tint = Color.White)
                 }
                 Column(modifier = Modifier.weight(1f).clickable { showInfoSheet = true }) {
-                    Text(space.name, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    PremiumNameRow(
+                        name = space.name,
+                        isOwner = false,
+                        isVerified = space.isVerifiedActive(),
+                        statusEmoji = if (space.isVerifiedActive()) space.verifiedEmoji else "",
+                        textColor = Color.White,
+                        badgeSize = 16.dp,
+                    )
                     Text(
                         text = buildString {
                             append(if (space.isChannel) "قناة" else "جروب")
                             append(" • ${space.memberCount} عضو")
+                            if (space.isVerifiedActive() && space.remainingVerificationDays() > 0) {
+                                append(" • موثّق (${space.remainingVerificationDays()}ي)")
+                            }
                             if (space.username.isNotBlank()) append(" • @${space.username}")
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.86f),
+                        color = Color.White.copy(alpha = 0.88f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                IconButton(
+                    onClick = { showSpamBotDialog = true },
+                    modifier = Modifier.testTag("open_spam_bot_btn"),
+                ) {
+                    Icon(Icons.Filled.SmartToy, contentDescription = "بوت سبام", tint = Color.White)
                 }
                 IconButton(onClick = onShareInvite) {
                     Icon(Icons.Filled.Share, contentDescription = "مشاركة رابط الدعوة", tint = Color.White)
@@ -582,15 +651,33 @@ fun SocialSpaceChatOverlay(
                 }
             }
 
-            if (space.suspended) {
+            if (space.suspended || isExpired) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "تم إيقاف هذه المساحة مؤقتاً بواسطة إدارة التطبيق.",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = when {
+                                isExpired -> "انتهى اشتراك التوثيق وتم حظر المساحة تلقائياً لحين التجديد."
+                                space.suspendReason.isNotBlank() -> space.suspendReason
+                                else -> "تم إيقاف هذه المساحة مؤقتاً بواسطة إدارة التطبيق."
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (isExpired && canManage) {
+                            Button(
+                                onClick = onRequestVerification,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp),
+                            ) { Text("تجديد", fontWeight = FontWeight.Bold) }
+                        }
+                    }
                 }
             }
 
@@ -636,31 +723,62 @@ fun SocialSpaceChatOverlay(
                                 val liked = currentUserId in msg.likedBy
                                 var menuOpen by remember { mutableStateOf(false) }
                                 var showEmojiRow by remember { mutableStateOf(false) }
+                                val isBot = msg.isBotMessage || msg.messageType == SocialConstants.MSG_TYPE_BOT
+                                val isOwnerOrVerified = !isBot && (msg.isOwnerMessage || msg.senderVerified)
+                                val senderAccent = if (msg.senderTheme.isNotBlank()) Color(PremiumThemePreset.fromKey(msg.senderTheme).accentHex) else Color(0xFFF59E0B)
+                                val bubbleColor = when {
+                                    isBot -> Color(0xFF0EA5E9).copy(alpha = 0.12f)
+                                    isMine && !space.isChannel -> headerStart
+                                    else -> MaterialTheme.colorScheme.surface
+                                }
+                                val bubbleBorder = when {
+                                    isBot -> BorderStroke(1.5.dp, Color(0xFF0284C7).copy(alpha = 0.55f))
+                                    isOwnerOrVerified -> BorderStroke(1.8.dp, senderAccent.copy(alpha = 0.85f))
+                                    isMine && !space.isChannel -> null
+                                    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = if (isMine && !space.isChannel) Arrangement.Start else Arrangement.End,
+                                    horizontalArrangement = when {
+                                        isBot -> Arrangement.Center
+                                        isMine && !space.isChannel -> Arrangement.Start
+                                        else -> Arrangement.End
+                                    },
                                 ) {
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
-                                        color = if (isMine && !space.isChannel) headerStart else MaterialTheme.colorScheme.surface,
-                                        border = if (isMine && !space.isChannel) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.widthIn(max = if (space.isChannel) 370.dp else 310.dp),
+                                        color = bubbleColor,
+                                        border = bubbleBorder,
+                                        modifier = Modifier.widthIn(max = if (space.isChannel || isBot) 370.dp else 310.dp),
                                     ) {
-                                        val onBubbleColor = if (isMine && !space.isChannel) Color.White else MaterialTheme.colorScheme.onSurface
-                                        val subtleColor = if (isMine && !space.isChannel) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        val onBubbleColor = if (isMine && !space.isChannel && !isBot) Color.White else MaterialTheme.colorScheme.onSurface
+                                        val subtleColor = if (isMine && !space.isChannel && !isBot) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
                                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                Text(
-                                                    text = if (isMine) "أنت" else msg.senderName,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isMine && !space.isChannel) Color.White else headerStart,
-                                                )
+                                                if (isBot) {
+                                                    Icon(Icons.Filled.SmartToy, contentDescription = null, tint = Color(0xFF0284C7), modifier = Modifier.size(16.dp))
+                                                    Text(
+                                                        text = msg.botName.ifBlank { SocialConstants.BOT_NAME } + " 🤖",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = Color(0xFF0284C7),
+                                                    )
+                                                } else {
+                                                    PremiumNameRow(
+                                                        name = if (isMine) "أنت" else msg.senderName,
+                                                        isOwner = msg.isOwnerMessage,
+                                                        isVerified = msg.senderVerified,
+                                                        statusEmoji = msg.senderEmoji,
+                                                        textColor = if (isMine && !space.isChannel) Color.White else if (msg.isOwnerMessage) Color(0xFFD97706) else headerStart,
+                                                        badgeSize = 15.dp,
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                    )
+                                                }
                                                 if (msg.pinned) {
-                                                    Icon(Icons.Filled.PushPin, contentDescription = "مثبتة", tint = if (isMine && !space.isChannel) Color.White else headerStart, modifier = Modifier.size(13.dp))
+                                                    Icon(Icons.Filled.PushPin, contentDescription = "مثبتة", tint = if (isMine && !space.isChannel && !isBot) Color.White else headerStart, modifier = Modifier.size(13.dp))
                                                 }
                                                 Spacer(Modifier.weight(1f))
                                                 Box {
@@ -1006,7 +1124,16 @@ fun SocialSpaceChatOverlay(
                         Surface(
                             onClick = {
                                 if (canSendNow) {
-                                    onSend(draft, replyTarget, pendingAttachment)
+                                    val outgoingText = draft
+                                    onSend(outgoingText, replyTarget, pendingAttachment)
+                                    val trimmed = outgoingText.trim()
+                                    if (trimmed.startsWith("/")) {
+                                        handleBotCommand(trimmed)
+                                    } else if (space.spamBotEnabled) {
+                                        SocialConstants.analyzeSpamMessage(trimmed)?.let { warning ->
+                                            onSendBotMessage("تحذير من بوت سبام 🤖: $warning\nيرجى الالتزام بقواعد الجروب لتجنب الحظر.")
+                                        }
+                                    }
                                     draft = ""
                                     replyTarget = null
                                     pendingAttachment = null
@@ -1106,6 +1233,27 @@ fun SocialSpaceChatOverlay(
                     onReport("SPACE", space.id, space.id, space.ownerId, space.ownerName, space.name, reason)
                     reportingSpace = false
                 },
+            )
+        }
+
+        if (showSpamBotDialog) {
+            SpamBotDialog(
+                space = space,
+                currentUserId = currentUserId,
+                isSpaceAdmin = isSpaceAdmin,
+                isAppAdmin = isAppAdmin,
+                appeals = appeals,
+                onDismiss = { showSpamBotDialog = false },
+                onToggleBotEnabled = onToggleSpamBot,
+                onRunBotCommand = { cmd -> handleBotCommand(cmd) },
+                onSubmitAppeal = onSubmitSpamBotAppeal,
+                onResolveAppeal = onResolveSpamBotAppeal,
+                onRestoreAllBanned = {
+                    onRestoreAllBanned()
+                    showSpamBotDialog = false
+                },
+                onUnbanMember = onUnbanMember,
+                onCheckSpamText = SocialConstants::analyzeSpamMessage,
             )
         }
 

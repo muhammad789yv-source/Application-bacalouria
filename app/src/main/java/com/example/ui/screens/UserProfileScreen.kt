@@ -101,17 +101,27 @@ import com.example.BuildConfig
 import com.example.data.AccountStatus
 import com.example.data.BaccalaureateDefaults
 import com.example.data.BacklogLesson
+import com.example.data.DirectoryUser
 import com.example.data.LessonStatus
 import com.example.data.LiveAppConfig
+import com.example.data.PremiumThemePreset
 import com.example.data.ScheduleItem
+import com.example.data.SocialConstants
+import com.example.data.SocialSpace
 import com.example.data.StudySession
 import com.example.data.StudyStats
 import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.data.UserRole
+import com.example.data.VerificationPlanOption
 import com.example.ui.components.AuthorAvatarCircle
 import com.example.ui.components.DeveloperSponsorCard
+import com.example.ui.components.PremiumAnimatedGradientBox
+import com.example.ui.components.PremiumNameRow
+import com.example.ui.components.PremiumStylePickerDialog
 import com.example.ui.components.ProgressRing
+import com.example.ui.components.VerificationPaymentDialog
+import com.example.ui.components.VerifiedStarBadge
 import com.example.ui.theme.HeroAccentGlow
 import com.example.ui.theme.HeroGoldRing
 import com.example.ui.theme.HeroGradientEnd
@@ -177,6 +187,20 @@ fun UserProfileScreen(
     onShareReport: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onSignOut: () -> Unit,
+    myDirectory: DirectoryUser? = null,
+    ownedSpaces: List<SocialSpace> = emptyList(),
+    paymentInstructions: String = SocialConstants.DEFAULT_PAYMENT_INFO,
+    onSavePremiumStyle: (themeKey: String, statusEmoji: String) -> Unit = { _, _ -> },
+    onSubmitVerification: (
+        targetType: String,
+        targetId: String,
+        targetName: String,
+        plan: VerificationPlanOption,
+        paymentMethod: String,
+        transferReference: String,
+        receiptBase64: String?,
+        notes: String,
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
 ) {
     val profile = (profileState as? UiState.Success)?.data
     val lessons = (lessonsState as? UiState.Success)?.data.orEmpty()
@@ -218,6 +242,8 @@ fun UserProfileScreen(
     }
     var daysUntilExamText by remember(initialDaysLeft) { mutableStateOf(initialDaysLeft.toString()) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showPremiumStyleDialog by remember { mutableStateOf(false) }
+    var showVerificationDialog by remember { mutableStateOf(false) }
 
     val roleEnum = when {
         isPrimaryOwner -> UserRole.OWNER
@@ -225,6 +251,10 @@ fun UserProfileScreen(
         else -> profile?.roleEnum ?: UserRole.STUDENT
     }
     val statusEnum = profile?.accountStatusEnum ?: AccountStatus.ACTIVE
+    val isOwnerHero = isPrimaryOwner || roleEnum == UserRole.OWNER
+    val isVerifiedHero = isOwnerHero || (myDirectory?.isVerifiedActive() == true)
+    val activePremiumTheme = myDirectory?.effectiveTheme ?: PremiumThemePreset.ROYAL_GOLD
+    val activeStatusEmoji = myDirectory?.effectiveStatusEmoji.orEmpty().ifBlank { if (isOwnerHero) "👑" else if (isVerifiedHero) "⭐" else "" }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -272,31 +302,56 @@ fun UserProfileScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Crisp Royal Indigo Editorial Bento Hero Card
+            // Telegram Premium–Style Colorful Editorial Bento Hero Card
             item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(28.dp),
-                    shadowElevation = 6.dp,
-                    color = Color.Transparent,
-                ) {
+                val heroContent: @Composable () -> Unit = {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = if (isDarkMode) {
-                                        listOf(Color(0xFF1E1B4B), Color(0xFF312E81), Color(0xFF0F172A))
-                                    } else {
-                                        listOf(Color(0xFF1E1B4B), Color(0xFF3730A3), Color(0xFF0F766E))
-                                    },
-                                ),
+                            .then(
+                                if (!isVerifiedHero) {
+                                    Modifier.background(
+                                        Brush.linearGradient(
+                                            colors = if (isDarkMode) {
+                                                listOf(Color(0xFF1E1B4B), Color(0xFF312E81), Color(0xFF0F172A))
+                                            } else {
+                                                listOf(Color(0xFF1E1B4B), Color(0xFF3730A3), Color(0xFF0F766E))
+                                            },
+                                        ),
+                                    )
+                                } else {
+                                    Modifier
+                                },
                             )
                             .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
+                        if (isVerifiedHero) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White.copy(alpha = 0.2f),
+                                border = BorderStroke(1.dp, Color(activePremiumTheme.accentHex).copy(alpha = 0.7f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    VerifiedStarBadge(isOwner = isOwnerHero, size = 16.dp, statusEmoji = activeStatusEmoji)
+                                    Text(
+                                        text = when {
+                                            isOwnerHero -> "حساب المالك الرسمي • مميز بريميوم"
+                                            (myDirectory?.remainingVerificationDays() ?: 0) > 0 -> "حساب موثّق • متبقي ${myDirectory?.remainingVerificationDays()} يوم"
+                                            else -> "حساب موثّق ومميز"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -312,7 +367,10 @@ fun UserProfileScreen(
                                 Surface(
                                     shape = CircleShape,
                                     color = Color.White.copy(alpha = 0.14f),
-                                    border = BorderStroke(2.5.dp, HeroGoldRing),
+                                    border = BorderStroke(
+                                        width = if (isVerifiedHero) 3.dp else 2.5.dp,
+                                        color = if (isVerifiedHero) Color(activePremiumTheme.accentHex) else HeroGoldRing,
+                                    ),
                                     modifier = Modifier
                                         .size(76.dp)
                                         .align(Alignment.Center),
@@ -337,7 +395,7 @@ fun UserProfileScreen(
                                 }
                                 Surface(
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = if (isOwnerHero) Color(0xFFD97706) else MaterialTheme.colorScheme.primary,
                                     border = BorderStroke(2.dp, Color(0xFF1E1B4B)),
                                     modifier = Modifier
                                         .size(28.dp)
@@ -357,19 +415,19 @@ fun UserProfileScreen(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = profile?.displayName ?: "طالب بكالوريا",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                PremiumNameRow(
+                                    name = profile?.displayName ?: "طالب بكالوريا",
+                                    isOwner = isOwnerHero,
+                                    isVerified = isVerifiedHero,
+                                    statusEmoji = activeStatusEmoji,
+                                    textColor = Color.White,
+                                    badgeSize = 20.dp,
                                 )
                                 if (!userEmail.isNullOrBlank()) {
                                     Text(
                                         text = userEmail,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.80f),
+                                        color = Color.White.copy(alpha = 0.84f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -431,6 +489,47 @@ fun UserProfileScreen(
                             }
                         }
 
+                        // Premium Customization & Paid Verification quick buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                onClick = { showPremiumStyleDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("open_premium_style_btn"),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                ) {
+                                    Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = Color(0xFFFDE047), modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("مظهر بريميوم", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                }
+                            }
+                            Surface(
+                                onClick = { showVerificationDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF0284C7).copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("open_verification_payment_btn"),
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                ) {
+                                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("التوثيق والدفع", color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                }
+                            }
+                        }
+
                         // Integrated High-Contrast 3-Metric Strip
                         Surface(
                             shape = RoundedCornerShape(20.dp),
@@ -469,6 +568,54 @@ fun UserProfileScreen(
                             }
                         }
                     }
+                }
+
+                if (isVerifiedHero) {
+                    PremiumAnimatedGradientBox(
+                        theme = activePremiumTheme,
+                        cornerRadius = 28.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        content = heroContent,
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        shape = RoundedCornerShape(28.dp),
+                        shadowElevation = 6.dp,
+                        color = Color.Transparent,
+                        content = heroContent,
+                    )
+                }
+
+                if (showPremiumStyleDialog) {
+                    PremiumStylePickerDialog(
+                        currentThemeKey = activePremiumTheme.key,
+                        currentEmoji = activeStatusEmoji,
+                        canCustomize = isVerifiedHero,
+                        onDismiss = { showPremiumStyleDialog = false },
+                        onSave = { themeKey, emoji ->
+                            onSavePremiumStyle(themeKey, emoji)
+                            showPremiumStyleDialog = false
+                        },
+                        onOpenVerification = { showVerificationDialog = true },
+                    )
+                }
+                if (showVerificationDialog) {
+                    VerificationPaymentDialog(
+                        currentUserId = profile?.userId.orEmpty(),
+                        myName = profile?.displayName ?: "طالب بكالوريا",
+                        ownedSpaces = ownedSpaces,
+                        paymentInstructions = paymentInstructions,
+                        onDismiss = { showVerificationDialog = false },
+                        onSubmit = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
+                            onSubmitVerification(targetType, targetId, targetName, plan, method, ref, receipt, notes)
+                            showVerificationDialog = false
+                        },
+                    )
                 }
             }
 

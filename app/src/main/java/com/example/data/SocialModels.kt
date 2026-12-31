@@ -7,22 +7,96 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import java.security.SecureRandom
 
+enum class PremiumThemePreset(
+    val key: String,
+    val labelAr: String,
+    val colorStartHex: Long,
+    val colorMidHex: Long,
+    val colorEndHex: Long,
+    val accentHex: Long,
+) {
+    ROYAL_GOLD(
+        key = "ROYAL_GOLD",
+        labelAr = "الملكي الذهبي",
+        colorStartHex = 0xFF78350F,
+        colorMidHex = 0xFFB45309,
+        colorEndHex = 0xFF4F46E5,
+        accentHex = 0xFFFDE047,
+    ),
+    NEON_VIOLET(
+        key = "NEON_VIOLET",
+        labelAr = "البنفسجي النيون",
+        colorStartHex = 0xFF3B0764,
+        colorMidHex = 0xFF7C3AED,
+        colorEndHex = 0xFFEC4899,
+        accentHex = 0xFFF0ABFC,
+    ),
+    OCEAN_EMERALD(
+        key = "OCEAN_EMERALD",
+        labelAr = "المحيط الزمردي",
+        colorStartHex = 0xFF064E3B,
+        colorMidHex = 0xFF0D9488,
+        colorEndHex = 0xFF2563EB,
+        accentHex = 0xFF6EE7B7,
+    ),
+    SUNSET_ROSE(
+        key = "SUNSET_ROSE",
+        labelAr = "الغروب الوردي",
+        colorStartHex = 0xFF881337,
+        colorMidHex = 0xFFE11D48,
+        colorEndHex = 0xFFF97316,
+        accentHex = 0xFFFDA4AF,
+    ),
+    CYBER_CYAN(
+        key = "CYBER_CYAN",
+        labelAr = "السماوي المتوهج",
+        colorStartHex = 0xFF0C4A6E,
+        colorMidHex = 0xFF0284C7,
+        colorEndHex = 0xFF6366F1,
+        accentHex = 0xFF7DD3FC,
+    );
+
+    companion object {
+        fun fromKey(key: String?): PremiumThemePreset =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: ROYAL_GOLD
+    }
+}
+
+data class VerificationPlanOption(
+    val id: String,
+    val targetType: String, // "USER" or "SPACE"
+    val labelAr: String,
+    val durationDays: Int,
+    val priceEgp: Int,
+    val highlight: String,
+)
+
 object SocialConstants {
     const val KIND_GROUP = "GROUP"
     const val KIND_CHANNEL = "CHANNEL"
     const val REQ_PENDING = "PENDING"
     const val REQ_ACCEPTED = "ACCEPTED"
     const val REQ_DECLINED = "DECLINED"
+    const val VERIFY_PENDING = "PENDING"
+    const val VERIFY_APPROVED = "APPROVED"
+    const val VERIFY_REJECTED = "REJECTED"
+    const val APPEAL_PENDING = "PENDING"
+    const val APPEAL_APPROVED = "APPROVED"
+    const val APPEAL_REJECTED = "REJECTED"
     const val TARGET_USER = "USER"
     const val TARGET_SPACE = "SPACE"
     const val MSG_TYPE_TEXT = "TEXT"
     const val MSG_TYPE_POLL = "POLL"
+    const val MSG_TYPE_BOT = "BOT"
+    const val BOT_NAME = "بوت سبام"
     const val INVITE_SCHEME = "baccalaureate"
     const val INVITE_HOST = "join"
     const val INVITE_WEB_PREFIX = "https://baccalaureate.app/join/"
     const val INVITE_DEEP_PREFIX = "baccalaureate://join/"
+    const val DEFAULT_PAYMENT_INFO = "فودافون كاش / إنستاباي — تواصل مع إدارة التطبيق لتأكيد رقم التحويل قبل الدفع."
 
     val REACTION_EMOJIS = listOf("👍", "❤️", "🔥", "😂", "👏", "🎉")
+    val STATUS_EMOJIS = listOf("👑", "⭐", "💎", "🔥", "🚀", "⚡", "🎓", "🏆", "✅", "💙")
     val SLOW_MODE_OPTIONS = listOf(0L, 10L, 30L, 60L)
     val REPORT_REASONS = listOf(
         "محتوى غير لائق أو مسيء",
@@ -31,6 +105,35 @@ object SocialConstants {
         "نشر روابط مشبوهة",
         "مخالفة قواعد المجتمع الدراسي",
     )
+
+    val VERIFICATION_PLANS = listOf(
+        VerificationPlanOption("user_30", TARGET_USER, "توثيق حساب — شهر", 30, 50, "شارة زرقاء + ثيمات ملونة + إيموجي حالة"),
+        VerificationPlanOption("user_90", TARGET_USER, "توثيق حساب — 3 شهور", 90, 120, "وفر 20% + أولوية في الدعم والظهور"),
+        VerificationPlanOption("user_365", TARGET_USER, "توثيق حساب — سنة كاملة", 365, 390, "شارة ذهبية مميزة طوال العام"),
+        VerificationPlanOption("space_30", TARGET_SPACE, "توثيق قناة/جروب — شهر", 30, 80, "شارة توثيق + حماية + أولوية البحث"),
+        VerificationPlanOption("space_90", TARGET_SPACE, "توثيق قناة/جروب — 3 شهور", 90, 200, "توفير + تجديد سهل قبل الانتهاء"),
+        VerificationPlanOption("space_365", TARGET_SPACE, "توثيق قناة/جروب — سنة كاملة", 365, 650, "توثيق دائم طوال السنة الدراسية"),
+    )
+
+    val PAYMENT_METHODS = listOf("فودافون كاش", "إنستاباي (InstaPay)", "أورانج كاش", "إتصالات كاش")
+
+    private val SPAM_KEYWORDS = listOf(
+        "bit.ly", "tinyurl", "t.me/joinchat", "اربح مال", "ربح فوري",
+        "اضغط هنا للربح", "تسريب الامتحان", "هكر حسابات", "شحن مجاني",
+        "free nitro", "crypto airdrop",
+    )
+
+    fun analyzeSpamMessage(text: String): String? {
+        val lower = text.trim().lowercase()
+        if (lower.isBlank()) return null
+        val matched = SPAM_KEYWORDS.firstOrNull { lower.contains(it) }
+        if (matched != null) return "تم رصد رابط أو عبارة سبام محتملة ($matched)."
+        val repeatedChars = Regex("(.)\\1{9,}").containsMatchIn(lower)
+        if (repeatedChars) return "تم رصد تكرار مفرط للأحرف (إزعاج)."
+        val linkCount = Regex("https?://").findAll(lower).count()
+        if (linkCount >= 3) return "تم رصد عدد كبير من الروابط داخل رسالة واحدة."
+        return null
+    }
 
     private val USERNAME_REGEX = Regex("^[a-z][a-z0-9_]{3,23}$")
     private const val CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -132,9 +235,23 @@ data class DirectoryUser(
     val allowSearchByUsername: Boolean = true,
     val allowDirectMessages: Boolean = true,
     val bio: String = "",
+    val verified: Boolean = false,
+    val verifiedUntilMs: Long = 0L,
+    val verifiedPlan: String = "",
+    val verifiedEmoji: String = "⭐",
+    val premiumTheme: String = PremiumThemePreset.ROYAL_GOLD.key,
+    val statusEmoji: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     val roleEnum: UserRole get() = UserRole.fromRaw(role)
+    val isOwnerAccount: Boolean get() = roleEnum == UserRole.OWNER
+    fun isVerifiedActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        isOwnerAccount || (verified && (verifiedUntilMs == 0L || verifiedUntilMs > nowMs))
+    fun remainingVerificationDays(nowMs: Long = System.currentTimeMillis()): Int =
+        if (verifiedUntilMs <= nowMs) 0 else ((verifiedUntilMs - nowMs) / 86_400_000L).toInt().coerceAtLeast(1)
+    val effectiveTheme: PremiumThemePreset get() = PremiumThemePreset.fromKey(premiumTheme)
+    val effectiveStatusEmoji: String
+        get() = statusEmoji.ifBlank { if (isOwnerAccount) "👑" else if (verified) "⭐" else "" }
 }
 
 @Keep
@@ -236,6 +353,9 @@ data class DirectMessage(
     val attachmentBlobId: String? = null,
     val attachmentSizeBytes: Long = 0L,
     val attachmentDurationSec: Long = 0L,
+    val senderVerified: Boolean = false,
+    val senderEmoji: String = "",
+    val senderTheme: String = "",
     val edited: Boolean = false,
     val forwardedFromName: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -270,6 +390,13 @@ data class SocialSpace(
     val onlyAdminsPost: Boolean = false,
     val slowModeSeconds: Long = 0L,
     val suspended: Boolean = false,
+    val suspendReason: String = "",
+    val verified: Boolean = false,
+    val verifiedUntilMs: Long = 0L,
+    val verifiedPlan: String = "",
+    val verifiedEmoji: String = "✅",
+    val expiredSubscription: Boolean = false,
+    val spamBotEnabled: Boolean = true,
     val adminUids: List<String> = emptyList(),
     val memberUids: List<String> = emptyList(),
     val bannedUids: List<String> = emptyList(),
@@ -287,11 +414,17 @@ data class SocialSpace(
     fun isSpaceAdmin(uid: String): Boolean = ownerId == uid || uid in adminUids
     fun isMember(uid: String): Boolean = ownerId == uid || uid in memberUids
     fun isBanned(uid: String): Boolean = uid in bannedUids
+    fun isVerifiedActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        verified && !expiredSubscription && (verifiedUntilMs == 0L || verifiedUntilMs > nowMs)
+    fun isSubscriptionExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiredSubscription || (verifiedUntilMs > 0L && verifiedUntilMs <= nowMs)
+    fun remainingVerificationDays(nowMs: Long = System.currentTimeMillis()): Int =
+        if (verifiedUntilMs <= nowMs) 0 else ((verifiedUntilMs - nowMs) / 86_400_000L).toInt().coerceAtLeast(1)
     fun memberDisplayName(uid: String): String =
         memberNames[uid]?.takeIf { it.isNotBlank() }
             ?: if (uid == ownerId) ownerName.ifBlank { "المالك" } else "عضو (${uid.take(5)})"
-    fun canPost(uid: String, isAppAdmin: Boolean): Boolean =
-        isAppAdmin || (!suspended && !isBanned(uid) && (isSpaceAdmin(uid) || (!onlyAdminsPost && isMember(uid))))
+    fun canPost(uid: String, isAppAdmin: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean =
+        isAppAdmin || (!suspended && !isSubscriptionExpired(nowMs) && !isBanned(uid) && (isSpaceAdmin(uid) || (!onlyAdminsPost && isMember(uid))))
 }
 
 @Keep
@@ -337,6 +470,11 @@ data class SpaceMessage(
     val pollOptions: List<String> = emptyList(),
     val pollVotes: Map<String, Long> = emptyMap(),
     val reactions: Map<String, List<String>> = emptyMap(),
+    val isBotMessage: Boolean = false,
+    val botName: String = "",
+    val senderVerified: Boolean = false,
+    val senderEmoji: String = "",
+    val senderTheme: String = "",
     val pinned: Boolean = false,
     val edited: Boolean = false,
     val viewCount: Long = 0L,
@@ -346,6 +484,7 @@ data class SpaceMessage(
 ) {
     val senderRoleEnum: UserRole get() = UserRole.fromRaw(senderRole)
     val isPoll: Boolean get() = messageType == SocialConstants.MSG_TYPE_POLL && pollOptions.size >= 2
+    val isOwnerMessage: Boolean get() = !isBotMessage && senderRoleEnum == UserRole.OWNER
     val attachment: MediaAttachment
         get() = MediaAttachment(
             type = attachmentType,
@@ -358,3 +497,42 @@ data class SpaceMessage(
             durationSec = attachmentDurationSec,
         )
 }
+
+@Keep
+@IgnoreExtraProperties
+data class VerificationRequest(
+    @DocumentId val id: String = "",
+    val requesterUid: String = "",
+    val requesterName: String = "",
+    val targetType: String = SocialConstants.TARGET_USER, // USER or SPACE
+    val targetId: String = "",
+    val targetName: String = "",
+    val planId: String = "",
+    val planLabel: String = "",
+    val durationDays: Int = 30,
+    val amountEgp: Int = 50,
+    val paymentMethod: String = "",
+    val transferReference: String = "",
+    val receiptBase64: String? = null,
+    val notes: String = "",
+    val status: String = SocialConstants.VERIFY_PENDING,
+    val adminNote: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SpamBotAppeal(
+    @DocumentId val id: String = "",
+    val spaceId: String = "",
+    val spaceName: String = "",
+    val requesterUid: String = "",
+    val requesterName: String = "",
+    val appealType: String = "UNBAN", // UNBAN, UNSUSPEND, ACCOUNT_RESTORE
+    val reason: String = "",
+    val status: String = SocialConstants.APPEAL_PENDING,
+    val resolvedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)

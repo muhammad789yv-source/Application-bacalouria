@@ -2014,34 +2014,97 @@ service cloud.firestore {
       }
     }
 
-    // --- Telegram-Style Social System: Directory, @Usernames, Blocks, Friends, DMs, Groups & Channels ---
+    // --- Telegram-Style Social System: Directory, Premium, Verification, Spam Bot, @Usernames, Blocks, DMs, Groups & Channels ---
     match /user_directory/{userId} {
       allow get, list: if isSignedIn();
       allow create: if isOwner(userId) && isValidId(userId) &&
         incoming().userId == request.auth.uid &&
         incoming().keys().hasAll(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'username', 'allowSearchByUsername', 'allowDirectMessages', 'bio', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'studentTrack', 'role', 'friendCode', 'username', 'allowSearchByUsername', 'allowDirectMessages', 'bio', 'verified', 'verifiedUntilMs', 'verifiedPlan', 'verifiedEmoji', 'premiumTheme', 'statusEmoji', 'updatedAt']) &&
         incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
         incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
         isValidAuthorRoleForCaller(incoming().role) &&
         incoming().friendCode is string && incoming().friendCode.size() >= 6 && incoming().friendCode.size() <= 16 &&
+        (!('verified' in incoming()) || incoming().verified == false || isAdmin()) &&
+        (!('verifiedUntilMs' in incoming()) || incoming().verifiedUntilMs == 0 || isAdmin()) &&
         (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
         (!('allowSearchByUsername' in incoming()) || incoming().allowSearchByUsername is bool) &&
         (!('allowDirectMessages' in incoming()) || incoming().allowDirectMessages is bool) &&
         (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
-      allow update: if isOwner(userId) && isValidId(userId) &&
-        incoming().userId == existing().userId &&
-        incoming().friendCode == existing().friendCode &&
-        incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
-        incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
-        isValidAuthorRoleForCaller(incoming().role) &&
-        (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
-        (!('allowSearchByUsername' in incoming()) || incoming().allowSearchByUsername is bool) &&
-        (!('allowDirectMessages' in incoming()) || incoming().allowDirectMessages is bool) &&
-        (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
-        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isValidId(userId) && (
+        // App admin can grant/renew/revoke verification & premium badges on any account
+        (isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'verifiedUntilMs', 'verifiedPlan', 'verifiedEmoji', 'premiumTheme', 'statusEmoji', 'updatedAt']) &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time) ||
+        // Profile owner updates own safe fields (never self-granting verified/verifiedUntilMs/verifiedPlan)
+        (isOwner(userId) &&
+          incoming().userId == existing().userId &&
+          incoming().friendCode == existing().friendCode &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'studentTrack', 'role', 'username', 'allowSearchByUsername', 'allowDirectMessages', 'bio', 'premiumTheme', 'statusEmoji', 'updatedAt']) &&
+          incoming().displayName is string && incoming().displayName.size() >= 1 && incoming().displayName.size() <= 80 &&
+          incoming().studentTrack is string && incoming().studentTrack.size() >= 1 && incoming().studentTrack.size() <= 40 &&
+          isValidAuthorRoleForCaller(incoming().role) &&
+          (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
+          (!('allowSearchByUsername' in incoming()) || incoming().allowSearchByUsername is bool) &&
+          (!('allowDirectMessages' in incoming()) || incoming().allowDirectMessages is bool) &&
+          (!('bio' in incoming()) || (incoming().bio is string && incoming().bio.size() <= 160)) &&
+          (!('premiumTheme' in incoming()) || (incoming().premiumTheme is string && incoming().premiumTheme.size() <= 30)) &&
+          (!('statusEmoji' in incoming()) || (incoming().statusEmoji is string && incoming().statusEmoji.size() <= 16)) &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)
+      );
       allow delete: if (isOwner(userId) || isPrimaryOwner()) && isValidId(userId);
+    }
+
+    match /verification_requests/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) &&
+        (resource.data.requesterUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (resource.data.requesterUid == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidId(reqId) &&
+        incoming().requesterUid == request.auth.uid &&
+        incoming().targetType in ['USER', 'SPACE'] &&
+        incoming().targetId is string && incoming().targetId.size() >= 1 && incoming().targetId.size() <= 128 &&
+        incoming().planId is string && incoming().planId.size() >= 2 && incoming().planId.size() <= 40 &&
+        incoming().durationDays is int && incoming().durationDays >= 1 && incoming().durationDays <= 730 &&
+        incoming().amountEgp is int && incoming().amountEgp >= 0 && incoming().amountEgp <= 50000 &&
+        incoming().paymentMethod is string && incoming().paymentMethod.size() >= 2 && incoming().paymentMethod.size() <= 60 &&
+        incoming().transferReference is string && incoming().transferReference.size() >= 3 && incoming().transferReference.size() <= 120 &&
+        (!('receiptBase64' in incoming()) || (incoming().receiptBase64 is string && incoming().receiptBase64.size() <= 520000)) &&
+        incoming().status == 'PENDING' &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isAdmin() && isValidId(reqId) &&
+        incoming().requesterUid == existing().requesterUid &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']) &&
+        incoming().status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isValidId(reqId) &&
+        (isAdmin() || (isSignedIn() && existing().requesterUid == request.auth.uid && existing().status == 'PENDING'));
+    }
+
+    match /spam_bot_appeals/{appealId} {
+      allow get: if isSignedIn() && isValidId(appealId) &&
+        (resource.data.requesterUid == request.auth.uid || isAdmin() ||
+          (resource.data.spaceId is string && resource.data.spaceId.size() >= 1 &&
+            exists(/databases/$(database)/documents/social_spaces/$(resource.data.spaceId)) &&
+            request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(resource.data.spaceId)).data.adminUids));
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(appealId) &&
+        incoming().requesterUid == request.auth.uid &&
+        incoming().appealType in ['UNBAN', 'UNSUSPEND', 'ACCOUNT_RESTORE'] &&
+        incoming().reason is string && incoming().reason.size() >= 3 && incoming().reason.size() <= 400 &&
+        incoming().status == 'PENDING' &&
+        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow update: if isSignedIn() && isValidId(appealId) &&
+        (isAdmin() || (existing().spaceId is string && existing().spaceId.size() >= 1 &&
+          exists(/databases/$(database)/documents/social_spaces/$(existing().spaceId)) &&
+          request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(existing().spaceId)).data.adminUids)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedByName', 'updatedAt']) &&
+        incoming().status in ['APPROVED', 'REJECTED'] &&
+        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+      allow delete: if isAdmin() && isValidId(appealId);
     }
 
     match /usernames/{handle} {
@@ -2190,6 +2253,8 @@ service cloud.firestore {
           (!('replyToName' in incoming()) || (incoming().replyToName is string && incoming().replyToName.size() <= 80)) &&
           (!('replyToText' in incoming()) || (incoming().replyToText is string && incoming().replyToText.size() <= 200)) &&
           (!('forwardedFromName' in incoming()) || (incoming().forwardedFromName is string && incoming().forwardedFromName.size() <= 80)) &&
+          (!('senderEmoji' in incoming()) || (incoming().senderEmoji is string && incoming().senderEmoji.size() <= 16)) &&
+          (!('senderTheme' in incoming()) || (incoming().senderTheme is string && incoming().senderTheme.size() <= 30)) &&
           (!('edited' in incoming()) || incoming().edited == false) &&
           incoming().createdAt is timestamp && incoming().createdAt <= request.time;
         allow update: if isSignedIn() && isValidId(chatId) && isValidId(msgId) &&
@@ -2225,6 +2290,10 @@ service cloud.firestore {
         (incoming().kind != 'CHANNEL' || incoming().onlyAdminsPost == true) &&
         (!('slowModeSeconds' in incoming()) || incoming().slowModeSeconds in [0, 10, 30, 60]) &&
         (!('suspended' in incoming()) || incoming().suspended == false) &&
+        (!('verified' in incoming()) || incoming().verified == false || isAdmin()) &&
+        (!('verifiedUntilMs' in incoming()) || incoming().verifiedUntilMs == 0 || isAdmin()) &&
+        (!('expiredSubscription' in incoming()) || incoming().expiredSubscription == false) &&
+        (!('spamBotEnabled' in incoming()) || incoming().spamBotEnabled is bool) &&
         (!('bannedUids' in incoming()) || (incoming().bannedUids is list && incoming().bannedUids.size() == 0)) &&
         (!('memberNames' in incoming()) || incoming().memberNames is map) &&
         incoming().adminUids is list && incoming().adminUids.size() == 1 && request.auth.uid in incoming().adminUids &&
@@ -2237,12 +2306,19 @@ service cloud.firestore {
         incoming().kind == existing().kind &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
-          // App admin super-control: suspend/unsuspend, manage everything
+          // App admin super-control: suspend/unsuspend, verify/unverify, manage everything
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'suspended', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt'])) ||
-          // Space owner updates settings, username, slow mode, invite code, promotes/demotes admins, kicks/bans
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'suspended', 'suspendReason', 'verified', 'verifiedUntilMs', 'verifiedPlan', 'verifiedEmoji', 'expiredSubscription', 'spamBotEnabled', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt'])) ||
+          // Automatic subscription expiry enforcement (anyone may flag a channel/group ONLY once its verifiedUntilMs has truly expired)
+          (existing().get('verifiedUntilMs', 0) > 0 &&
+            existing().get('verifiedUntilMs', 0) <= request.time.toMillis() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['suspended', 'suspendReason', 'verified', 'expiredSubscription', 'updatedAt']) &&
+            incoming().suspended == true &&
+            incoming().verified == false &&
+            incoming().expiredSubscription == true) ||
+          // Space owner updates settings, username, slow mode, spam bot, invite code, promotes/demotes admins, kicks/bans
           (existing().ownerId == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'spamBotEnabled', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt']) &&
             (existing().kind != 'CHANNEL' || incoming().onlyAdminsPost == true) &&
             existing().ownerId in incoming().adminUids &&
             existing().ownerId in incoming().memberUids &&
@@ -2251,15 +2327,17 @@ service cloud.firestore {
             (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
             (!('slowModeSeconds' in incoming()) || incoming().slowModeSeconds in [0, 10, 30, 60]) &&
             incoming().inviteCode is string && incoming().inviteCode.size() >= 5 && incoming().inviteCode.size() <= 16) ||
-          // Space admin can kick/ban/unban regular members (cannot remove or ban owner)
+          // Space admin can kick/ban/unban regular members & toggle spam bot (cannot remove or ban owner)
           (request.auth.uid in existing().adminUids &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'bannedUids', 'adminUids', 'memberCount', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'bannedUids', 'adminUids', 'memberCount', 'spamBotEnabled', 'updatedAt']) &&
             existing().ownerId in incoming().adminUids &&
             existing().ownerId in incoming().memberUids &&
             !(existing().ownerId in incoming().get('bannedUids', []))) ||
-          // Any active, non-banned member joining via invite or public space (adds only their own uid)
+          // Any active, non-banned member joining via invite or public space (blocked if expired or suspended)
           (isUserActiveForCommunity() &&
             existing().get('suspended', false) == false &&
+            existing().get('expiredSubscription', false) == false &&
+            (existing().get('verifiedUntilMs', 0) == 0 || existing().get('verifiedUntilMs', 0) > request.time.toMillis()) &&
             !(request.auth.uid in existing().get('bannedUids', [])) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'memberCount', 'updatedAt']) &&
             !(request.auth.uid in existing().memberUids) &&
@@ -2277,7 +2355,11 @@ service cloud.firestore {
             incoming().memberUids.size() + 1 == existing().memberUids.size()) ||
           // Member or admin updating last message preview after posting
           (isUserActiveForCommunity() &&
-            (isAdmin() || (existing().get('suspended', false) == false && !(request.auth.uid in existing().get('bannedUids', [])))) &&
+            (isAdmin() || (
+              existing().get('suspended', false) == false &&
+              existing().get('expiredSubscription', false) == false &&
+              (existing().get('verifiedUntilMs', 0) == 0 || existing().get('verifiedUntilMs', 0) > request.time.toMillis()) &&
+              !(request.auth.uid in existing().get('bannedUids', [])))) &&
             (request.auth.uid in existing().memberUids || isAdmin()) &&
             (!existing().onlyAdminsPost || request.auth.uid in existing().adminUids || isAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderName', 'lastMessageAt', 'updatedAt']) &&
@@ -2299,6 +2381,9 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/social_spaces/$(spaceId)) &&
           (isAdmin() || (
             get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('suspended', false) == false &&
+            get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('expiredSubscription', false) == false &&
+            (get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('verifiedUntilMs', 0) == 0 ||
+              get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('verifiedUntilMs', 0) > request.time.toMillis()) &&
             !(request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('bannedUids', []))
           )) &&
           incoming().spaceId == spaceId &&
@@ -2311,12 +2396,17 @@ service cloud.firestore {
           incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
           incoming().senderTrack is string && incoming().senderTrack.size() >= 1 && incoming().senderTrack.size() <= 40 &&
           incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
-          (!('messageType' in incoming()) || incoming().messageType in ['TEXT', 'POLL']) &&
+          (!('messageType' in incoming()) || incoming().messageType in ['TEXT', 'POLL', 'BOT']) &&
           isValidMediaAttachment(incoming()) &&
           (!('pollQuestion' in incoming()) || (incoming().pollQuestion is string && incoming().pollQuestion.size() <= 240)) &&
           (!('pollOptions' in incoming()) || (incoming().pollOptions is list && incoming().pollOptions.size() <= 6)) &&
           (!('pollVotes' in incoming()) || incoming().pollVotes is map) &&
           (!('reactions' in incoming()) || incoming().reactions is map) &&
+          (!('isBotMessage' in incoming()) || incoming().isBotMessage is bool) &&
+          (!('botName' in incoming()) || (incoming().botName is string && incoming().botName.size() <= 40)) &&
+          (!('senderVerified' in incoming()) || incoming().senderVerified is bool) &&
+          (!('senderEmoji' in incoming()) || (incoming().senderEmoji is string && incoming().senderEmoji.size() <= 16)) &&
+          (!('senderTheme' in incoming()) || (incoming().senderTheme is string && incoming().senderTheme.size() <= 30)) &&
           (!('edited' in incoming()) || incoming().edited == false) &&
           (!('viewCount' in incoming()) || (incoming().viewCount is int && incoming().viewCount <= 1)) &&
           (!('forwardedFromName' in incoming()) || (incoming().forwardedFromName is string && incoming().forwardedFromName.size() <= 80)) &&

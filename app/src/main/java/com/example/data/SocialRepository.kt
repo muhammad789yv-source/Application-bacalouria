@@ -94,19 +94,46 @@ class SocialRepository(
             val existingAllowDm = existing.getBoolean("allowDirectMessages") ?: true
             val effectiveBio = (bio ?: existing.getString("bio").orEmpty()).trim().take(160)
 
-            val payload = mapOf(
-                "userId" to uid,
-                "displayName" to cleanName,
-                "studentTrack" to cleanTrack,
-                "role" to role.name,
-                "friendCode" to effectiveCode,
-                "username" to existingUsername,
-                "allowSearchByUsername" to existingAllowSearch,
-                "allowDirectMessages" to existingAllowDm,
-                "bio" to effectiveBio,
-                "updatedAt" to FieldValue.serverTimestamp(),
-            )
-            dirRef.set(payload).await()
+            val existingVerified = existing.getBoolean("verified") ?: false
+            val existingVerifiedUntil = existing.getLong("verifiedUntilMs") ?: 0L
+            val existingVerifiedPlan = existing.getString("verifiedPlan").orEmpty()
+            val existingVerifiedEmoji = existing.getString("verifiedEmoji").orEmpty().ifBlank { if (role == UserRole.OWNER) "👑" else "⭐" }
+            val existingTheme = existing.getString("premiumTheme").orEmpty().ifBlank { PremiumThemePreset.ROYAL_GOLD.key }
+            val existingStatusEmoji = existing.getString("statusEmoji").orEmpty()
+
+            if (!existing.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "studentTrack" to cleanTrack,
+                    "role" to role.name,
+                    "friendCode" to effectiveCode,
+                    "username" to existingUsername,
+                    "allowSearchByUsername" to existingAllowSearch,
+                    "allowDirectMessages" to existingAllowDm,
+                    "bio" to effectiveBio,
+                    "verified" to (role == UserRole.OWNER),
+                    "verifiedUntilMs" to 0L,
+                    "verifiedPlan" to if (role == UserRole.OWNER) "OWNER_LIFETIME" else "",
+                    "verifiedEmoji" to existingVerifiedEmoji,
+                    "premiumTheme" to existingTheme,
+                    "statusEmoji" to existingStatusEmoji,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                dirRef.set(payload).await()
+            } else {
+                val updatePayload = mutableMapOf<String, Any>(
+                    "displayName" to cleanName,
+                    "studentTrack" to cleanTrack,
+                    "role" to role.name,
+                    "username" to existingUsername,
+                    "allowSearchByUsername" to existingAllowSearch,
+                    "allowDirectMessages" to existingAllowDm,
+                    "bio" to effectiveBio,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                dirRef.update(updatePayload).await()
+            }
 
             val codeRef = db.collection("friend_codes").document(effectiveCode)
             val codeSnap = codeRef.get().await()
@@ -141,6 +168,12 @@ class SocialRepository(
                     allowSearchByUsername = existingAllowSearch,
                     allowDirectMessages = existingAllowDm,
                     bio = effectiveBio,
+                    verified = existingVerified || role == UserRole.OWNER,
+                    verifiedUntilMs = existingVerifiedUntil,
+                    verifiedPlan = existingVerifiedPlan,
+                    verifiedEmoji = existingVerifiedEmoji,
+                    premiumTheme = existingTheme,
+                    statusEmoji = existingStatusEmoji,
                 ),
             )
         } catch (e: CancellationException) {
@@ -620,6 +653,9 @@ class SocialRepository(
         replyTo: DirectMessage? = null,
         attachment: MediaAttachment? = null,
         forwardedFromName: String? = null,
+        senderVerified: Boolean = false,
+        senderEmoji: String = "",
+        senderTheme: String = "",
     ): Result<Unit> {
         var path = "direct_chats/${chat.id}/messages"
         return try {
@@ -635,6 +671,9 @@ class SocialRepository(
                 "senderId" to uid,
                 "senderName" to senderName.trim().ifBlank { "طالب بكالوريا" }.take(80),
                 "text" to effectiveText,
+                "senderVerified" to senderVerified,
+                "senderEmoji" to senderEmoji.take(16),
+                "senderTheme" to senderTheme.take(30),
                 "edited" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
             )
@@ -1354,6 +1393,9 @@ class SocialRepository(
         replyTo: SpaceMessage? = null,
         attachment: MediaAttachment? = null,
         forwardedFromName: String? = null,
+        senderVerified: Boolean = false,
+        senderEmoji: String = "",
+        senderTheme: String = "",
     ): Result<Unit> {
         var path = "social_spaces/${space.id}/messages"
         return try {
@@ -1372,6 +1414,10 @@ class SocialRepository(
                 "senderRole" to senderRole.name,
                 "messageType" to SocialConstants.MSG_TYPE_TEXT,
                 "text" to effectiveText,
+                "isBotMessage" to false,
+                "senderVerified" to (senderVerified || senderRole == UserRole.OWNER),
+                "senderEmoji" to senderEmoji.take(16),
+                "senderTheme" to senderTheme.take(30),
                 "pinned" to false,
                 "edited" to false,
                 "viewCount" to 1L,
@@ -1587,6 +1633,479 @@ class SocialRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Telegram Premium Styling, Paid Verification & Auto-Expiry Enforcement ---
+
+    suspend fun updateMyPremiumStyle(themeKey: String, statusEmoji: String): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "user_directory/$uid"
+        return try {
+            val validTheme = PremiumThemePreset.fromKey(themeKey).key
+            db.collection("user_directory").document(uid).update(
+                mapOf(
+                    "premiumTheme" to validTheme,
+                    "statusEmoji" to statusEmoji.trim().take(16),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMyVerificationRequests(userId: String): Flow<List<VerificationRequest>> = flow {
+        val path = "verification_requests"
+        emitAll(
+            db.collection("verification_requests")
+                .whereEqualTo("requesterUid", userId)
+                .limit(50L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        VerificationRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, userId)
+                    throw error
+                },
+        )
+    }
+
+    fun observeAllVerificationRequests(userId: String): Flow<List<VerificationRequest>> = flow {
+        val path = "verification_requests"
+        emitAll(
+            db.collection("verification_requests")
+                .limit(150L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        VerificationRequest::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, userId)
+                    throw error
+                },
+        )
+    }
+
+    suspend fun submitVerificationRequest(
+        requesterName: String,
+        targetType: String,
+        targetId: String,
+        targetName: String,
+        plan: VerificationPlanOption,
+        paymentMethod: String,
+        transferReference: String,
+        receiptBase64: String?,
+        notes: String,
+    ): Result<Unit> {
+        var path = "verification_requests"
+        return try {
+            val uid = requireUserId()
+            val cleanRef = transferReference.trim().take(120)
+            require(cleanRef.length >= 3) { "أدخل رقم التحويل أو رقم العملية بشكل صحيح." }
+            val normalizedType = if (targetType == SocialConstants.TARGET_SPACE) {
+                SocialConstants.TARGET_SPACE
+            } else {
+                SocialConstants.TARGET_USER
+            }
+            val ref = db.collection("verification_requests").document()
+            path = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "requesterUid" to uid,
+                "requesterName" to requesterName.trim().ifBlank { "طالب بكالوريا" }.take(80),
+                "targetType" to normalizedType,
+                "targetId" to targetId.trim().take(128),
+                "targetName" to targetName.trim().ifBlank { "حساب" }.take(100),
+                "planId" to plan.id,
+                "planLabel" to plan.labelAr.take(100),
+                "durationDays" to plan.durationDays,
+                "amountEgp" to plan.priceEgp,
+                "paymentMethod" to paymentMethod.trim().take(60),
+                "transferReference" to cleanRef,
+                "notes" to notes.trim().take(240),
+                "status" to SocialConstants.VERIFY_PENDING,
+                "adminNote" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (!receiptBase64.isNullOrBlank() && receiptBase64.length <= 500_000) {
+                payload["receiptBase64"] = receiptBase64
+            }
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveVerificationRequest(
+        request: VerificationRequest,
+        approve: Boolean,
+        adminNote: String = "",
+    ): Result<Unit> {
+        val path = "verification_requests/${request.id}"
+        return try {
+            requireUserId()
+            val newStatus = if (approve) SocialConstants.VERIFY_APPROVED else SocialConstants.VERIFY_REJECTED
+            if (approve) {
+                grantManualVerification(
+                    targetType = request.targetType,
+                    targetId = request.targetId,
+                    durationDays = request.durationDays.coerceIn(1, 730),
+                    planLabel = request.planLabel.ifBlank { "${request.durationDays} يوم" },
+                    emoji = if (request.targetType == SocialConstants.TARGET_SPACE) "✅" else "⭐",
+                ).getOrThrow()
+            }
+            db.collection("verification_requests").document(request.id).update(
+                mapOf(
+                    "status" to newStatus,
+                    "adminNote" to adminNote.trim().take(200),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun grantManualVerification(
+        targetType: String,
+        targetId: String,
+        durationDays: Int,
+        planLabel: String = "توثيق مفعّل",
+        emoji: String = "⭐",
+    ): Result<Unit> {
+        val isSpace = targetType == SocialConstants.TARGET_SPACE
+        val path = if (isSpace) "social_spaces/$targetId" else "user_directory/$targetId"
+        return try {
+            requireUserId()
+            val now = System.currentTimeMillis()
+            val docRef = db.collection(if (isSpace) "social_spaces" else "user_directory").document(targetId)
+            val snap = docRef.get().await()
+            val existingUntil = snap.getLong("verifiedUntilMs") ?: 0L
+            val baseTime = if (existingUntil > now) existingUntil else now
+            val newUntil = baseTime + durationDays.coerceIn(1, 3650).toLong() * 86_400_000L
+
+            if (isSpace) {
+                docRef.update(
+                    mapOf(
+                        "verified" to true,
+                        "verifiedUntilMs" to newUntil,
+                        "verifiedPlan" to planLabel.take(60),
+                        "verifiedEmoji" to emoji.take(16),
+                        "expiredSubscription" to false,
+                        "suspended" to false,
+                        "suspendReason" to "",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "verified" to true,
+                        "verifiedUntilMs" to newUntil,
+                        "verifiedPlan" to planLabel.take(60),
+                        "verifiedEmoji" to emoji.take(16),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeVerification(targetType: String, targetId: String, suspendSpaceOnRevoke: Boolean = false): Result<Unit> {
+        val isSpace = targetType == SocialConstants.TARGET_SPACE
+        val path = if (isSpace) "social_spaces/$targetId" else "user_directory/$targetId"
+        return try {
+            requireUserId()
+            val docRef = db.collection(if (isSpace) "social_spaces" else "user_directory").document(targetId)
+            if (isSpace) {
+                val updates = mutableMapOf<String, Any>(
+                    "verified" to false,
+                    "verifiedUntilMs" to 0L,
+                    "verifiedPlan" to "",
+                    "expiredSubscription" to suspendSpaceOnRevoke,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (suspendSpaceOnRevoke) {
+                    updates["suspended"] = true
+                    updates["suspendReason"] = "تم إيقاف القناة/الجروب بعد إلغاء التوثيق."
+                }
+                docRef.update(updates).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "verified" to false,
+                        "verifiedUntilMs" to 0L,
+                        "verifiedPlan" to "",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun enforceExpiredSpaces(spaces: List<SocialSpace>) {
+        val now = System.currentTimeMillis()
+        spaces.forEach { space ->
+            if (space.verifiedUntilMs > 0L && space.verifiedUntilMs <= now && (!space.suspended || !space.expiredSubscription || space.verified)) {
+                runCatching {
+                    db.collection("social_spaces").document(space.id).update(
+                        mapOf(
+                            "suspended" to true,
+                            "suspendReason" to "انتهى اشتراك التوثيق تلقائياً — يرجى التجديد لإعادة التفعيل.",
+                            "verified" to false,
+                            "expiredSubscription" to true,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+        }
+    }
+
+    // --- «بوت سبام» (Spam Bot) Appeals, Restore All & Bot Announcements ---
+
+    fun observeSpaceAppeals(userId: String, spaceId: String): Flow<List<SpamBotAppeal>> = flow {
+        val path = "spam_bot_appeals"
+        emitAll(
+            db.collection("spam_bot_appeals")
+                .whereEqualTo("spaceId", spaceId)
+                .limit(100L)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        SpamBotAppeal::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    logStreamError(error, OperationType.LIST, path, userId)
+                    throw error
+                },
+        )
+    }
+
+    suspend fun submitSpamBotAppeal(
+        space: SocialSpace,
+        requesterName: String,
+        appealType: String,
+        reason: String,
+    ): Result<Unit> {
+        var path = "spam_bot_appeals"
+        return try {
+            val uid = requireUserId()
+            val cleanReason = reason.trim().take(400)
+            require(cleanReason.length >= 3) { "اشرح سبب طلب الاسترجاع." }
+            val safeType = if (appealType in listOf("UNBAN", "UNSUSPEND", "ACCOUNT_RESTORE")) appealType else "ACCOUNT_RESTORE"
+            val ref = db.collection("spam_bot_appeals").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "spaceId" to space.id,
+                    "spaceName" to space.name.take(80),
+                    "requesterUid" to uid,
+                    "requesterName" to requesterName.trim().ifBlank { "عضو" }.take(80),
+                    "appealType" to safeType,
+                    "reason" to cleanReason,
+                    "status" to SocialConstants.APPEAL_PENDING,
+                    "resolvedByName" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveSpamBotAppeal(
+        appeal: SpamBotAppeal,
+        space: SocialSpace?,
+        approve: Boolean,
+        resolverName: String,
+    ): Result<Unit> {
+        val path = "spam_bot_appeals/${appeal.id}"
+        return try {
+            requireUserId()
+            val status = if (approve) SocialConstants.APPEAL_APPROVED else SocialConstants.APPEAL_REJECTED
+            if (approve && space != null && appeal.requesterUid in space.bannedUids) {
+                unbanMemberFromSpace(space, appeal.requesterUid)
+            }
+            db.collection("spam_bot_appeals").document(appeal.id).update(
+                mapOf(
+                    "status" to status,
+                    "resolvedByName" to resolverName.trim().ifBlank { "مشرف" }.take(80),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restoreAllBannedAccounts(
+        space: SocialSpace,
+        pendingAppeals: List<SpamBotAppeal>,
+        resolverName: String,
+        senderTrack: String,
+        senderRole: UserRole,
+    ): Result<Int> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            val restoredCount = space.bannedUids.size
+            if (restoredCount > 0) {
+                db.collection("social_spaces").document(space.id).update(
+                    mapOf(
+                        "bannedUids" to emptyList<String>(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            pendingAppeals.filter { it.spaceId == space.id && it.status == SocialConstants.APPEAL_PENDING }.forEach { appeal ->
+                runCatching {
+                    db.collection("spam_bot_appeals").document(appeal.id).update(
+                        mapOf(
+                            "status" to SocialConstants.APPEAL_APPROVED,
+                            "resolvedByName" to resolverName.trim().ifBlank { "مشرف" }.take(80),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
+            sendSpaceBotMessage(
+                space = space,
+                senderName = resolverName,
+                senderTrack = senderTrack,
+                senderRole = senderRole,
+                botText = "تم تنفيذ أمر «استرجاع حسابات الكل» ✅\n• تم فك الحظر عن $restoredCount حساب.\n• تمت مراجعة والموافقة على طلبات الاسترجاع المعلّقة (${pendingAppeals.size}).\nيمكن للجميع الآن الانضمام والمشاركة من جديد باحترام لقواعد الجروب!",
+            )
+            Result.success(restoredCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSpaceSpamBot(spaceId: String, enabled: Boolean): Result<Unit> {
+        val path = "social_spaces/$spaceId"
+        return try {
+            requireUserId()
+            db.collection("social_spaces").document(spaceId).update(
+                mapOf(
+                    "spamBotEnabled" to enabled,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendSpaceBotMessage(
+        space: SocialSpace,
+        senderName: String,
+        senderTrack: String,
+        senderRole: UserRole,
+        botText: String,
+    ): Result<Unit> {
+        var path = "social_spaces/${space.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val cleanText = botText.trim().take(1200)
+            require(cleanText.isNotEmpty()) { "نص رسالة البوت فارغ." }
+            val msgRef = db.collection("social_spaces").document(space.id)
+                .collection("messages").document()
+            path = msgRef.path
+            val payload = mapOf(
+                "spaceId" to space.id,
+                "senderId" to uid,
+                "senderName" to senderName.trim().ifBlank { "عضو" }.take(80),
+                "senderTrack" to senderTrack.trim().ifBlank { "عام" }.take(40),
+                "senderRole" to senderRole.name,
+                "messageType" to SocialConstants.MSG_TYPE_BOT,
+                "isBotMessage" to true,
+                "botName" to SocialConstants.BOT_NAME,
+                "senderVerified" to true,
+                "senderEmoji" to "🤖",
+                "senderTheme" to PremiumThemePreset.CYBER_CYAN.key,
+                "text" to cleanText,
+                "attachmentType" to "NONE",
+                "attachmentSizeBytes" to 0L,
+                "attachmentDurationSec" to 0L,
+                "pinned" to false,
+                "edited" to false,
+                "viewCount" to 1L,
+                "likedBy" to emptyList<String>(),
+                "reactions" to emptyMap<String, List<String>>(),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            msgRef.set(payload).await()
+            runCatching {
+                db.collection("social_spaces").document(space.id).update(
+                    mapOf(
+                        "lastMessageText" to "🤖 ${cleanText.lineSequence().firstOrNull().orEmpty()}".take(200),
+                        "lastMessageSenderName" to SocialConstants.BOT_NAME,
+                        "lastMessageAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }

@@ -13,10 +13,13 @@ import com.example.data.SocialRepository
 import com.example.data.SocialSpace
 import com.example.data.SpaceInvite
 import com.example.data.SpaceMessage
+import com.example.data.SpamBotAppeal
 import com.example.data.UiState
 import com.example.data.UserBlock
 import com.example.data.UserRole
 import com.example.data.UsernameRecord
+import com.example.data.VerificationPlanOption
+import com.example.data.VerificationRequest
 import com.example.data.friendlyArabicFirestoreError
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -202,6 +205,53 @@ class SocialViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
 
+    val myVerificationRequestsState: StateFlow<UiState<List<VerificationRequest>>> =
+        _retryNonce
+            .flatMapLatest {
+                repository.observeMyVerificationRequests(currentUserId)
+                    .map<List<VerificationRequest>, UiState<List<VerificationRequest>>> { UiState.Success(it) }
+                    .catch { error ->
+                        val root = error.unwrapFirestoreOrRethrow()
+                        Log.w(TAG, "my verification requests error", root)
+                        emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                    }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+
+    val allVerificationRequestsState: StateFlow<UiState<List<VerificationRequest>>> =
+        combine(_isAdminAccess, _retryNonce) { isAdmin, _ -> isAdmin }
+            .flatMapLatest { isAdmin ->
+                if (!isAdmin) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    repository.observeAllVerificationRequests(currentUserId)
+                        .map<List<VerificationRequest>, UiState<List<VerificationRequest>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val root = error.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "all verification requests error", root)
+                            emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+
+    val activeSpaceAppealsState: StateFlow<UiState<List<SpamBotAppeal>>> =
+        combine(_activeSpaceId, _retryNonce) { id, _ -> id }
+            .flatMapLatest { spaceId ->
+                if (spaceId.isNullOrBlank()) {
+                    flowOf(UiState.Success(emptyList()))
+                } else {
+                    repository.observeSpaceAppeals(currentUserId, spaceId)
+                        .map<List<SpamBotAppeal>, UiState<List<SpamBotAppeal>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val root = error.unwrapFirestoreOrRethrow()
+                            Log.w(TAG, "space appeals error", root)
+                            emit(UiState.Error(friendlyArabicFirestoreError(root)))
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+
     private fun friendlyError(error: Throwable): String =
         error.localizedMessage?.takeIf { it.isNotBlank() && !it.contains("PERMISSION") }
             ?: friendlyArabicFirestoreError(error)
@@ -363,9 +413,21 @@ class SocialViewModel(
         replyTo: DirectMessage? = null,
         attachment: MediaAttachment? = null,
     ) {
+        val me = _myDirectory.value
+        val verified = me?.isVerifiedActive() == true
+        val emoji = me?.effectiveStatusEmoji.orEmpty()
+        val theme = if (verified) me?.premiumTheme.orEmpty() else ""
         viewModelScope.launch {
-            repository.sendDirectMessage(chat, senderName, text, replyTo, attachment)
-                .onFailure { onNotify(friendlyError(it)) }
+            repository.sendDirectMessage(
+                chat = chat,
+                senderName = senderName,
+                text = text,
+                replyTo = replyTo,
+                attachment = attachment,
+                senderVerified = verified,
+                senderEmoji = emoji,
+                senderTheme = theme,
+            ).onFailure { onNotify(friendlyError(it)) }
         }
     }
 
@@ -577,9 +639,23 @@ class SocialViewModel(
         replyTo: SpaceMessage? = null,
         attachment: MediaAttachment? = null,
     ) {
+        val me = _myDirectory.value
+        val isVerified = (me?.isVerifiedActive() == true) || senderRole == UserRole.OWNER
+        val emoji = me?.effectiveStatusEmoji.orEmpty().ifBlank { if (senderRole == UserRole.OWNER) "👑" else "" }
+        val theme = if (isVerified) me?.premiumTheme.orEmpty() else ""
         viewModelScope.launch {
-            repository.sendSpaceMessage(space, senderName, senderTrack, senderRole, text, replyTo, attachment)
-                .onFailure { onNotify(friendlyError(it)) }
+            repository.sendSpaceMessage(
+                space = space,
+                senderName = senderName,
+                senderTrack = senderTrack,
+                senderRole = senderRole,
+                text = text,
+                replyTo = replyTo,
+                attachment = attachment,
+                senderVerified = isVerified,
+                senderEmoji = emoji,
+                senderTheme = theme,
+            ).onFailure { onNotify(friendlyError(it)) }
         }
     }
 
@@ -648,6 +724,152 @@ class SocialViewModel(
         viewModelScope.launch {
             repository.deleteSpaceMessage(spaceId, messageId)
                 .onSuccess { onNotify("تم حذف الرسالة.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    // --- Telegram Premium Styling, Verification Payment & Auto-Expiry ---
+
+    fun updateMyPremiumStyle(themeKey: String, statusEmoji: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.updateMyPremiumStyle(themeKey, statusEmoji)
+                .onSuccess {
+                    _myDirectory.value = _myDirectory.value?.copy(
+                        premiumTheme = themeKey,
+                        statusEmoji = statusEmoji.trim().take(16),
+                    )
+                    onNotify("تم تحديث مظهر صفحتك المميز والإيموجي ✨")
+                }
+                .onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun submitVerificationRequest(
+        requesterName: String,
+        targetType: String,
+        targetId: String,
+        targetName: String,
+        plan: VerificationPlanOption,
+        paymentMethod: String,
+        transferReference: String,
+        receiptBase64: String?,
+        notes: String,
+        onSubmitted: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.submitVerificationRequest(
+                requesterName = requesterName,
+                targetType = targetType,
+                targetId = targetId,
+                targetName = targetName,
+                plan = plan,
+                paymentMethod = paymentMethod,
+                transferReference = transferReference,
+                receiptBase64 = receiptBase64,
+                notes = notes,
+            ).onSuccess {
+                onNotify("تم إرسال طلب التوثيق والدفع للمراجعة بنجاح ✅")
+                onSubmitted()
+            }.onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun resolveVerificationRequest(request: VerificationRequest, approve: Boolean, adminNote: String = "") {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.resolveVerificationRequest(request, approve, adminNote)
+                .onSuccess {
+                    onNotify(if (approve) "تم قبول طلب التوثيق وتفعيله بنجاح ✨" else "تم رفض طلب التوثيق.")
+                }
+                .onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun grantManualVerification(targetType: String, targetId: String, durationDays: Int, planLabel: String, emoji: String = "⭐") {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.grantManualVerification(targetType, targetId, durationDays, planLabel, emoji)
+                .onSuccess { onNotify("تم تفعيل/تجديد التوثيق لمدة $durationDays يوم ✨") }
+                .onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun revokeVerification(targetType: String, targetId: String, suspendSpaceOnRevoke: Boolean = false) {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.revokeVerification(targetType, targetId, suspendSpaceOnRevoke)
+                .onSuccess { onNotify("تم إلغاء التوثيق.") }
+                .onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun enforceExpiredSpaces(spaces: List<SocialSpace>) {
+        if (spaces.isEmpty()) return
+        viewModelScope.launch {
+            repository.enforceExpiredSpaces(spaces)
+        }
+    }
+
+    // --- «بوت سبام» (Spam Bot) Actions ---
+
+    fun submitSpamBotAppeal(space: SocialSpace, requesterName: String, appealType: String, reason: String) {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.submitSpamBotAppeal(space, requesterName, appealType, reason)
+                .onSuccess { onNotify("تم إرسال طلبك إلى بوت سبام والمشرفين ✅") }
+                .onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun resolveSpamBotAppeal(appeal: SpamBotAppeal, space: SocialSpace?, approve: Boolean, resolverName: String) {
+        viewModelScope.launch {
+            repository.resolveSpamBotAppeal(appeal, space, approve, resolverName)
+                .onSuccess { onNotify(if (approve) "تم استرجاع الحساب بنجاح ✅" else "تم رفض الطلب.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun restoreAllBannedAccounts(
+        space: SocialSpace,
+        pendingAppeals: List<SpamBotAppeal>,
+        resolverName: String,
+        senderTrack: String,
+        senderRole: UserRole,
+    ) {
+        viewModelScope.launch {
+            _busy.value = true
+            repository.restoreAllBannedAccounts(space, pendingAppeals, resolverName, senderTrack, senderRole)
+                .onSuccess { count -> onNotify("بوت سبام: تم استرجاع $count حساب محظور ومراجعة الطلبات ✅") }
+                .onFailure { onNotify(friendlyError(it)) }
+            _busy.value = false
+        }
+    }
+
+    fun toggleSpaceSpamBot(spaceId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.toggleSpaceSpamBot(spaceId, enabled)
+                .onSuccess { onNotify(if (enabled) "تم تفعيل بوت سبام 🤖" else "تم إيقاف بوت سبام مؤقتاً.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun sendSpaceBotMessage(
+        space: SocialSpace,
+        senderName: String,
+        senderTrack: String,
+        senderRole: UserRole,
+        botText: String,
+    ) {
+        viewModelScope.launch {
+            repository.sendSpaceBotMessage(space, senderName, senderTrack, senderRole, botText)
                 .onFailure { onNotify(friendlyError(it)) }
         }
     }

@@ -269,6 +269,9 @@ fun AppRoot(
     val inviteLookupState by socialViewModel.inviteLookupState.collectAsStateWithLifecycle()
     val friendLookupState by socialViewModel.friendLookupState.collectAsStateWithLifecycle()
     val usernameLookupState by socialViewModel.usernameLookupState.collectAsStateWithLifecycle()
+    val myVerificationRequestsState by socialViewModel.myVerificationRequestsState.collectAsStateWithLifecycle()
+    val allVerificationRequestsState by socialViewModel.allVerificationRequestsState.collectAsStateWithLifecycle()
+    val activeSpaceAppealsState by socialViewModel.activeSpaceAppealsState.collectAsStateWithLifecycle()
     val incomingFriendRequestsCount = remember(friendRequestsState, currentUserId) {
         (friendRequestsState as? UiState.Success)?.data
             ?.count { it.isPending && it.toUserId == currentUserId } ?: 0
@@ -1538,6 +1541,31 @@ fun AppRoot(
                         onRemoveFriendship = { socialViewModel.removeFriendship(it) },
                         onRetryAll = { socialViewModel.retryAll() },
                         onNotify = { mainViewModel.showMessage(it) },
+                        myVerificationRequestsState = myVerificationRequestsState,
+                        allVerificationRequestsState = allVerificationRequestsState,
+                        activeSpaceAppealsState = activeSpaceAppealsState,
+                        paymentInstructions = liveConfig.bannerMessage.ifBlank { com.example.data.SocialConstants.DEFAULT_PAYMENT_INFO },
+                        onSavePremiumStyle = { themeKey, statusEmoji ->
+                            socialViewModel.updateMyPremiumStyle(themeKey, statusEmoji)
+                        },
+                        onSubmitVerification = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
+                            socialViewModel.submitVerificationRequest(myName, targetType, targetId, targetName, plan, method, ref, receipt, notes)
+                        },
+                        onResolveVerification = { req, approve ->
+                            socialViewModel.resolveVerificationRequest(req, approve)
+                        },
+                        onGrantManualVerification = { targetType, targetId, days, label, emoji ->
+                            socialViewModel.grantManualVerification(targetType, targetId, days, label, emoji)
+                        },
+                        onRevokeVerification = { targetType, targetId, suspendSpace ->
+                            socialViewModel.revokeVerification(targetType, targetId, suspendSpace)
+                        },
+                        onEnforceExpiredSpaces = { spaces -> socialViewModel.enforceExpiredSpaces(spaces) },
+                        onToggleSpamBot = { spaceId, enabled -> socialViewModel.toggleSpaceSpamBot(spaceId, enabled) },
+                        onSendBotMessage = { space, text -> socialViewModel.sendSpaceBotMessage(space, myName, myTrack, callerRole, text) },
+                        onSubmitSpamBotAppeal = { space, type, reason -> socialViewModel.submitSpamBotAppeal(space, myName, type, reason) },
+                        onResolveSpamBotAppeal = { appeal, space, approve -> socialViewModel.resolveSpamBotAppeal(appeal, space, approve, myName) },
+                        onRestoreAllBanned = { space, appeals -> socialViewModel.restoreAllBannedAccounts(space, appeals, myName, myTrack, callerRole) },
                     )
                 },
             )
@@ -1911,6 +1939,16 @@ fun AppRoot(
                     )
                 },
                 onCheckForUpdate = checkForUpdatesNow,
+                myDirectory = myDirectory,
+                ownedSpaces = (mySpacesState as? UiState.Success)?.data.orEmpty().filter { it.isOwner(currentUserId) },
+                paymentInstructions = liveConfig.bannerMessage.ifBlank { com.example.data.SocialConstants.DEFAULT_PAYMENT_INFO },
+                onSavePremiumStyle = { themeKey, statusEmoji ->
+                    socialViewModel.updateMyPremiumStyle(themeKey, statusEmoji)
+                },
+                onSubmitVerification = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
+                    val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
+                    socialViewModel.submitVerificationRequest(myName, targetType, targetId, targetName, plan, method, ref, receipt, notes)
+                },
                 onSignOut = {
                     signOutFromGoogle(credentialManager, scope) {
                         onSignedOut()
