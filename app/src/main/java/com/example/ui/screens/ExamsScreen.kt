@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Grading
 import androidx.compose.material.icons.filled.MenuBook
@@ -119,6 +120,8 @@ fun ExamsScreen(
     var prefillSubject by remember { mutableStateOf("") }
     var showAiGenerator by remember { mutableStateOf(false) }
     var gradingExam by remember { mutableStateOf<Exam?>(null) }
+    var honorRollExamId by remember { mutableStateOf<String?>(null) }
+    var showHonorRoll by remember { mutableStateOf(false) }
 
     val myResults = (myResultsState as? UiState.Success)?.data.orEmpty()
     val allExams = (examsState as? UiState.Success)?.data.orEmpty()
@@ -232,6 +235,27 @@ fun ExamsScreen(
                                     color = Color.White.copy(alpha = 0.9f),
                                 )
                             }
+                        }
+                        Button(
+                            onClick = {
+                                honorRollExamId = "ALL"
+                                showHonorRoll = true
+                            },
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color(0xFF1F1600),
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("exams_open_honor_roll_button"),
+                        ) {
+                            Icon(Icons.Filled.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "لوحة شرف الأبطال 🏆",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         if (isAdmin) {
                             Row(
@@ -366,6 +390,10 @@ fun ExamsScreen(
                                 onOpenGrading = {
                                     gradingExam = exam
                                     viewModel.observeSubmissions(exam.id)
+                                },
+                                onOpenHonorRoll = {
+                                    honorRollExamId = exam.id
+                                    showHonorRoll = true
                                 },
                                 onEdit = {
                                     editingExam = exam
@@ -509,6 +537,24 @@ fun ExamsScreen(
             },
         )
     }
+
+    if (showHonorRoll) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showHonorRoll = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) {
+            HonorRollScreen(
+                viewModel = viewModel,
+                isAdmin = isAdmin,
+                initialExamId = honorRollExamId,
+                onClose = { showHonorRoll = false },
+                onNotify = onNotify,
+            )
+        }
+    }
 }
 
 @Composable
@@ -518,6 +564,7 @@ fun ExamCard(
     isAdmin: Boolean,
     onStart: () -> Unit,
     onOpenGrading: () -> Unit,
+    onOpenHonorRoll: () -> Unit = {},
     onEdit: () -> Unit,
     onDuplicate: () -> Unit = {},
     onTogglePublish: () -> Unit,
@@ -635,6 +682,30 @@ fun ExamCard(
                     modifier = Modifier.weight(1f).testTag("exam_start_${exam.id}"),
                 ) {
                     Text(if (latestResult != null && exam.allowRetake) "إعادة الامتحان" else "ابدأ الامتحان")
+                }
+                if (exam.honorRollEnabled || isAdmin) {
+                    OutlinedButton(
+                        onClick = onOpenHonorRoll,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f)),
+                        modifier = Modifier.testTag("exam_honor_roll_${exam.id}"),
+                    ) {
+                        Icon(
+                            Icons.Filled.EmojiEvents,
+                            contentDescription = "لوحة الشرف",
+                            tint = Color(0xFFD97706),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        if (exam.honorRollEntries.isNotEmpty()) {
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "${exam.honorRollEntries.size}",
+                                color = Color(0xFFD97706),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
                 if (isAdmin) {
                     FilledTonalButton(

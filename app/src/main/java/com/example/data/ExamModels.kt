@@ -42,6 +42,31 @@ enum class ExamGradingStatus(val key: String, val labelAr: String) {
     }
 }
 
+enum class HonorRollMode(val key: String, val labelAr: String) {
+    AUTO("AUTO", "تلقائي من النتائج"),
+    MANUAL("MANUAL", "معدّل يدوياً");
+
+    companion object {
+        fun fromKey(raw: String?): HonorRollMode =
+            if (raw.equals("MANUAL", ignoreCase = true)) MANUAL else AUTO
+    }
+}
+
+data class HonorRollEntry(
+    val id: String = "",
+    val userId: String = "",
+    val studentName: String = "",
+    val studentTrack: String = "",
+    val score: Int = 0,
+    val maxScore: Int = 100,
+    val percentage: Int = 0,
+    val rank: Int = 1,
+    val badge: String = "",
+    val note: String = "",
+    val elapsedSeconds: Int = 0,
+    val manual: Boolean = false,
+)
+
 data class ExamQuestion(
     val id: String = "",
     val type: String = ExamQuestionType.MCQ.key,
@@ -77,10 +102,17 @@ data class Exam(
     val totalPoints: Int = 0,
     val createdBy: String = "",
     val createdByName: String = "",
+    val honorRollEnabled: Boolean = true,
+    val honorRollTitle: String = "",
+    val honorRollNote: String = "",
+    val honorRollMode: String = HonorRollMode.AUTO.key,
+    val honorRollEntries: List<HonorRollEntry> = emptyList(),
+    val honorRollUpdatedAtMs: Long = 0L,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null,
 ) {
     val kindEnum: ExamKind get() = ExamKind.fromKey(kind)
+    val honorRollModeEnum: HonorRollMode get() = HonorRollMode.fromKey(honorRollMode)
     val mcqCount: Int get() = questions.count { !it.isEssay }
     val essayCount: Int get() = questions.count { it.isEssay }
     val hasEssay: Boolean get() = essayCount > 0
@@ -163,5 +195,72 @@ fun inferExamKind(questions: List<ExamQuestion>): String {
         hasMcq && hasEssay -> ExamKind.MIXED.key
         hasEssay -> ExamKind.ESSAY_ONLY.key
         else -> ExamKind.MCQ_ONLY.key
+    }
+}
+
+fun defaultBadgeForRank(rank: Int, percentage: Int, isFastest: Boolean = false): String = when {
+    rank == 1 && percentage >= 100 -> "🏆 بطل الامتحان • درجة نهائية"
+    rank == 1 -> "🥇 المركز الأول"
+    rank == 2 -> "🥈 المركز الثاني"
+    rank == 3 -> "🥉 المركز الثالث"
+    percentage >= 100 -> "💯 الدرجة النهائية"
+    isFastest -> "⚡ أسرع حل متميز"
+    percentage >= 90 -> "⭐ امتياز مع مرتبة الشرف"
+    else -> "🎖️ من المتفوقين"
+}
+
+/**
+ * Generates a clean, deduplicated Top-N Honor Roll from real exam submissions,
+ * keeping each student's best attempt (highest %, highest score, fastest time).
+ */
+fun buildAutoHonorRoll(
+    submissions: List<ExamSubmission>,
+    maxCount: Int = 10,
+): List<HonorRollEntry> {
+    if (submissions.isEmpty()) return emptyList()
+    val bestByStudent = submissions
+        .filter { it.maxScore > 0 && (it.userId.isNotBlank() || it.userName.isNotBlank()) }
+        .groupBy { it.userId.ifBlank { it.userName.trim().lowercase() } }
+        .values
+        .mapNotNull { attempts ->
+            attempts.maxWithOrNull(
+                compareBy<ExamSubmission>(
+                    { if (it.statusEnum == ExamGradingStatus.PENDING_REVIEW) 0 else 1 },
+                    { it.percentage },
+                    { it.totalScore },
+                    { -(it.elapsedSeconds.takeIf { s -> s > 0 } ?: Int.MAX_VALUE) },
+                    { -(it.submittedAt?.seconds ?: Long.MAX_VALUE) },
+                ),
+            )
+        }
+        .sortedWith(
+            compareByDescending<ExamSubmission> { it.percentage }
+                .thenByDescending { it.totalScore }
+                .thenBy { it.elapsedSeconds.takeIf { s -> s > 0 } ?: Int.MAX_VALUE }
+                .thenBy { it.submittedAt?.seconds ?: Long.MAX_VALUE },
+        )
+        .take(maxCount.coerceIn(1, 30))
+
+    val fastestUid = bestByStudent
+        .filter { it.percentage >= 70 && it.elapsedSeconds > 0 }
+        .minByOrNull { it.elapsedSeconds }
+        ?.userId
+
+    return bestByStudent.mapIndexed { idx, sub ->
+        val rank = idx + 1
+        HonorRollEntry(
+            id = "auto_${sub.userId.ifBlank { idx.toString() }}",
+            userId = sub.userId,
+            studentName = sub.userName.trim().ifBlank { "طالب متفوق" },
+            studentTrack = sub.studentTrack.trim().ifBlank { "بكالوريا" },
+            score = sub.totalScore.coerceAtLeast(0),
+            maxScore = sub.maxScore.coerceAtLeast(1),
+            percentage = sub.percentage.coerceIn(0, 100),
+            rank = rank,
+            badge = defaultBadgeForRank(rank, sub.percentage, isFastest = (sub.userId.isNotBlank() && sub.userId == fastestUid && rank > 3)),
+            note = if (rank == 1) "ألف مبروك التفوق والمركز الأول!" else if (sub.percentage >= 95) "أداء رائع ومميز!" else "",
+            elapsedSeconds = sub.elapsedSeconds.coerceAtLeast(0),
+            manual = false,
+        )
     }
 }

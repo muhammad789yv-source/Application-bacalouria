@@ -126,7 +126,9 @@ import com.example.utils.CoverImageEncoder
 import com.example.utils.VideoProgressStore
 import com.example.utils.VideoSubjectsStore
 import com.example.data.VideoAdminApi
+import com.example.ui.components.GlowingFilterChip
 import com.example.ui.components.StableCoverImage
+import com.example.ui.components.glowAura
 import com.example.utils.VideoWatchProgress
 import com.example.utils.formatVideoTime
 
@@ -302,104 +304,169 @@ fun VideosScreen(
             contentPadding = PaddingValues(bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Hero Banner
+            // Cinema Academy Hero Banner
             item(key = "videos_hero") {
+                val allVideos = (videosState as? UiState.Success)?.data.orEmpty()
+                val totalCount = allVideos.size
+                val completedTotal = allVideos.count { progressMap[it.id]?.completed == true }
+                val cyanOrb = Color(0xFF38BDF8)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
-                        .clip(RoundedCornerShape(26.dp))
+                        .clip(RoundedCornerShape(28.dp))
                         .background(
                             Brush.linearGradient(
-                                listOf(HeroGradientStart, HeroGradientMid, HeroGradientEnd),
+                                listOf(Color(0xFF0A1128), HeroGradientStart, HeroGradientMid, Color(0xFF0E7490)),
                             ),
                         )
                         .padding(18.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = Color.White.copy(alpha = 0.2f),
-                                modifier = Modifier.size(48.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .glowAura(cyanOrb, alpha = 0.45f)
+                                    .background(
+                                        Brush.linearGradient(listOf(cyanOrb, Color(0xFF6366F1))),
+                                        RoundedCornerShape(16.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayCircle,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Filled.PlayCircle,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp),
+                                )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "فيديوهات الشرح والدروس",
+                                    text = "أكاديمية الكورسات والشروحات",
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color.White,
                                 )
                                 Text(
                                     text = if (isAdmin) {
-                                        "شغّل يوتيوب أو روابط مباشرة أو ارفع فيديو من جهازك"
+                                        "إدارة الكورسات والوحدات والدروس مع أعلى جودة بث متاحة"
                                     } else {
-                                        "شروحات ودروس مرتبة بالكورسات والوحدات"
+                                        "دروس مرتبة بالكورسات والوحدات • تشغيل بأعلى جودة متاحة"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    color = Color.White.copy(alpha = 0.88f),
                                 )
                             }
                         }
 
+                        // Live Academy Stats Row
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // إدارة الوحدات والدروس — للأدمن بس.
-                            if (isAdmin) {
-                                Surface(
-                                    onClick = { showUnitsAdmin = true },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = Color.White,
-                                    contentColor = MaterialTheme.colorScheme.primary,
-                                    shadowElevation = 2.dp,
-                                    modifier = Modifier
-                                        .height(40.dp)
-                                        .testTag("manage_units_button"),
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.FilterList,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(17.dp),
-                                        )
-                                        Text(
-                                            text = "الوحدات",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
+                                    Text(
+                                        text = "${courses.size}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = "كورس",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.82f),
+                                    )
                                 }
                             }
-                            val totalCount = (videosState as? UiState.Success)?.data?.size ?: 0
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Text(
-                                    text = "$totalCount فيديو متاح",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = "$totalCount",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = "درس",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.82f),
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF10B981).copy(alpha = 0.24f),
+                                border = BorderStroke(1.dp, Color(0xFF34D399).copy(alpha = 0.45f)),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = "$completedTotal",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                    )
+                                    Text(
+                                        text = "مكتمل",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFD1FAE5),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isAdmin) {
+                            Surface(
+                                onClick = { showUnitsAdmin = true },
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color.White,
+                                contentColor = MaterialTheme.colorScheme.primary,
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .height(44.dp)
+                                    .testTag("manage_units_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FilterList,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "إدارة الكورسات والوحدات",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                    )
+                                }
                             }
                         }
                     }
@@ -418,7 +485,7 @@ fun VideosScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("ابحث عن درس أو مادة أو شارح...") },
+                        placeholder = { Text("ابحث عن كورس أو درس أو مدرس...") },
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
@@ -428,20 +495,24 @@ fun VideosScreen(
                             }
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("videos_search_input"),
                     )
                     Surface(
                         onClick = { showFilters = !showFilters },
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = if (showFilters || activeFilterCount > 0) {
-                            MaterialTheme.colorScheme.primaryContainer
+                            MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.surface
                         },
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = if (showFilters || activeFilterCount > 0) 4.dp else 1.dp,
+                        border = BorderStroke(
+                            1.dp,
+                            if (showFilters || activeFilterCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        ),
                         modifier = Modifier
                             .size(52.dp)
                             .testTag("videos_filter_toggle"),
@@ -451,7 +522,7 @@ fun VideosScreen(
                                 imageVector = Icons.Filled.FilterList,
                                 contentDescription = "تصفية الفيديوهات",
                                 tint = if (showFilters || activeFilterCount > 0) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                    Color.White
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -461,21 +532,20 @@ fun VideosScreen(
                 }
             }
 
-            // Subject Chips (always visible)
+            // Glowing Subject Chips (always visible)
             item(key = "videos_subject_chips") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(subjectOptions) { subj ->
-                        FilterChip(
+                        val chipAccent = if (subj == "الكل") MaterialTheme.colorScheme.primary else BaccalaureateDefaults.subjectColor(subj)
+                        GlowingFilterChip(
+                            label = subj,
                             selected = selectedSubject == subj,
+                            accent = chipAccent,
                             onClick = { selectedSubject = subj },
-                            label = { Text(subj) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            ),
+                            modifier = Modifier.testTag("videos_subject_chip_$subj"),
                         )
                     }
                 }
@@ -669,31 +739,64 @@ fun VideosScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     items(continueList, key = { "resume_${it.first.id}" }) { (vid, prog) ->
+                                        val subjAccent = BaccalaureateDefaults.subjectColor(vid.subject)
                                         Surface(
                                             onClick = { openVideoSafely(vid) },
-                                            shape = RoundedCornerShape(16.dp),
+                                            shape = RoundedCornerShape(20.dp),
                                             color = MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                                            modifier = Modifier.width(230.dp),
+                                            shadowElevation = 2.dp,
+                                            border = BorderStroke(1.dp, subjAccent.copy(alpha = 0.28f)),
+                                            modifier = Modifier.width(248.dp),
                                         ) {
-                                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(
-                                                    text = vid.title,
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = "استئناف من ${formatVideoTime(prog.positionMs)}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                                LinearProgressIndicator(
-                                                    progress = { prog.progressFraction },
-                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
-                                                )
+                                            Row(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(44.dp)
+                                                        .glowAura(subjAccent, alpha = 0.28f)
+                                                        .background(
+                                                            Brush.linearGradient(listOf(subjAccent, subjAccent.copy(alpha = 0.72f))),
+                                                            RoundedCornerShape(14.dp),
+                                                        ),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.PlayArrow,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(24.dp),
+                                                    )
+                                                }
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Text(
+                                                        text = vid.title,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = "استئناف من ${formatVideoTime(prog.positionMs)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = subjAccent,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    LinearProgressIndicator(
+                                                        progress = { prog.progressFraction },
+                                                        color = subjAccent,
+                                                        trackColor = subjAccent.copy(alpha = 0.14f),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(5.dp)
+                                                            .clip(RoundedCornerShape(999.dp)),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -845,14 +948,22 @@ fun VideosScreen(
                                             }
                                         }
                                         LazyRow(
-                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
                                             items(listOf("الكل", "مجاني", "مدفوع", "مشترك", "مكتمل")) { chip ->
-                                                FilterChip(
+                                                val accentColor = when (chip) {
+                                                    "مجاني" -> Color(0xFF10B981)
+                                                    "مدفوع" -> Color(0xFFD97706)
+                                                    "مشترك" -> Color(0xFF0EA5E9)
+                                                    "مكتمل" -> Color(0xFF8B5CF6)
+                                                    else -> MaterialTheme.colorScheme.primary
+                                                }
+                                                GlowingFilterChip(
+                                                    label = chip,
                                                     selected = courseFilter == chip,
+                                                    accent = accentColor,
                                                     onClick = { courseFilter = chip },
-                                                    label = { Text(chip, maxLines = 1) },
                                                     modifier = Modifier.testTag("course_filter_chip_$chip"),
                                                 )
                                             }
@@ -2450,21 +2561,31 @@ private fun LastWatchedCard(
     val coverModel = entry.coverUrl.ifBlank { courseCoverUrl }
     Surface(
         onClick = onOpen,
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.40f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 3.dp,
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
     ) {
         Row(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(58.dp)
+                    .size(62.dp)
                     .clip(coverShape)
                     .background(Brush.linearGradient(listOf(HeroGradientStart, HeroGradientEnd)), coverShape),
                 contentAlignment = Alignment.Center,
@@ -2480,22 +2601,28 @@ private fun LastWatchedCard(
                             imageVector = Icons.Filled.PlayCircle,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(26.dp),
+                            modifier = Modifier.size(28.dp),
                         )
                     },
                 )
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "كمّل من حيث ما وقفت",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = "كمّل من حيث وقفت",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
                 Text(
                     text = entry.title.ifBlank { "آخر درس" },
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -2509,11 +2636,13 @@ private fun LastWatchedCard(
             }
             Button(
                 onClick = onOpen,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.height(48.dp),
             ) {
-                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("كمّل")
+                Text("كمّل", fontWeight = FontWeight.ExtraBold)
             }
         }
     }

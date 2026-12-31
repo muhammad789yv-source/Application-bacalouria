@@ -99,23 +99,23 @@ fun CourseCard(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .testTag("course_card_$coverKey"),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(26.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.22f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        border = BorderStroke(1.2.dp, accent.copy(alpha = if (isDone) 0.45f else 0.28f)),
     ) {
         Column {
-            // Uncropped full-art cover over a rich tinted backdrop
+            // Uncropped full-art cover over a rich cinema-tinted backdrop
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(178.dp)
+                    .height(186.dp)
                     .background(
                         Brush.linearGradient(
                             listOf(
-                                accent.copy(alpha = 0.94f),
-                                accent.copy(alpha = 0.62f),
-                                Color(0xFF0F172A),
+                                Color(0xFF0A1128),
+                                accent.copy(alpha = 0.88f),
+                                accent.copy(alpha = 0.56f),
                             ),
                         ),
                     ),
@@ -431,10 +431,10 @@ fun CourseCard(
                         progress = { completionFraction },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(5.dp)
+                            .height(6.dp)
                             .clip(RoundedCornerShape(999.dp)),
                         color = if (isDone) Color(0xFF10B981) else accent,
-                        trackColor = accent.copy(alpha = 0.12f),
+                        trackColor = accent.copy(alpha = 0.14f),
                     )
                 }
             }
@@ -544,19 +544,19 @@ fun CourseHeroBanner(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .shadow(10.dp, RoundedCornerShape(28.dp), clip = false),
+            .shadow(12.dp, RoundedCornerShape(28.dp), clip = false),
         shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.2f)),
+        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.28f)),
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(208.dp)
+                    .height(216.dp)
                     .background(
                         Brush.linearGradient(
-                            listOf(accent.copy(alpha = 0.94f), Color(0xFF0F172A)),
+                            listOf(Color(0xFF0A1128), accent.copy(alpha = 0.90f), Color(0xFF0E7490)),
                         ),
                     ),
             ) {
@@ -848,9 +848,9 @@ fun CourseSectionNav(
         Triple("عن الكورس", Icons.Filled.Info, 2),
     )
     Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
@@ -864,11 +864,12 @@ fun CourseSectionNav(
                 val active = index == selected
                 Surface(
                     onClick = { onSelect(index) },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    shadowElevation = if (active) 3.dp else 0.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
+                        .height(48.dp)
                         .testTag("course_tab_$index"),
                 ) {
                     Row(

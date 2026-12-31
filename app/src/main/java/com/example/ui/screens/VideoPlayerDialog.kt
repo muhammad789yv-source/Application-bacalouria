@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Forward30
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -115,16 +117,23 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.PlayerView
 import com.example.data.FileBlobRepository
 import com.example.data.StudyVideo
 import com.example.data.TelegramVideoHelper
 import com.example.data.YouTubeUrlHelper
+import com.example.ui.components.glowAura
 import com.example.utils.SafeUrl
 import com.example.utils.VideoProgressStore
 import com.example.utils.formatVideoTime
@@ -212,6 +221,7 @@ fun VideoPlayerDialog(
     val progressStore = remember(context) { VideoProgressStore.get(context) }
     val progressMap by progressStore.progressMap.collectAsStateWithLifecycle()
     val preferredSpeed by progressStore.preferredSpeed.collectAsStateWithLifecycle()
+    val preferredQuality by progressStore.preferredQuality.collectAsStateWithLifecycle()
     val savedProgress = progressMap[video.id]
 
     // Freeze initial resume position once when opening this video
@@ -242,6 +252,25 @@ fun VideoPlayerDialog(
     var controlsLocked by remember { mutableStateOf(false) }
     var loopEnabled by remember { mutableStateOf(false) }
     var playbackSpeed by remember(video.id) { mutableFloatStateOf(preferredSpeed) }
+
+    // Real video quality state (defaults to MAX — always forces highest real resolution available)
+    var selectedQualityId by remember(video.id) {
+        mutableStateOf(
+            when {
+                preferredQuality == QUALITY_MODE_AUTO -> QUALITY_MODE_AUTO
+                preferredQuality == QUALITY_MODE_MAX -> QUALITY_MODE_MAX
+                video.sourceType == "YOUTUBE" && preferredQuality.startsWith("yt_") -> preferredQuality
+                else -> QUALITY_MODE_MAX
+            },
+        )
+    }
+    var availableQualities by remember(video.id) { mutableStateOf<List<VideoQualityOption>>(emptyList()) }
+    var activeQualityLabel by remember(video.id) { mutableStateOf("") }
+    var showQualityDialog by remember { mutableStateOf(false) }
+
+    val qualityPillLabel = remember(selectedQualityId, activeQualityLabel, availableQualities) {
+        VideoQualityHelper.shortPillLabel(selectedQualityId, activeQualityLabel, availableQualities)
+    }
 
     // Sleep timer state (seconds remaining, 0 = off)
     var sleepTimerRemainingSec by remember { mutableIntStateOf(0) }
@@ -485,17 +514,18 @@ fun VideoPlayerDialog(
             color = if (isFullscreen) Color.Black else MaterialTheme.colorScheme.background,
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header (hidden in fullscreen)
+                // Sleek Cinema Header (hidden in fullscreen)
                 if (!isFullscreen) {
+                    val headerDark = Color(0xFF0A0F1E)
+                    val cyanAccent = Color(0xFF38BDF8)
                     Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 2.dp,
+                        color = headerDark,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(
@@ -503,25 +533,33 @@ fun VideoPlayerDialog(
                                 enabled = !controlsLocked,
                                 modifier = Modifier.testTag("video_player_close_button"),
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "إغلاق المشغل")
+                                Icon(
+                                    Icons.Filled.Close,
+                                    contentDescription = "إغلاق المشغل",
+                                    tint = Color.White,
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = video.title,
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = buildString {
                                         append("${video.subject} • ${video.term}")
+                                        if (activeQualityLabel.isNotBlank()) {
+                                            append(" • $activeQualityLabel")
+                                        }
                                         if (sleepTimerRemainingSec > 0) {
                                             append(" • مؤقت ${formatVideoTime(sleepTimerRemainingSec * 1000L)}")
                                         }
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (sleepTimerRemainingSec > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (sleepTimerRemainingSec > 0 || activeQualityLabel.isNotBlank()) cyanAccent else Color(0xFF94A3B8),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -536,7 +574,7 @@ fun VideoPlayerDialog(
                                 Icon(
                                     imageVector = if (controlsLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
                                     contentDescription = if (controlsLocked) "فك قفل الأزرار" else "قفل الأزرار",
-                                    tint = if (controlsLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (controlsLocked) Color(0xFFFCD34D) else Color(0xFFCBD5E1),
                                 )
                             }
                             IconButton(
@@ -548,7 +586,11 @@ fun VideoPlayerDialog(
                                 },
                                 modifier = Modifier.testTag("video_player_share_button"),
                             ) {
-                                Icon(Icons.Filled.Share, contentDescription = "مشاركة الفيديو")
+                                Icon(
+                                    Icons.Filled.Share,
+                                    contentDescription = "مشاركة الفيديو",
+                                    tint = Color(0xFFCBD5E1),
+                                )
                             }
                             IconButton(
                                 onClick = { isFullscreen = !isFullscreen },
@@ -558,6 +600,7 @@ fun VideoPlayerDialog(
                                 Icon(
                                     imageVector = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                                     contentDescription = if (isFullscreen) "خروج من ملء الشاشة" else "ملء الشاشة",
+                                    tint = Color.White,
                                 )
                             }
                         }
@@ -594,6 +637,13 @@ fun VideoPlayerDialog(
                                     loopEnabled = loopEnabled,
                                     isMuted = isMuted,
                                     controller = ytController,
+                                    selectedQualityId = selectedQualityId,
+                                    onAvailableQualitiesChanged = { options ->
+                                        if (options.isNotEmpty()) availableQualities = options
+                                    },
+                                    onActiveQualityChanged = { label ->
+                                        if (label.isNotBlank()) activeQualityLabel = label
+                                    },
                                     onProgressUpdate = { posMs, durMs, buffered ->
                                         if (!isScrubbing) currentPositionMs = posMs
                                         if (durMs > 0L) totalDurationMs = durMs
@@ -707,8 +757,15 @@ fun VideoPlayerDialog(
                                     playbackSpeed = playbackSpeed,
                                     loopEnabled = loopEnabled,
                                     isMuted = isMuted,
+                                    selectedQualityId = selectedQualityId,
                                     playCommand = exoPlayCommand,
                                     seekRequest = exoSeekRequest,
+                                    onAvailableQualitiesChanged = { options ->
+                                        availableQualities = options
+                                    },
+                                    onActiveQualityChanged = { label ->
+                                        if (label.isNotBlank()) activeQualityLabel = label
+                                    },
                                     onProgressUpdate = { posMs, durMs, buffered ->
                                         if (!isScrubbing) currentPositionMs = posMs
                                         if (durMs > 0L) totalDurationMs = durMs
@@ -760,6 +817,8 @@ fun VideoPlayerDialog(
                             isMuted = isMuted,
                             loopEnabled = loopEnabled,
                             playbackSpeed = playbackSpeed,
+                            qualityLabel = qualityPillLabel,
+                            isMaxQuality = selectedQualityId == QUALITY_MODE_MAX,
                             currentPositionMs = currentPositionMs,
                             totalDurationMs = totalDurationMs,
                             bufferedFraction = bufferedFraction,
@@ -786,6 +845,11 @@ fun VideoPlayerDialog(
                                 controlsInteractionNonce++
                             },
                             onCycleSpeed = { cycleSpeed() },
+                            onOpenQuality = {
+                                if (video.sourceType == "YOUTUBE") ytController.refreshQualityInfo()
+                                showQualityDialog = true
+                                controlsInteractionNonce++
+                            },
                             onToggleLoop = {
                                 loopEnabled = !loopEnabled
                                 controlsInteractionNonce++
@@ -944,21 +1008,24 @@ fun VideoPlayerDialog(
                                 }
                             }
                         } else Surface(
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(22.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shadowElevation = 2.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
+                            val cyanAccent = Color(0xFF0EA5E9)
                             Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
+                                // Top Pro Transport Bar: Skip ±30/±10 + Live Time Pill
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(onClick = { skipBySeconds(-30) }, enabled = !controlsLocked) {
                                             Icon(Icons.Filled.Replay30, contentDescription = "تراجع 30 ثانية")
                                         }
@@ -966,22 +1033,106 @@ fun VideoPlayerDialog(
                                             Icon(Icons.Filled.Replay10, contentDescription = "تراجع 10 ثوانٍ")
                                         }
                                     }
-                                    Text(
-                                        text = if (totalDurationMs > 0L) {
-                                            "${formatVideoTime(currentPositionMs)} / ${formatVideoTime(totalDurationMs)}"
-                                        } else {
-                                            formatVideoTime(currentPositionMs)
-                                        },
-                                        style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Ltr),
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                                    ) {
+                                        Text(
+                                            text = if (totalDurationMs > 0L) {
+                                                "${formatVideoTime(currentPositionMs)} / ${formatVideoTime(totalDurationMs)}"
+                                            } else {
+                                                formatVideoTime(currentPositionMs)
+                                            },
+                                            style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Ltr),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(onClick = { skipBySeconds(10) }, enabled = !controlsLocked) {
                                             Icon(Icons.Filled.Forward10, contentDescription = "تقديم 10 ثوانٍ")
                                         }
                                         IconButton(onClick = { skipBySeconds(30) }, enabled = !controlsLocked) {
                                             Icon(Icons.Filled.Forward30, contentDescription = "تقديم 30 ثانية")
+                                        }
+                                    }
+                                }
+
+                                // Real Video Quality Control Banner Button
+                                Surface(
+                                    onClick = {
+                                        if (video.sourceType == "YOUTUBE") ytController.refreshQualityInfo()
+                                        showQualityDialog = true
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = cyanAccent.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.2.dp, cyanAccent.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("video_deck_quality_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .glowAura(cyanAccent, alpha = 0.35f)
+                                                .background(
+                                                    Brush.linearGradient(listOf(cyanAccent, Color(0xFF6366F1))),
+                                                    RoundedCornerShape(10.dp),
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.HighQuality,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "جودة التشغيل",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = when {
+                                                    selectedQualityId == QUALITY_MODE_MAX && activeQualityLabel.isNotBlank() ->
+                                                        "أعلى جودة • يعمل الآن على $activeQualityLabel"
+                                                    selectedQualityId == QUALITY_MODE_MAX ->
+                                                        "أعلى جودة متاحة تلقائياً (MAX)"
+                                                    selectedQualityId == QUALITY_MODE_AUTO && activeQualityLabel.isNotBlank() ->
+                                                        "تلقائي • يعمل الآن على $activeQualityLabel"
+                                                    activeQualityLabel.isNotBlank() ->
+                                                        "الحالية: $activeQualityLabel"
+                                                    else -> "اختر من الدقات الحقيقية المتاحة"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = cyanAccent,
+                                        ) {
+                                            Text(
+                                                text = qualityPillLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -1177,6 +1328,13 @@ fun VideoPlayerDialog(
                                             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                                         )
                                     }
+                                    if (activeQualityLabel.isNotBlank()) {
+                                        VideoMetaBadge(
+                                            text = activeQualityLabel,
+                                            containerColor = Color(0xFF0EA5E9).copy(alpha = 0.16f),
+                                            contentColor = Color(0xFF0284C7),
+                                        )
+                                    }
                                 }
 
                                 Row(
@@ -1325,6 +1483,39 @@ fun VideoPlayerDialog(
             },
         )
     }
+    if (showQualityDialog) {
+        VideoQualitySheetDialog(
+            sourceType = video.sourceType,
+            selectedQualityId = selectedQualityId,
+            activeQualityLabel = activeQualityLabel,
+            availableOptions = availableQualities,
+            onSelectQuality = { newId ->
+                selectedQualityId = newId
+                if (newId == QUALITY_MODE_MAX || newId == QUALITY_MODE_AUTO) {
+                    progressStore.setPreferredQuality(newId)
+                }
+                if (video.sourceType == "YOUTUBE") {
+                    ytController.setQuality(newId)
+                }
+                val label = when {
+                    newId == QUALITY_MODE_MAX -> "تم تفعيل أعلى جودة متاحة تلقائياً."
+                    newId == QUALITY_MODE_AUTO -> "تم تفعيل الجودة التلقائية حسب سرعة الإنترنت."
+                    else -> {
+                        val chosen = availableQualities.firstOrNull { it.id == newId }?.label
+                        if (chosen != null) "تم ضبط الجودة على $chosen" else "تم تحديث الجودة."
+                    }
+                }
+                onNotify(label)
+            },
+            onRefreshLevels = if (video.sourceType == "YOUTUBE") {
+                {
+                    ytController.refreshQualityInfo()
+                    onNotify("تم تحديث قائمة الجودات المتاحة من المصدر.")
+                }
+            } else null,
+            onDismiss = { showQualityDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -1336,6 +1527,8 @@ private fun CustomVideoControlsOverlay(
     isMuted: Boolean,
     loopEnabled: Boolean,
     playbackSpeed: Float,
+    qualityLabel: String,
+    isMaxQuality: Boolean,
     currentPositionMs: Long,
     totalDurationMs: Long,
     bufferedFraction: Float,
@@ -1350,6 +1543,7 @@ private fun CustomVideoControlsOverlay(
     onSeekFinish: (Long) -> Unit,
     onToggleMute: () -> Unit,
     onCycleSpeed: () -> Unit,
+    onOpenQuality: () -> Unit,
     onToggleLoop: () -> Unit,
     onLockControls: () -> Unit,
     onQuickBookmark: () -> Unit,
@@ -1500,10 +1694,49 @@ private fun CustomVideoControlsOverlay(
                         Spacer(Modifier.weight(1f))
                     }
 
+                    // Quality pill button (works inline & in fullscreen, 48dp touch target)
+                    Box(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenQuality)
+                            .testTag("video_overlay_quality_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isMaxQuality) Color(0xFF0EA5E9).copy(alpha = 0.32f) else Color.White.copy(alpha = 0.2f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isMaxQuality) Color(0xFF38BDF8).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.28f),
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.HighQuality,
+                                    contentDescription = "تغيير جودة الفيديو",
+                                    tint = if (isMaxQuality) Color(0xFF7DD3FC) else Color.White,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = qualityLabel,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+
                     // Speed cycle pill (48dp touch target)
                     Box(
                         modifier = Modifier
-                            .size(width = 52.dp, height = 48.dp)
+                            .size(width = 50.dp, height = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .clickable(onClick = onCycleSpeed)
                             .testTag("video_overlay_speed_button"),
@@ -1722,6 +1955,91 @@ private fun CustomVideoControlsOverlay(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun extractRealExoQualities(tracks: Tracks): List<VideoQualityOption> {
+    val raw = mutableListOf<VideoQualityOption>()
+    tracks.groups.forEachIndexed { groupIdx, group ->
+        if (group.type == C.TRACK_TYPE_VIDEO && group.isSupported) {
+            for (trackIdx in 0 until group.length) {
+                if (!group.isTrackSupported(trackIdx)) continue
+                val format = group.getTrackFormat(trackIdx)
+                val height = format.height.coerceAtLeast(0)
+                val width = format.width.coerceAtLeast(0)
+                val bitrate = format.bitrate.coerceAtLeast(0)
+                if (height <= 0 && width <= 0 && bitrate <= 0) continue
+                val label = VideoQualityHelper.formatResolutionLabel(height, width)
+                    .ifBlank { if (bitrate > 0) VideoQualityHelper.formatBitrate(bitrate) else "جودة المصدر" }
+                val bitrateText = VideoQualityHelper.formatBitrate(bitrate)
+                val detail = buildString {
+                    if (width > 0 && height > 0) append("${width}×${height}")
+                    if (bitrateText.isNotBlank()) {
+                        if (isNotEmpty()) append(" • ")
+                        append(bitrateText)
+                    }
+                    if (format.frameRate > 0f && format.frameRate.isFinite()) {
+                        if (isNotEmpty()) append(" • ")
+                        append("${format.frameRate.toInt()} fps")
+                    }
+                }
+                raw.add(
+                    VideoQualityOption(
+                        id = "exo_${groupIdx}_${trackIdx}",
+                        label = label,
+                        detail = detail,
+                        height = height,
+                        bitrateBps = bitrate,
+                        groupIndex = groupIdx,
+                        trackIndex = trackIdx,
+                    ),
+                )
+            }
+        }
+    }
+    return raw
+        .sortedWith(compareByDescending<VideoQualityOption> { it.height }.thenByDescending { it.bitrateBps })
+        .distinctBy { "${it.height}_${it.bitrateBps / 150_000}" }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun applyExoQualitySelection(
+    trackSelector: DefaultTrackSelector,
+    exoPlayer: ExoPlayer,
+    selectedQualityId: String,
+) {
+    val builder = trackSelector.buildUponParameters()
+    when {
+        selectedQualityId == QUALITY_MODE_AUTO -> {
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            builder.clearVideoSizeConstraints()
+            builder.setForceHighestSupportedBitrate(false)
+        }
+        selectedQualityId.startsWith("exo_") -> {
+            val parts = selectedQualityId.split("_")
+            val gIdx = parts.getOrNull(1)?.toIntOrNull()
+            val tIdx = parts.getOrNull(2)?.toIntOrNull()
+            val group = gIdx?.let { exoPlayer.currentTracks.groups.getOrNull(it) }
+            if (group != null && tIdx != null && group.type == C.TRACK_TYPE_VIDEO && tIdx in 0 until group.length) {
+                builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                builder.clearVideoSizeConstraints()
+                builder.setForceHighestSupportedBitrate(false)
+                builder.addOverride(TrackSelectionOverride(group.mediaTrackGroup, tIdx))
+            } else {
+                builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                builder.clearVideoSizeConstraints()
+                builder.setForceHighestSupportedBitrate(true)
+            }
+        }
+        else -> {
+            // QUALITY_MODE_MAX: always prefer highest real video track & bitrate supported
+            builder.clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            builder.clearVideoSizeConstraints()
+            builder.setForceHighestSupportedBitrate(true)
+        }
+    }
+    trackSelector.setParameters(builder)
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun ExoVideoPlayerStage(
     mediaUri: Uri,
@@ -1729,8 +2047,11 @@ private fun ExoVideoPlayerStage(
     playbackSpeed: Float,
     loopEnabled: Boolean,
     isMuted: Boolean,
+    selectedQualityId: String,
     playCommand: Pair<Boolean, Int>?,
     seekRequest: Pair<Long, Int>?,
+    onAvailableQualitiesChanged: (List<VideoQualityOption>) -> Unit,
+    onActiveQualityChanged: (String) -> Unit,
     onProgressUpdate: (positionMs: Long, durationMs: Long, bufferedFraction: Float) -> Unit,
     onPlaybackStateChanged: (isPlaying: Boolean, isBuffering: Boolean) -> Unit,
     onHasErrorChanged: (Boolean) -> Unit,
@@ -1740,13 +2061,25 @@ private fun ExoVideoPlayerStage(
     val context = LocalContext.current
     var playerError by remember(mediaUri) { mutableStateOf<String?>(null) }
 
-    val exoPlayer = remember(mediaUri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(mediaUri))
-            if (startPositionMs > 0L) seekTo(startPositionMs)
-            playWhenReady = true
-            prepare()
+    val trackSelector = remember(mediaUri) {
+        DefaultTrackSelector(context).apply {
+            setParameters(
+                buildUponParameters()
+                    .clearVideoSizeConstraints()
+                    .setForceHighestSupportedBitrate(true),
+            )
         }
+    }
+
+    val exoPlayer = remember(mediaUri) {
+        ExoPlayer.Builder(context)
+            .setTrackSelector(trackSelector)
+            .build().apply {
+                setMediaItem(MediaItem.fromUri(mediaUri))
+                if (startPositionMs > 0L) seekTo(startPositionMs)
+                playWhenReady = true
+                prepare()
+            }
     }
 
     LaunchedEffect(playerError) {
@@ -1763,6 +2096,10 @@ private fun ExoVideoPlayerStage(
 
     LaunchedEffect(exoPlayer, isMuted) {
         exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
+    LaunchedEffect(exoPlayer, selectedQualityId) {
+        applyExoQualitySelection(trackSelector, exoPlayer, selectedQualityId)
     }
 
     LaunchedEffect(playCommand) {
@@ -1801,6 +2138,23 @@ private fun ExoVideoPlayerStage(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val options = extractRealExoQualities(tracks)
+                onAvailableQualitiesChanged(options)
+                val fmt = exoPlayer.videoFormat
+                if (fmt != null && (fmt.height > 0 || fmt.width > 0)) {
+                    val label = VideoQualityHelper.formatResolutionLabel(fmt.height, fmt.width)
+                    if (label.isNotBlank()) onActiveQualityChanged(label)
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.height > 0 || videoSize.width > 0) {
+                    val label = VideoQualityHelper.formatResolutionLabel(videoSize.height, videoSize.width)
+                    if (label.isNotBlank()) onActiveQualityChanged(label)
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 onPlaybackStateChanged(isPlaying, exoPlayer.playbackState == Player.STATE_BUFFERING)
             }

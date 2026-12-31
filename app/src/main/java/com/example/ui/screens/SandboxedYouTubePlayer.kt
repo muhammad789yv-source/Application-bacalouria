@@ -104,6 +104,19 @@ class YouTubePlayerController {
             webView?.evaluateJavascript("if(window.ytSetLoop){window.ytSetLoop($enabled);}", null)
         }
     }
+
+    fun setQuality(qualityModeOrKey: String) {
+        val safe = qualityModeOrKey.filter { it.isLetterOrDigit() || it == '_' }.ifBlank { QUALITY_MODE_MAX }
+        webView?.post {
+            webView?.evaluateJavascript("if(window.ytSetQuality){window.ytSetQuality('$safe');}", null)
+        }
+    }
+
+    fun refreshQualityInfo() {
+        webView?.post {
+            webView?.evaluateJavascript("if(window.ytRefreshQuality){window.ytRefreshQuality();}", null)
+        }
+    }
 }
 
 private class YouTubeBridge(
@@ -111,6 +124,7 @@ private class YouTubeBridge(
     private val onProgressCallback: (Long, Long, Float) -> Unit,
     private val onStateCallback: (Int) -> Unit,
     private val onErrorCallback: (Int) -> Unit,
+    private val onQualityInfoCallback: (String, String) -> Unit,
 ) {
     @JavascriptInterface
     fun onReady() {
@@ -133,6 +147,11 @@ private class YouTubeBridge(
     @JavascriptInterface
     fun onError(code: Int) {
         onErrorCallback(code)
+    }
+
+    @JavascriptInterface
+    fun onQualityInfo(levelsCsv: String?, currentQuality: String?) {
+        onQualityInfoCallback(levelsCsv.orEmpty(), currentQuality.orEmpty())
     }
 }
 
@@ -161,6 +180,9 @@ fun SandboxedYouTubePlayer(
     onVideoEnded: () -> Unit,
     onOpenExternal: () -> Unit,
     modifier: Modifier = Modifier,
+    selectedQualityId: String = QUALITY_MODE_MAX,
+    onAvailableQualitiesChanged: (List<VideoQualityOption>) -> Unit = {},
+    onActiveQualityChanged: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val safeVideoId = remember(youtubeId) {
@@ -236,7 +258,64 @@ fun SandboxedYouTubePlayer(
           <script>
             var ytPlayer = null;
             var loopOn = ${if (loopEnabled) "true" else "false"};
+            var qualityMode = '${selectedQualityId.filter { it.isLetterOrDigit() || it == '_' }.ifBlank { QUALITY_MODE_MAX }}';
             var progressTimer = null;
+            var qualityTickCount = 0;
+            var QUALITY_RANK = ['highres', 'hd2160', 'hd1440', 'hd1080', 'hd720', 'large', 'medium', 'small', 'tiny'];
+
+            function sortQualityLevels(levels) {
+              if (!Array.isArray(levels)) return [];
+              return levels
+                .filter(function(k) { return k && k !== 'auto' && k !== 'default'; })
+                .sort(function(a, b) {
+                  var ia = QUALITY_RANK.indexOf(a);
+                  var ib = QUALITY_RANK.indexOf(b);
+                  if (ia === -1) ia = 999;
+                  if (ib === -1) ib = 999;
+                  return ia - ib;
+                });
+            }
+
+            function reportQuality() {
+              try {
+                if (!ytPlayer || !window.AndroidYT) return;
+                var rawLevels = (typeof ytPlayer.getAvailableQualityLevels === 'function')
+                  ? (ytPlayer.getAvailableQualityLevels() || []) : [];
+                var levels = sortQualityLevels(rawLevels);
+                var current = (typeof ytPlayer.getPlaybackQuality === 'function')
+                  ? (ytPlayer.getPlaybackQuality() || '') : '';
+                window.AndroidYT.onQualityInfo(levels.join(','), current);
+              } catch (e) {}
+            }
+
+            function applyQualityMode(mode) {
+              try {
+                if (!ytPlayer) return;
+                var rawLevels = (typeof ytPlayer.getAvailableQualityLevels === 'function')
+                  ? (ytPlayer.getAvailableQualityLevels() || []) : [];
+                var levels = sortQualityLevels(rawLevels);
+                var target = 'default';
+                if (mode === 'AUTO') {
+                  target = 'default';
+                } else if (mode === 'MAX') {
+                  target = levels.length > 0 ? levels[0] : 'hd1080';
+                } else if (mode && mode.indexOf('yt_') === 0) {
+                  target = mode.substring(3);
+                } else if (mode) {
+                  target = mode;
+                }
+                if (typeof ytPlayer.setPlaybackQuality === 'function') {
+                  ytPlayer.setPlaybackQuality(target);
+                }
+                if (typeof ytPlayer.setPlaybackQualityRange === 'function') {
+                  if (target === 'default') {
+                    ytPlayer.setPlaybackQualityRange('tiny', 'highres');
+                  } else {
+                    ytPlayer.setPlaybackQualityRange(target, target);
+                  }
+                }
+              } catch (e) {}
+            }
 
             function startPolling() {
               if (progressTimer) clearInterval(progressTimer);
@@ -249,6 +328,10 @@ fun SandboxedYouTubePlayer(
                       ? (ytPlayer.getVideoLoadedFraction() || 0) : 0;
                     if (window.AndroidYT && isFinite(t) && isFinite(d)) {
                       window.AndroidYT.onProgress(t, d, isFinite(b) ? b : 0);
+                    }
+                    qualityTickCount++;
+                    if (qualityTickCount % 6 === 0) {
+                      reportQuality();
                     }
                   }
                 } catch (e) {}
@@ -287,6 +370,18 @@ fun SandboxedYouTubePlayer(
             window.ytSetLoop = function(enabled) {
               loopOn = !!enabled;
             };
+            window.ytSetQuality = function(modeOrKey) {
+              qualityMode = modeOrKey || 'MAX';
+              applyQualityMode(qualityMode);
+              setTimeout(reportQuality, 280);
+              setTimeout(reportQuality, 1200);
+            };
+            window.ytRefreshQuality = function() {
+              if (qualityMode === 'MAX') {
+                applyQualityMode('MAX');
+              }
+              reportQuality();
+            };
 
             function onYouTubeIframeAPIReady() {
               try {
@@ -320,17 +415,29 @@ fun SandboxedYouTubePlayer(
                         }
                         ytPlayer.setPlaybackRate(${playbackSpeed.coerceIn(0.5f, 2.0f)});
                         if (${if (isMuted) "true" else "false"}) ytPlayer.mute(); else ytPlayer.unMute();
+                        applyQualityMode(qualityMode);
                         ytPlayer.playVideo();
                       } catch (e) {}
                       if (window.AndroidYT) window.AndroidYT.onReady();
+                      setTimeout(reportQuality, 350);
+                      setTimeout(reportQuality, 1600);
                       startPolling();
                     },
                     onStateChange: function(event) {
                       if (window.AndroidYT) window.AndroidYT.onStateChange(event.data);
+                      if (event.data === 1) {
+                        if (qualityMode !== 'AUTO') {
+                          applyQualityMode(qualityMode);
+                        }
+                        setTimeout(reportQuality, 300);
+                      }
                       if (event.data === 0 && loopOn && ytPlayer) {
                         ytPlayer.seekTo(0, true);
                         ytPlayer.playVideo();
                       }
+                    },
+                    onPlaybackQualityChange: function(event) {
+                      reportQuality();
                     },
                     onError: function(event) {
                       if (window.AndroidYT) window.AndroidYT.onError(event.data || 153);
@@ -425,6 +532,19 @@ fun SandboxedYouTubePlayer(
                             }
                         }
                     },
+                    onQualityInfoCallback = { levelsCsv, currentKey ->
+                        post {
+                            val rawKeys = levelsCsv.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                            if (rawKeys.isNotEmpty()) {
+                                val options = VideoQualityHelper.buildYoutubeOptions(rawKeys)
+                                onAvailableQualitiesChanged(options)
+                            }
+                            if (currentKey.isNotBlank() && currentKey != "unknown") {
+                                val label = VideoQualityHelper.youtubeLabel(currentKey)
+                                onActiveQualityChanged(label)
+                            }
+                        }
+                    },
                 ),
                 "AndroidYT",
             )
@@ -507,6 +627,10 @@ fun SandboxedYouTubePlayer(
 
     LaunchedEffect(isMuted, isReady) {
         if (isReady) controller.setMuted(isMuted)
+    }
+
+    LaunchedEffect(selectedQualityId, isReady) {
+        if (isReady) controller.setQuality(selectedQualityId)
     }
 
     DisposableEffect(webView) {

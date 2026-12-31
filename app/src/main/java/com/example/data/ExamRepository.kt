@@ -72,6 +72,54 @@ class ExamRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun parseHonorRollEntries(raw: Any?): List<HonorRollEntry> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapIndexedNotNull { idx, item ->
+            val m = item as? Map<String, Any?> ?: return@mapIndexedNotNull null
+            val name = (m["studentName"] as? String).orEmpty().trim()
+            if (name.isBlank()) return@mapIndexedNotNull null
+            val maxScore = ((m["maxScore"] as? Number)?.toInt() ?: 100).coerceIn(1, 6000)
+            val score = ((m["score"] as? Number)?.toInt() ?: 0).coerceIn(0, maxScore)
+            val pct = ((m["percentage"] as? Number)?.toInt()
+                ?: ((score.toFloat() / maxScore.toFloat()) * 100f).roundToInt()).coerceIn(0, 100)
+            HonorRollEntry(
+                id = (m["id"] as? String).orEmpty().ifBlank { "hr_${idx + 1}" },
+                userId = (m["userId"] as? String).orEmpty(),
+                studentName = name,
+                studentTrack = (m["studentTrack"] as? String).orEmpty().ifBlank { "بكالوريا" },
+                score = score,
+                maxScore = maxScore,
+                percentage = pct,
+                rank = ((m["rank"] as? Number)?.toInt() ?: (idx + 1)).coerceIn(1, 100),
+                badge = (m["badge"] as? String).orEmpty(),
+                note = (m["note"] as? String).orEmpty(),
+                elapsedSeconds = ((m["elapsedSeconds"] as? Number)?.toInt() ?: 0).coerceAtLeast(0),
+                manual = m["manual"] as? Boolean ?: false,
+            )
+        }.sortedBy { it.rank }
+    }
+
+    private fun HonorRollEntry.toMap(fallbackIdx: Int): Map<String, Any> {
+        val safeMax = maxScore.coerceIn(1, 6000)
+        val safeScore = score.coerceIn(0, safeMax)
+        val safePct = ((safeScore.toFloat() / safeMax.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        return mapOf(
+            "id" to id.ifBlank { "hr_${fallbackIdx + 1}_${UUID.randomUUID().toString().take(4)}" }.take(64),
+            "userId" to userId.take(128),
+            "studentName" to studentName.trim().take(80),
+            "studentTrack" to studentTrack.trim().ifBlank { "بكالوريا" }.take(40),
+            "score" to safeScore,
+            "maxScore" to safeMax,
+            "percentage" to safePct,
+            "rank" to (fallbackIdx + 1),
+            "badge" to badge.trim().take(60),
+            "note" to note.trim().take(240),
+            "elapsedSeconds" to elapsedSeconds.coerceIn(0, 86400),
+            "manual" to manual,
+        )
+    }
+
     private fun ExamQuestion.toMap(fallbackIdx: Int): Map<String, Any> = buildMap {
         put("id", id.ifBlank { "q_${fallbackIdx + 1}" }.take(64))
         put("type", typeEnum.key)
@@ -138,6 +186,12 @@ class ExamRepository(private val db: FirebaseFirestore) {
                         totalPoints = (doc.getLong("totalPoints") ?: qs.sumOf { it.points }.toLong()).toInt(),
                         createdBy = doc.getString("createdBy").orEmpty(),
                         createdByName = doc.getString("createdByName").orEmpty(),
+                        honorRollEnabled = doc.getBoolean("honorRollEnabled") ?: true,
+                        honorRollTitle = doc.getString("honorRollTitle").orEmpty(),
+                        honorRollNote = doc.getString("honorRollNote").orEmpty(),
+                        honorRollMode = doc.getString("honorRollMode").orEmpty().ifBlank { HonorRollMode.AUTO.key },
+                        honorRollEntries = parseHonorRollEntries(doc.get("honorRollEntries")),
+                        honorRollUpdatedAtMs = doc.getLong("honorRollUpdatedAtMs") ?: 0L,
                         createdAt = doc.getTimestamp("createdAt"),
                         updatedAt = doc.getTimestamp("updatedAt"),
                     )
@@ -603,6 +657,111 @@ class ExamRepository(private val db: FirebaseFirestore) {
         throw e
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.DELETE, "exams/$examId/submissions/$submissionId")
+        Result.failure(e)
+    }
+
+    /**
+     * Saves the exam's Honor Roll directly on exams/{examId} (compatible with existing rules).
+     */
+    suspend fun saveHonorRoll(
+        examId: String,
+        enabled: Boolean,
+        title: String,
+        note: String,
+        mode: HonorRollMode,
+        entries: List<HonorRollEntry>,
+    ): Result<Unit> = try {
+        requireUid()
+        require(examId.isNotBlank()) { "معرف الامتحان غير صالح." }
+        val cleanEntries = entries.take(30).mapIndexed { idx, entry -> entry.toMap(idx) }
+        examsCol.document(examId).update(
+            mapOf(
+                "honorRollEnabled" to enabled,
+                "honorRollTitle" to title.trim().take(120),
+                "honorRollNote" to note.trim().take(400),
+                "honorRollMode" to mode.key,
+                "honorRollEntries" to cleanEntries,
+                "honorRollUpdatedAtMs" to System.currentTimeMillis(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ),
+        ).await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "exams/$examId")
+        Result.failure(e)
+    }
+
+    /**
+     * Recomputes the Honor Roll automatically from all submissions of an exam and publishes it.
+     * Optionally preserves any entries that the owner previously added manually.
+     */
+    suspend fun syncAutoHonorRollFromSubmissions(
+        exam: Exam,
+        preserveManual: Boolean = true,
+        maxCount: Int = 10,
+    ): Result<List<HonorRollEntry>> = try {
+        requireUid()
+        val snap = examsCol.document(exam.id).collection("submissions").get().await()
+        val submissions = snap.documents.mapNotNull { doc ->
+            runCatching {
+                ExamSubmission(
+                    id = doc.id,
+                    examId = doc.getString("examId").orEmpty().ifBlank { exam.id },
+                    examTitle = doc.getString("examTitle").orEmpty(),
+                    subject = doc.getString("subject").orEmpty(),
+                    userId = doc.getString("userId").orEmpty(),
+                    userName = doc.getString("userName").orEmpty(),
+                    studentTrack = doc.getString("studentTrack").orEmpty(),
+                    mcqScore = (doc.getLong("mcqScore") ?: 0L).toInt(),
+                    mcqMax = (doc.getLong("mcqMax") ?: 0L).toInt(),
+                    essayScore = (doc.getLong("essayScore") ?: 0L).toInt(),
+                    essayMax = (doc.getLong("essayMax") ?: 0L).toInt(),
+                    totalScore = (doc.getLong("totalScore") ?: 0L).toInt(),
+                    maxScore = (doc.getLong("maxScore") ?: 0L).toInt(),
+                    percentage = (doc.getLong("percentage") ?: 0L).toInt(),
+                    gradingStatus = doc.getString("gradingStatus").orEmpty().ifBlank { ExamGradingStatus.AUTO_GRADED.key },
+                    elapsedSeconds = (doc.getLong("elapsedSeconds") ?: 0L).toInt(),
+                    submittedAt = doc.getTimestamp("submittedAt"),
+                )
+            }.getOrNull()
+        }
+        val autoEntries = buildAutoHonorRoll(submissions, maxCount = maxCount)
+        val merged = if (preserveManual) {
+            val manualOnly = exam.honorRollEntries.filter { it.manual }
+            val combined = (autoEntries + manualOnly)
+                .sortedWith(
+                    compareByDescending<HonorRollEntry> { it.percentage }
+                        .thenByDescending { it.score }
+                        .thenBy { it.elapsedSeconds.takeIf { s -> s > 0 } ?: Int.MAX_VALUE },
+                )
+                .take(maxCount.coerceIn(1, 30))
+                .mapIndexed { idx, entry ->
+                    val rank = idx + 1
+                    entry.copy(
+                        rank = rank,
+                        badge = if (entry.manual && entry.badge.isNotBlank()) entry.badge else defaultBadgeForRank(rank, entry.percentage),
+                    )
+                }
+            combined
+        } else {
+            autoEntries
+        }
+        val nextMode = if (preserveManual && merged.any { it.manual }) HonorRollMode.MANUAL else HonorRollMode.AUTO
+        saveHonorRoll(
+            examId = exam.id,
+            enabled = exam.honorRollEnabled,
+            title = exam.honorRollTitle,
+            note = exam.honorRollNote,
+            mode = nextMode,
+            entries = merged,
+        ).getOrThrow()
+        Result.success(merged)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "exams/${exam.id}")
         Result.failure(e)
     }
 }

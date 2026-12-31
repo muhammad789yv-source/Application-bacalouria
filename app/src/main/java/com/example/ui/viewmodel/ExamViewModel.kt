@@ -11,6 +11,8 @@ import com.example.data.ExamGradingStatus
 import com.example.data.ExamQuestion
 import com.example.data.ExamRepository
 import com.example.data.ExamSubmission
+import com.example.data.HonorRollEntry
+import com.example.data.HonorRollMode
 import com.example.data.StudentExamResult
 import com.example.data.UiState
 import com.example.data.friendlyAiError
@@ -48,6 +50,9 @@ class ExamViewModel(
 
     private val _isGradingAi = MutableStateFlow(false)
     val isGradingAi: StateFlow<Boolean> = _isGradingAi.asStateFlow()
+
+    private val _isSavingHonorRoll = MutableStateFlow(false)
+    val isSavingHonorRoll: StateFlow<Boolean> = _isSavingHonorRoll.asStateFlow()
 
     private var examsJob: Job? = null
     private var resultsJob: Job? = null
@@ -325,6 +330,7 @@ class ExamViewModel(
                     gradingStatus = ExamGradingStatus.AI_GRADED,
                 ).onSuccess {
                     onNotify("تم تصحيح جميع الأسئلة المقالية بالذكاء الاصطناعي وحفظ النتيجة للطالب.")
+                    autoSyncHonorRollIfEligible(submission.examId)
                     onDone()
                 }.onFailure { err ->
                     onNotify(friendlyArabicFirestoreError(err))
@@ -354,11 +360,77 @@ class ExamViewModel(
                 gradingStatus = status,
             ).onSuccess {
                 onNotify("تم حفظ التصحيح وإرسال النتيجة إلى «نتائجي» للطالب.")
+                autoSyncHonorRollIfEligible(submission.examId)
                 onDone()
             }.onFailure { err ->
                 onNotify(friendlyArabicFirestoreError(err))
             }
             _isSaving.value = false
+        }
+    }
+
+    private fun autoSyncHonorRollIfEligible(examId: String) {
+        if (!isAdmin) return
+        val exam = (examsState.value as? UiState.Success)?.data?.firstOrNull { it.id == examId } ?: return
+        if (exam.honorRollModeEnum == HonorRollMode.MANUAL) return
+        viewModelScope.launch {
+            examRepository.syncAutoHonorRollFromSubmissions(exam, preserveManual = true, maxCount = 10)
+        }
+    }
+
+    fun saveHonorRoll(
+        examId: String,
+        enabled: Boolean,
+        title: String,
+        note: String,
+        mode: HonorRollMode,
+        entries: List<HonorRollEntry>,
+        onSaved: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isSavingHonorRoll.value = true
+            examRepository.saveHonorRoll(
+                examId = examId,
+                enabled = enabled,
+                title = title,
+                note = note,
+                mode = mode,
+                entries = entries,
+            ).onSuccess {
+                onNotify("تم حفظ وتحديث لوحة الشرف ونشرها للطلاب 🏆")
+                onSaved()
+            }.onFailure { err ->
+                onNotify(friendlyArabicFirestoreError(err))
+            }
+            _isSavingHonorRoll.value = false
+        }
+    }
+
+    fun generateAndSaveAutoHonorRoll(
+        exam: Exam,
+        preserveManual: Boolean = true,
+        silent: Boolean = false,
+        onDone: (List<HonorRollEntry>) -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            _isSavingHonorRoll.value = true
+            examRepository.syncAutoHonorRollFromSubmissions(
+                exam = exam,
+                preserveManual = preserveManual,
+                maxCount = 10,
+            ).onSuccess { list ->
+                if (!silent) {
+                    if (list.isEmpty()) {
+                        onNotify("لا توجد تسليمات كافية حالياً لتوليد لوحة الشرف — يمكنك إضافة الأبطال يدوياً!")
+                    } else {
+                        onNotify("تم تحديث لوحة الشرف تلقائياً بـ ${list.size} طالب 🏆")
+                    }
+                }
+                onDone(list)
+            }.onFailure { err ->
+                if (!silent) onNotify(friendlyArabicFirestoreError(err))
+            }
+            _isSavingHonorRoll.value = false
         }
     }
 }

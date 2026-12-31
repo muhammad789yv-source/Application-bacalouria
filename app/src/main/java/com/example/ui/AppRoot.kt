@@ -135,6 +135,7 @@ import com.example.ui.screens.BacklogScreen
 import com.example.ui.screens.CompetitionsScreen
 import com.example.ui.screens.ControlPanelScreen
 import com.example.ui.screens.ExamsScreen
+import com.example.ui.screens.HonorRollScreen
 import com.example.ui.screens.FocusTimerScreen
 import com.example.ui.screens.ChallengesScreen
 import com.example.ui.screens.ForceUpdateScreen
@@ -711,6 +712,7 @@ fun AppRoot(
     var showSupportCenter by remember { mutableStateOf(false) }
     var showAnnouncements by remember { mutableStateOf(false) }
     var showExams by remember { mutableStateOf(false) }
+    var showHonorRoll by remember { mutableStateOf(false) }
     var showQuickToolsMenu by remember { mutableStateOf(false) }
     var showGlobalSpamBot by remember { mutableStateOf(false) }
     var examsCourseFilterId by remember { mutableStateOf<String?>(null) }
@@ -839,6 +841,23 @@ fun AppRoot(
                     showExams = false
                     examsCourseFilterId = null
                 },
+                onNotify = { msg ->
+                    mainViewModel.showMessage(msg)
+                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                },
+            )
+        }
+        return
+    }
+
+    // لوحة شرف الأبطال — شاشة كاملة فوق التطبيق.
+    if (showHonorRoll) {
+        OverlayWithSnackbar(snackbarHostState) {
+            HonorRollScreen(
+                viewModel = examViewModel,
+                isAdmin = isAdmin,
+                initialExamId = "ALL",
+                onClose = { showHonorRoll = false },
                 onNotify = { msg ->
                     mainViewModel.showMessage(msg)
                     android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
@@ -1991,6 +2010,7 @@ fun AppRoot(
             add(QuickToolEntry("videos", "الفيديوهات", "كورسات وشرح", Icons.Filled.PlayCircle, androidx.compose.ui.graphics.Color(0xFF3B82F6), testTag = "quick_videos") { currentTab = AppTab.VIDEOS })
             add(QuickToolEntry("library", "المكتبة", "كتب وملفات PDF", Icons.Filled.MenuBook, androidx.compose.ui.graphics.Color(0xFF8B5CF6), testTag = "quick_library") { currentTab = AppTab.LIBRARY })
             add(QuickToolEntry("exams", "الامتحانات", "اختياري ومقالي", Icons.Filled.Quiz, androidx.compose.ui.graphics.Color(0xFFEF4444), testTag = "quick_exams") { examsCourseFilterId = null; showExams = true })
+            add(QuickToolEntry("honor_roll", "لوحة الشرف", "تكريم الأبطال", Icons.Filled.EmojiEvents, androidx.compose.ui.graphics.Color(0xFFF59E0B), testTag = "quick_honor_roll") { showHonorRoll = true })
             add(QuickToolEntry("groups", "الجروبات", "قنوات ومحادثات", Icons.Filled.Groups, scheme.secondary, badgeCount = incomingFriendRequestsCount, testTag = "quick_groups") { currentTab = AppTab.GROUPS })
             add(QuickToolEntry("schedule", "الجدول", "مواعيد المذاكرة", Icons.Filled.Schedule, androidx.compose.ui.graphics.Color(0xFFF59E0B), testTag = "quick_schedule") { currentTab = AppTab.SCHEDULE })
             add(QuickToolEntry("focus", "التركيز", "مؤقت بومودورو", Icons.Filled.Timer, androidx.compose.ui.graphics.Color(0xFF06B6D4), testTag = "quick_focus") { currentTab = AppTab.FOCUS })

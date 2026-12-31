@@ -69,6 +69,11 @@ class VideoProgressStore private constructor(context: Context) {
     )
     val preferredSpeed: StateFlow<Float> = _preferredSpeed.asStateFlow()
 
+    private val _preferredQuality = MutableStateFlow(
+        prefs.getString(KEY_PREFERRED_QUALITY, DEFAULT_QUALITY_MODE).orEmpty().ifBlank { DEFAULT_QUALITY_MODE },
+    )
+    val preferredQuality: StateFlow<String> = _preferredQuality.asStateFlow()
+
     private fun loadAll(): Map<String, VideoWatchProgress> {
         val raw = prefs.getString(KEY_PROGRESS_JSON, null) ?: return emptyMap()
         return runCatching {
@@ -237,10 +242,18 @@ class VideoProgressStore private constructor(context: Context) {
         _preferredSpeed.value = safe
     }
 
+    fun setPreferredQuality(qualityId: String) {
+        val safe = qualityId.trim().ifBlank { DEFAULT_QUALITY_MODE }
+        prefs.edit().putString(KEY_PREFERRED_QUALITY, safe).apply()
+        _preferredQuality.value = safe
+    }
+
     companion object {
         private const val PREFS_NAME = "baccalaureate_video_progress"
         private const val KEY_PROGRESS_JSON = "video_progress_json"
         private const val KEY_PREFERRED_SPEED = "preferred_speed"
+        private const val KEY_PREFERRED_QUALITY = "preferred_quality"
+        const val DEFAULT_QUALITY_MODE = "MAX"
         private const val MAX_NOTE_LEN = 160
         private const val MAX_BOOKMARKS_PER_VIDEO = 40
         private const val MAX_TRACKED_VIDEOS = 200
