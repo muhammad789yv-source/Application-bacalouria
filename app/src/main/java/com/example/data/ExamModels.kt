@@ -106,6 +106,7 @@ data class Exam(
     val timeLimitMinutes: Int = 20,
     val passingPercent: Int = 50,
     val allowRetake: Boolean = true,
+    val maxAttempts: Int = 0, // 0 = unlimited (when allowRetake=true), 1 = single attempt only, N = exact max
     val published: Boolean = true,
     val isClosed: Boolean = false,
     val accessCode: String = "",
@@ -133,6 +134,32 @@ data class Exam(
     val hasEssay: Boolean get() = essayCount > 0
     val requiresAccessCode: Boolean get() = accessCode.isNotBlank()
     val hasScheduleWindow: Boolean get() = startsAtMs > 0L || endsAtMs > 0L
+
+    /** Effective max attempts: explicit maxAttempts (>0), else 1 if !allowRetake, else 0 (unlimited). */
+    val effectiveMaxAttempts: Int
+        get() = when {
+            maxAttempts > 0 -> maxAttempts
+            !allowRetake -> 1
+            else -> 0
+        }
+
+    val isSingleAttemptOnly: Boolean get() = effectiveMaxAttempts == 1
+
+    fun remainingAttempts(usedCount: Int): Int? =
+        if (effectiveMaxAttempts <= 0) null else (effectiveMaxAttempts - usedCount.coerceAtLeast(0)).coerceAtLeast(0)
+
+    fun isExhausted(usedCount: Int): Boolean =
+        effectiveMaxAttempts > 0 && usedCount >= effectiveMaxAttempts
+
+    fun attemptsBadgeLabel(usedCount: Int): String = when {
+        effectiveMaxAttempts == 1 && usedCount >= 1 -> "محاولة واحدة • تم التأدية ✓"
+        effectiveMaxAttempts == 1 -> "محاولة واحدة فقط"
+        effectiveMaxAttempts > 1 && usedCount >= effectiveMaxAttempts -> "انتهت المحاولات ($usedCount/$effectiveMaxAttempts)"
+        effectiveMaxAttempts > 1 && usedCount > 0 -> "متبقي ${effectiveMaxAttempts - usedCount} من $effectiveMaxAttempts"
+        effectiveMaxAttempts > 1 -> "$effectiveMaxAttempts محاولات"
+        usedCount > 0 -> "محاولات مفتوحة ($usedCount)"
+        else -> "محاولات مفتوحة"
+    }
 
     fun accessStatus(nowMs: Long = System.currentTimeMillis()): ExamAccessStatus = when {
         isClosed -> ExamAccessStatus.CLOSED

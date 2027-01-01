@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -1166,14 +1168,45 @@ class AiRepository {
         }
     }
 
-    /** بيصحّح إجابة سؤال مقالي ويحدد الدرجة من 10 والنقاط اللي ناقصة. */
+    private fun extractCleanJsonObject(raw: String): JSONObject {
+        val trimmed = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        return try {
+            JSONObject(trimmed)
+        } catch (_: JSONException) {
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            if (start >= 0 && end > start) {
+                JSONObject(trimmed.substring(start, end + 1))
+            } else {
+                throw JSONException("Invalid JSON envelope")
+            }
+        }
+    }
+
+    private fun decodeBase64ToBitmap(base64: String): Bitmap? {
+        if (base64.isBlank()) return null
+        return runCatching {
+            val clean = base64.substringAfter("base64,", base64)
+            val bytes = Base64.decode(clean, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { prepareBitmapForAi(it, MAX_CHAT_IMAGE_DIMENSION) }
+        }.getOrNull()
+    }
+
+    /** بيصحّح إجابة سؤال مقالي (نص أو صورة خط يد) ويحدد الدرجة من 10 والنقاط اللي ناقصة. */
     suspend fun gradeEssayAnswer(
         question: String,
         keyPoints: List<String>,
         modelAnswer: String,
         studentAnswer: String,
+        studentImageBase64: String = "",
     ): Result<EssayGrade> {
-        if (studentAnswer.isBlank()) {
+        val decodedImage = decodeBase64ToBitmap(studentImageBase64)
+        if (studentAnswer.isBlank() && decodedImage == null) {
             return Result.success(
                 EssayGrade(
                     score = 0,
@@ -1183,25 +1216,34 @@ class AiRepository {
             )
         }
         return try {
-            val prompt = buildString {
+            val promptText = buildString {
                 appendLine("أنت مصحّح امتحان بكالوريا، وصحّح إجابة الطالب على السؤال المقالي التالي بإنصاف ووضوح.")
                 appendLine("السؤال: $question")
                 if (keyPoints.isNotEmpty()) {
                     appendLine("نقاط لازم تتواجد في الإجابة الكاملة: ${keyPoints.joinToString(" | ")}")
                 }
                 if (modelAnswer.isNotBlank()) appendLine("إجابة نموذجية مختصرة: ${modelAnswer.take(600)}")
-                appendLine("إجابة الطالب: ${studentAnswer.take(2000)}")
+                if (studentAnswer.isNotBlank()) {
+                    appendLine("إجابة الطالب المكتوبة: ${studentAnswer.take(2000)}")
+                }
+                if (decodedImage != null) {
+                    appendLine("مرفق صورة إجابة الطالب بخط اليد — اقرأها بدقة وصحّح محتواها.")
+                }
                 appendLine("إدّي درجة من 0 لـ 10، وحكم في جملة واحدة بالعربي، والنقاط اللي ناقصة في إجابته، وإجابة نموذجية قصيرة.")
-                appendLine("لو الإجابة بعيدة عن السؤال أو فاضية، ادّي درجة صفر واذكر السبب.")
+                appendLine("لو الإجابة بعيدة عن السؤال أو غير واضحة تماماً، وضّح السبب بإنصاف.")
+            }
+            val requestContent = content {
+                if (decodedImage != null) image(decodedImage)
+                text(promptText)
             }
             val jsonString = runWithFallback(
                 firstModel = fastEssayGradeModel,
                 secondModel = essayGradeModel,
-                firstTimeoutMs = FAST_JSON_TIMEOUT_MS,
-                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
+                firstTimeoutMs = if (decodedImage != null) 20_000L else FAST_JSON_TIMEOUT_MS,
+                secondTimeoutMs = if (decodedImage != null) 24_000L else PRIMARY_TIMEOUT_MS,
             ) { model ->
                 val buffer = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
+                model.generateContentStream(requestContent).collect { chunk ->
                     buffer.append(chunk.text.orEmpty())
                 }
                 buffer.toString()
@@ -1209,7 +1251,7 @@ class AiRepository {
             if (jsonString.isBlank()) {
                 return Result.failure(IllegalStateException("لم يُرجع النموذج تصحيحاً."))
             }
-            val root = JSONObject(jsonString)
+            val root = extractCleanJsonObject(jsonString)
             val missing = root.optJSONArray("missing")?.let { arr ->
                 (0 until arr.length()).map { arr.optString(it, "").trim() }.filter { it.isNotBlank() }.take(6)
             } ?: emptyList()
@@ -1354,7 +1396,15 @@ class AiRepository {
                 return Result.failure(IllegalStateException("لم يُرجع الذكاء الاصطناعي أي أسئلة."))
             }
             onProgress(totalRequested, totalRequested, "جارٍ مراجعة التنسيق وترتيب الأسئلة…")
-            val root = JSONObject(jsonString)
+            val root = try {
+                extractCleanJsonObject(jsonString)
+            } catch (parseErr: Exception) {
+                Log.w(TAG, "Malformed JSON from first exam model; retrying with secondary", parseErr)
+                val retryJson = withTimeout(secondTimeoutMs) {
+                    streamQuestions(secondModel, "إعادة تنسيق الأسئلة بالنموذج البديل…")
+                }
+                extractCleanJsonObject(retryJson)
+            }
             val arr = root.optJSONArray("questions")
                 ?: return Result.failure(IllegalStateException("تنسيق الأسئلة غير صالح، أعد المحاولة."))
             val parsed = buildList {

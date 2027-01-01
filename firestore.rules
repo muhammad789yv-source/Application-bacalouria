@@ -473,6 +473,8 @@ service cloud.firestore {
         data.passingPercent is int && data.passingPercent >= 1 && data.passingPercent <= 100 &&
         data.totalPoints is int && data.totalPoints >= 1 && data.totalPoints <= 6000 &&
         (!('isClosed' in data) || data.isClosed is bool) &&
+        (!('allowRetake' in data) || data.allowRetake is bool) &&
+        (!('maxAttempts' in data) || (data.maxAttempts is int && data.maxAttempts >= 0 && data.maxAttempts <= 100)) &&
         (!('accessCode' in data) || (data.accessCode is string && data.accessCode.size() <= 32)) &&
         (!('startsAtMs' in data) || (data.startsAtMs is int && data.startsAtMs >= 0)) &&
         (!('endsAtMs' in data) || (data.endsAtMs is int && data.endsAtMs >= 0)) &&
@@ -709,6 +711,7 @@ service cloud.firestore {
               incoming().gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED'] &&
               exists(/databases/$(database)/documents/exams/$(incoming().examId)) &&
               get(/databases/$(database)/documents/exams/$(incoming().examId)).data.published == true &&
+              get(/databases/$(database)/documents/exams/$(incoming().examId)).data.get('isClosed', false) != true &&
               incoming().maxScore == get(/databases/$(database)/documents/exams/$(incoming().examId)).data.totalPoints)
           );
         allow update: if isAdmin() && isValidId(resultId) &&
@@ -743,7 +746,7 @@ service cloud.firestore {
 
     // --- Live Published Study Resources (Control Panel -> All Students) ---
     match /public_resources/{resourceId} {
-      allow get: if isSignedIn() && isValidId(resourceId) && (existing().published == true || isAdmin());
+      allow get: if isSignedIn() && isValidId(resourceId) && (resource == null || existing().published == true || isAdmin());
       allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
 
       allow create: if isAdmin() &&
@@ -899,7 +902,7 @@ service cloud.firestore {
 
     // --- Competitions & Question Bank (Owner/Admin uploads, Students compete) ---
     match /competitions/{compId} {
-      allow get: if isSignedIn() && isValidId(compId) && (existing().active == true || isAdmin());
+      allow get: if isSignedIn() && isValidId(compId) && (resource == null || existing().active == true || isAdmin());
       allow list: if isSignedIn() && (resource.data.active == true || isAdmin());
 
       allow create: if isAdmin() &&
@@ -1065,7 +1068,7 @@ service cloud.firestore {
 
     // --- Digital PDF Library (Owner/Admin uploads links & covers, Students browse & download) ---
     match /library_books/{bookId} {
-      allow get: if isSignedIn() && isValidId(bookId) && (existing().published == true || isAdmin());
+      allow get: if isSignedIn() && isValidId(bookId) && (resource == null || existing().published == true || isAdmin());
       allow list: if isSignedIn() && (resource.data.published == true || isAdmin());
 
       allow create: if isAdmin() &&
@@ -1117,7 +1120,7 @@ service cloud.firestore {
     // --- Educational Study Videos (YouTube, direct URL, or uploaded blobs) ---
     match /study_videos/{videoId} {
       allow get: if isSignedIn() && isValidId(videoId) &&
-        (existing().published == true || existing().createdBy == request.auth.uid || isAdmin());
+        (resource == null || existing().published == true || existing().createdBy == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
         (resource.data.published == true || resource.data.createdBy == request.auth.uid || isAdmin());
 
@@ -1372,7 +1375,7 @@ service cloud.firestore {
     // --- Technical Support Tickets (AI escalation + Human Admin replies) ---
     match /support_tickets/{ticketId} {
       allow get: if isSignedIn() && isValidId(ticketId) &&
-        (existing().userId == request.auth.uid || isAdmin());
+        (resource == null || existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
         (resource.data.userId == request.auth.uid || isAdmin());
 
@@ -1998,7 +2001,7 @@ service cloud.firestore {
     // --- Structured Exams System (MCQ + Essay, Course-attached, Manual & AI Grading) ---
     match /exams/{examId} {
       allow get: if isSignedIn() && isValidId(examId) &&
-        (resource.data.published == true || isAdmin());
+        (resource == null || resource.data.published == true || isAdmin());
       allow list: if isSignedIn() &&
         (resource.data.published == true || isAdmin());
       allow create: if isAdmin() && isValidId(examId) &&
@@ -2012,16 +2015,60 @@ service cloud.firestore {
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isAdmin() && isValidId(examId);
 
+      // Atomic per-user attempt counter enforcing strict single-attempt / maxAttempts server-side
+      match /attempt_locks/{userId} {
+        allow get: if isSignedIn() && isValidId(examId) && isValidId(userId) &&
+          (resource == null || request.auth.uid == userId || isAdmin());
+        allow list: if isAdmin() && isValidId(examId);
+        allow create: if isSignedIn() && isValidId(examId) && isValidId(userId) &&
+          (isOwner(userId) || isAdmin()) &&
+          isUserActiveForCommunity() &&
+          exists(/databases/$(database)/documents/exams/$(examId)) &&
+          (isAdmin() || get(/databases/$(database)/documents/exams/$(examId)).data.published == true) &&
+          (isAdmin() || get(/databases/$(database)/documents/exams/$(examId)).data.get('isClosed', false) != true) &&
+          incoming().userId == userId &&
+          incoming().examId == examId &&
+          incoming().attemptsUsed is int && incoming().attemptsUsed == 1 &&
+          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        allow update: if isSignedIn() && isValidId(examId) && isValidId(userId) && (
+          isAdmin() || (
+            isOwner(userId) &&
+            isUserActiveForCommunity() &&
+            incoming().userId == existing().userId &&
+            incoming().examId == existing().examId &&
+            incoming().attemptsUsed is int &&
+            incoming().attemptsUsed == existing().attemptsUsed + 1 &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+            exists(/databases/$(database)/documents/exams/$(examId)) &&
+            get(/databases/$(database)/documents/exams/$(examId)).data.get('isClosed', false) != true &&
+            get(/databases/$(database)/documents/exams/$(examId)).data.get('allowRetake', true) == true &&
+            (get(/databases/$(database)/documents/exams/$(examId)).data.get('maxAttempts', 0) == 0 ||
+              incoming().attemptsUsed <= get(/databases/$(database)/documents/exams/$(examId)).data.get('maxAttempts', 0))
+          )
+        );
+        allow delete: if isAdmin() && isValidId(examId) && isValidId(userId);
+      }
+
       match /submissions/{subId} {
         allow get: if isSignedIn() && isValidId(examId) && isValidId(subId) &&
-          (resource.data.userId == request.auth.uid || isAdmin());
+          (resource == null || resource.data.userId == request.auth.uid || isAdmin());
         allow list: if isSignedIn() && isValidId(examId) &&
           (resource.data.userId == request.auth.uid || isAdmin());
         allow create: if isSignedIn() && isUserActiveForCommunity() &&
           isValidId(examId) && isValidId(subId) &&
           exists(/databases/$(database)/documents/exams/$(examId)) &&
           (get(/databases/$(database)/documents/exams/$(examId)).data.published == true || isAdmin()) &&
-          (isAdmin() || get(/databases/$(database)/documents/exams/$(examId)).data.get('isClosed', false) != true) &&
+          (isAdmin() || (
+            get(/databases/$(database)/documents/exams/$(examId)).data.get('isClosed', false) != true &&
+            (
+              !exists(/databases/$(database)/documents/exams/$(examId)/attempt_locks/$(request.auth.uid)) ||
+              (get(/databases/$(database)/documents/exams/$(examId)).data.get('allowRetake', true) == true &&
+                (get(/databases/$(database)/documents/exams/$(examId)).data.get('maxAttempts', 0) == 0 ||
+                  get(/databases/$(database)/documents/exams/$(examId)/attempt_locks/$(request.auth.uid)).data.attemptsUsed <
+                    get(/databases/$(database)/documents/exams/$(examId)).data.get('maxAttempts', 0)))
+            ) &&
+            getAfter(/databases/$(database)/documents/exams/$(examId)/attempt_locks/$(request.auth.uid)).data.attemptsUsed >= 1
+          )) &&
           incoming().examId == examId &&
           incoming().userId == request.auth.uid &&
           incoming().answers is list && incoming().answers.size() <= 60 &&
@@ -2084,7 +2131,7 @@ service cloud.firestore {
 
     match /verification_requests/{reqId} {
       allow get: if isSignedIn() && isValidId(reqId) &&
-        (resource.data.requesterUid == request.auth.uid || isAdmin());
+        (resource == null || resource.data.requesterUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
         (resource.data.requesterUid == request.auth.uid || isAdmin());
       allow create: if isSignedIn() && isValidId(reqId) &&
@@ -2111,7 +2158,7 @@ service cloud.firestore {
 
     match /spam_bot_appeals/{appealId} {
       allow get: if isSignedIn() && isValidId(appealId) &&
-        (resource.data.requesterUid == request.auth.uid || isAdmin() ||
+        (resource == null || resource.data.requesterUid == request.auth.uid || isAdmin() ||
           (resource.data.spaceId is string && resource.data.spaceId.size() >= 1 &&
             exists(/databases/$(database)/documents/social_spaces/$(resource.data.spaceId)) &&
             request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(resource.data.spaceId)).data.adminUids));

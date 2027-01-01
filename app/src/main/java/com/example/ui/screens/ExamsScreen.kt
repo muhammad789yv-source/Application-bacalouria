@@ -168,6 +168,9 @@ fun ExamsScreen(
             list.maxByOrNull { it.submittedAt?.seconds ?: 0L }
         }
     }
+    val attemptsCountByExam = remember(myResults) {
+        myResults.groupingBy { it.examId }.eachCount()
+    }
 
     Box(
         modifier = Modifier
@@ -406,11 +409,13 @@ fun ExamsScreen(
                     } else {
                         items(filteredExams, key = { it.id }) { exam ->
                             val latest = latestResultByExam[exam.id]
+                            val attemptsUsed = attemptsCountByExam[exam.id] ?: 0
                             val accessStatus = exam.accessStatus(nowMs)
                             ExamCard(
                                 exam = exam,
                                 accessStatus = accessStatus,
                                 latestResult = latest,
+                                attemptsUsed = attemptsUsed,
                                 isAdmin = isAdmin,
                                 onStart = {
                                     if (!isAdmin) {
@@ -429,14 +434,25 @@ fun ExamsScreen(
                                             }
                                             ExamAccessStatus.OPEN -> Unit
                                         }
-                                        if (!exam.allowRetake && latest != null) {
-                                            onNotify("أديت هذا الامتحان بالفعل ولا يُسمح بإعادته.")
+                                        if (exam.isExhausted(attemptsUsed)) {
+                                            val limit = exam.effectiveMaxAttempts
+                                            onNotify(
+                                                if (limit == 1) {
+                                                    "لقد أدّيت هذا الامتحان بالفعل ولا يُسمح بالدخول مرة أخرى نهائياً (1/1)."
+                                                } else {
+                                                    "لقد استنفدت عدد المحاولات المسموحة لهذا الامتحان ($attemptsUsed/$limit)."
+                                                },
+                                            )
                                             return@ExamCard
                                         }
-                                        if (exam.requiresAccessCode) {
-                                            codePromptExam = exam
-                                            return@ExamCard
+                                        viewModel.verifyCanStartExam(exam, attemptsUsed) {
+                                            if (exam.requiresAccessCode) {
+                                                codePromptExam = exam
+                                            } else {
+                                                runningExam = exam
+                                            }
                                         }
+                                        return@ExamCard
                                     }
                                     runningExam = exam
                                 },
@@ -561,7 +577,7 @@ fun ExamsScreen(
             courses = courses,
             isSaving = isSaving,
             onDismiss = { showCreateEditor = false },
-            onSave = { title, subject, desc, cId, cTitle, minutes, passPct, allowRetake, published, isClosed, accessCode, startsAtMs, endsAtMs, coverBase64, qs ->
+            onSave = { title, subject, desc, cId, cTitle, minutes, passPct, allowRetake, maxAttempts, published, isClosed, accessCode, startsAtMs, endsAtMs, coverBase64, qs ->
                 viewModel.saveExam(
                     examId = editingExam?.id,
                     title = title,
@@ -572,6 +588,7 @@ fun ExamsScreen(
                     timeLimitMinutes = minutes,
                     passingPercent = passPct,
                     allowRetake = allowRetake,
+                    maxAttempts = maxAttempts,
                     published = published,
                     isClosed = isClosed,
                     accessCode = accessCode,
@@ -617,6 +634,9 @@ fun ExamsScreen(
             onSaveManual = { sub, updated, overall ->
                 viewModel.saveManualGrades(sub, updated, overall, ExamGradingStatus.MANUAL_GRADED)
             },
+            onDeleteAndReset = { sub ->
+                viewModel.deleteSubmissionAndResetAttempt(sub)
+            },
         )
     }
 
@@ -644,6 +664,7 @@ fun ExamCard(
     exam: Exam,
     accessStatus: ExamAccessStatus = exam.accessStatus(),
     latestResult: StudentExamResult?,
+    attemptsUsed: Int = 0,
     isAdmin: Boolean,
     onStart: () -> Unit,
     onOpenGrading: () -> Unit,
@@ -660,11 +681,22 @@ fun ExamCard(
         ExamKind.MIXED -> Color(0xFF0F766E)
     }
     val statusColor = examStatusColor(accessStatus)
-    val lockedForStudent = !isAdmin && accessStatus != ExamAccessStatus.OPEN
+    val isAttemptsExhausted = !isAdmin && exam.isExhausted(attemptsUsed)
+    val lockedForStudent = !isAdmin && (accessStatus != ExamAccessStatus.OPEN || isAttemptsExhausted)
+    val attemptColor = when {
+        isAttemptsExhausted -> Color(0xFFDC2626)
+        exam.isSingleAttemptOnly -> Color(0xFFD97706)
+        exam.effectiveMaxAttempts > 1 -> Color(0xFF4F46E5)
+        else -> Color(0xFF059669)
+    }
+    val remainingAttempts = exam.remainingAttempts(attemptsUsed)
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isAttemptsExhausted) Color(0xFFDC2626).copy(alpha = 0.35f) else accent.copy(alpha = 0.25f),
+        ),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
@@ -674,8 +706,8 @@ fun ExamCard(
                     title = exam.title,
                     height = 148.dp,
                     cornerRadius = 0.dp,
-                    badgeText = accessStatus.labelAr,
-                    badgeColor = statusColor,
+                    badgeText = if (isAttemptsExhausted) "تم التأدية 🔒" else accessStatus.labelAr,
+                    badgeColor = if (isAttemptsExhausted) Color(0xFFDC2626) else statusColor,
                 )
             }
             Column(
@@ -688,14 +720,18 @@ fun ExamCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = accent.copy(alpha = 0.14f),
+                        color = (if (isAttemptsExhausted) Color(0xFFDC2626) else accent).copy(alpha = 0.14f),
                         modifier = Modifier.size(44.dp),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (lockedForStudent) Icons.Filled.Lock else if (exam.hasEssay) Icons.Filled.FactCheck else Icons.Filled.Quiz,
                                 contentDescription = null,
-                                tint = if (lockedForStudent) statusColor else accent,
+                                tint = when {
+                                    isAttemptsExhausted -> Color(0xFFDC2626)
+                                    lockedForStudent -> statusColor
+                                    else -> accent
+                                },
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -723,6 +759,7 @@ fun ExamCard(
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             ExamMetaChip(accessStatus.labelAr, statusColor)
+                            ExamMetaChip(exam.attemptsBadgeLabel(if (isAdmin) 0 else attemptsUsed), attemptColor)
                             if (exam.requiresAccessCode) {
                                 ExamMetaChip("بكود دخول", Color(0xFF9333EA))
                             }
@@ -786,6 +823,38 @@ fun ExamCard(
                     }
                 }
 
+                if (isAttemptsExhausted) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFDC2626).copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = Color(0xFFDC2626),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (exam.isSingleAttemptOnly) {
+                                    "هذا الامتحان لمحاولة واحدة فقط وقد أدّيته بالفعل — لا يمكن الدخول مرة أخرى."
+                                } else {
+                                    "تم استنفاد جميع المحاولات المسموحة ($attemptsUsed/${exam.effectiveMaxAttempts}). تواصل مع الإدارة لإعادة الإتاحة."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFB91C1C),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -799,11 +868,14 @@ fun ExamCard(
                     ) {
                         val btnLabel = when {
                             isAdmin -> "معاينة / حل الامتحان"
+                            isAttemptsExhausted && exam.isSingleAttemptOnly -> "تم تأدية الامتحان ✓"
+                            isAttemptsExhausted -> "انتهت المحاولات"
                             accessStatus == ExamAccessStatus.CLOSED -> "الامتحان مغلق"
                             accessStatus == ExamAccessStatus.NOT_STARTED -> "لم يبدأ بعد"
                             accessStatus == ExamAccessStatus.ENDED -> "انتهى الوقت"
                             exam.requiresAccessCode -> "دخول بالكود"
-                            latestResult != null && exam.allowRetake -> "إعادة الامتحان"
+                            latestResult != null && remainingAttempts != null && remainingAttempts > 0 -> "إعادة الامتحان (متبقي $remainingAttempts)"
+                            latestResult != null -> "إعادة الامتحان"
                             else -> "ابدأ الامتحان"
                         }
                         if (exam.requiresAccessCode && !lockedForStudent && !isAdmin) {
@@ -990,13 +1062,20 @@ fun CourseExamsSection(
             }
         } else {
             exams.forEach { exam ->
-                val latest = myResults.filter { it.examId == exam.id }.maxByOrNull { it.submittedAt?.seconds ?: 0L }
+                val examResults = myResults.filter { it.examId == exam.id }
+                val latest = examResults.maxByOrNull { it.submittedAt?.seconds ?: 0L }
+                val attemptsUsed = examResults.size
+                val exhausted = !isAdmin && exam.isExhausted(attemptsUsed)
                 val st = exam.accessStatus()
-                val stColor = examStatusColor(st)
+                val stColor = if (exhausted) Color(0xFFDC2626) else examStatusColor(st)
+                val locked = !isAdmin && (st != ExamAccessStatus.OPEN || exhausted)
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    border = BorderStroke(
+                        1.dp,
+                        if (exhausted) Color(0xFFDC2626).copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onStartExam(exam) },
@@ -1007,25 +1086,38 @@ fun CourseExamsSection(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(
-                            if (!isAdmin && st != ExamAccessStatus.OPEN) Icons.Filled.Lock else Icons.Filled.FactCheck,
+                            if (locked) Icons.Filled.Lock else Icons.Filled.FactCheck,
                             contentDescription = null,
-                            tint = if (!isAdmin && st != ExamAccessStatus.OPEN) stColor else MaterialTheme.colorScheme.primary,
+                            tint = if (locked) stColor else MaterialTheme.colorScheme.primary,
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(exam.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
-                                text = "${st.labelAr}" +
+                                text = "${st.labelAr} • ${exam.attemptsBadgeLabel(if (isAdmin) 0 else attemptsUsed)}" +
                                     (if (exam.requiresAccessCode) " • بكود" else "") +
                                     " • ${exam.kindEnum.labelAr} • ${exam.questions.size} سؤال • ${exam.timeLimitMinutes} دقيقة" +
                                     if (latest != null) " • آخر درجة: ${latest.totalScore}/${latest.maxScore}" else "",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (!isAdmin && st != ExamAccessStatus.OPEN) stColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (locked) stColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        FilledTonalButton(onClick = { onStartExam(exam) }, shape = RoundedCornerShape(10.dp)) {
+                        FilledTonalButton(
+                            onClick = { onStartExam(exam) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = if (exhausted) {
+                                androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = Color(0xFFDC2626).copy(alpha = 0.12f),
+                                    contentColor = Color(0xFFDC2626),
+                                )
+                            } else {
+                                androidx.compose.material3.ButtonDefaults.filledTonalButtonColors()
+                            },
+                        ) {
                             Text(
                                 text = when {
                                     isAdmin -> "فتح"
+                                    exhausted && exam.isSingleAttemptOnly -> "تم التأدية"
+                                    exhausted -> "انتهت"
                                     st != ExamAccessStatus.OPEN -> st.labelAr
                                     exam.requiresAccessCode -> "بكود"
                                     else -> "ابدأ"

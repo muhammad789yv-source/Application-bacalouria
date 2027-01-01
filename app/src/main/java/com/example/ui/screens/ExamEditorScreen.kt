@@ -109,6 +109,7 @@ fun ExamEditorScreen(
         timeLimitMinutes: Int,
         passingPercent: Int,
         allowRetake: Boolean,
+        maxAttempts: Int,
         published: Boolean,
         isClosed: Boolean,
         accessCode: String,
@@ -136,7 +137,16 @@ fun ExamEditorScreen(
         var selectedCourseId by remember { mutableStateOf(existing?.courseId ?: initialCourseId) }
         var timeLimitText by remember { mutableStateOf((existing?.timeLimitMinutes ?: 20).toString()) }
         var passingText by remember { mutableStateOf((existing?.passingPercent ?: 50).toString()) }
-        var allowRetake by remember { mutableStateOf(existing?.allowRetake ?: true) }
+        var maxAttempts by remember {
+            mutableIntStateOf(
+                when {
+                    existing != null && existing.maxAttempts > 0 -> existing.maxAttempts
+                    existing != null && !existing.allowRetake -> 1
+                    else -> 0
+                },
+            )
+        }
+        val allowRetake = maxAttempts != 1
         var published by remember { mutableStateOf(existing?.published ?: true) }
         var isClosed by remember { mutableStateOf(existing?.isClosed ?: false) }
         var accessCode by remember { mutableStateOf(existing?.accessCode.orEmpty()) }
@@ -319,6 +329,7 @@ fun ExamEditorScreen(
                                     (timeLimitText.toIntOrNull() ?: 20).coerceIn(1, 240),
                                     (passingText.toIntOrNull() ?: 50).coerceIn(1, 100),
                                     allowRetake,
+                                    maxAttempts,
                                     published,
                                     isClosed,
                                     accessCode.trim(),
@@ -433,9 +444,46 @@ fun ExamEditorScreen(
                                         }
                                     }
                                 }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("السماح بإعادة الامتحان", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                    Switch(checked = allowRetake, onCheckedChange = { allowRetake = it })
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "نظام المحاولات المسموحة للطالب",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        listOf(
+                                            1 to "مرة واحدة فقط 🔒",
+                                            2 to "محاولتين",
+                                            3 to "3 محاولات",
+                                            0 to "مفتوح بدون حد",
+                                        ).forEach { (value, label) ->
+                                            FilterChip(
+                                                selected = maxAttempts == value,
+                                                onClick = { maxAttempts = value },
+                                                label = { Text(label) },
+                                                modifier = Modifier.testTag("exam_editor_attempts_$value"),
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (maxAttempts == 1) Color(0xFFDC2626).copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = when (maxAttempts) {
+                                                1 -> "عند اختيار «مرة واحدة فقط» لن يتمكن الطالب من الدخول أو التسليم مرة أخرى نهائياً بعد إنهاء محاولته (محمي من السيرفر)."
+                                                0 -> "يمكن للطالب إعادة الامتحان بحرية."
+                                                else -> "يُسمح للطالب بحد أقصى $maxAttempts محاولات فقط ثم يُغلق أمامه تلقائياً من السيرفر."
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (maxAttempts == 1) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(10.dp),
+                                        )
+                                    }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("منشور للطلاب", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))

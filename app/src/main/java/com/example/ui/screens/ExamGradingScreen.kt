@@ -81,6 +81,7 @@ fun ExamSubmissionsGradingScreen(
     onGradeSingleEssayAi: (ExamAnswer, (Int, String) -> Unit) -> Unit,
     onGradeAllAi: (ExamSubmission) -> Unit,
     onSaveManual: (ExamSubmission, List<ExamAnswer>, String) -> Unit,
+    onDeleteAndReset: ((ExamSubmission) -> Unit)? = null,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -107,6 +108,12 @@ fun ExamSubmissionsGradingScreen(
                 onSaveManual = { updated, overall ->
                     onSaveManual(active, updated, overall)
                     activeSubmission = null
+                },
+                onDeleteAndReset = onDeleteAndReset?.let { cb ->
+                    {
+                        cb(active)
+                        activeSubmission = null
+                    }
                 },
             )
             return@Dialog
@@ -334,13 +341,35 @@ private fun StudentSubmissionGradingPage(
     onGradeSingleEssayAi: (ExamAnswer, (Int, String) -> Unit) -> Unit,
     onGradeAllAi: () -> Unit,
     onSaveManual: (List<ExamAnswer>, String) -> Unit,
+    onDeleteAndReset: (() -> Unit)? = null,
 ) {
     val editableAnswers = remember(submission.id) {
         mutableStateListOf<ExamAnswer>().apply { addAll(submission.answers) }
     }
     var overallFeedback by remember(submission.id) { mutableStateOf(submission.overallFeedback) }
+    var confirmReset by remember { mutableStateOf(false) }
     val currentTotal = editableAnswers.sumOf { it.earnedPoints }
     val hasEssay = editableAnswers.any { it.isEssay }
+
+    if (confirmReset && onDeleteAndReset != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("إعادة فتح محاولة للطالب؟", fontWeight = FontWeight.Bold) },
+            text = { Text("سيتم حذف هذا التسليم من السجل والسماح للطالب (${submission.userName}) بدخول الامتحان مجدداً.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmReset = false
+                        onDeleteAndReset()
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text("حذف وإتاحة محاولة") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmReset = false }) { Text("إلغاء") }
+            },
+        )
+    }
 
     Scaffold(
         modifier = Modifier
@@ -545,15 +574,32 @@ private fun StudentSubmissionGradingPage(
             }
 
             item(key = "overall_feedback") {
-                OutlinedTextField(
-                    value = overallFeedback,
-                    onValueChange = { overallFeedback = it },
-                    label = { Text("ملاحظة عامة للطالب") },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = overallFeedback,
+                        onValueChange = { overallFeedback = it },
+                        label = { Text("ملاحظة عامة للطالب") },
+                        minLines = 2,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (onDeleteAndReset != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = !isSaving,
+                            onClick = { confirmReset = true },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                        ) {
+                            Text(
+                                text = "حذف التسليم وإتاحة محاولة جديدة للطالب",
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

@@ -107,6 +107,7 @@ class ExamViewModel(
         timeLimitMinutes: Int,
         passingPercent: Int,
         allowRetake: Boolean,
+        maxAttempts: Int = if (allowRetake) 0 else 1,
         published: Boolean,
         isClosed: Boolean = false,
         accessCode: String = "",
@@ -130,6 +131,7 @@ class ExamViewModel(
                 timeLimitMinutes = timeLimitMinutes,
                 passingPercent = passingPercent,
                 allowRetake = allowRetake,
+                maxAttempts = maxAttempts,
                 published = published,
                 isClosed = isClosed,
                 accessCode = accessCode,
@@ -169,6 +171,63 @@ class ExamViewModel(
             val nextClosed = !exam.isClosed
             examRepository.toggleClosed(exam.id, nextClosed)
                 .onSuccess { onNotify(if (nextClosed) "تم إغلاق الامتحان أمام الطلاب." else "تم فتح الامتحان للطلاب.") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun verifyCanStartExam(
+        exam: Exam,
+        localAttemptsCount: Int,
+        onAllowed: () -> Unit,
+    ) {
+        if (isAdmin) {
+            onAllowed()
+            return
+        }
+        val limit = exam.effectiveMaxAttempts
+        if (limit > 0 && localAttemptsCount >= limit) {
+            onNotify(
+                if (limit == 1) {
+                    "لقد أدّيت هذا الامتحان بالفعل ولا يُسمح بالدخول مرة أخرى نهائياً (1/1)."
+                } else {
+                    "لقد استنفدت عدد المحاولات المسموحة لهذا الامتحان ($localAttemptsCount/$limit)."
+                },
+            )
+            return
+        }
+        if (limit <= 0) {
+            onAllowed()
+            return
+        }
+        viewModelScope.launch {
+            val serverCount = examRepository.getStudentAttemptsCount(exam.id, currentUserId)
+            val totalUsed = maxOf(localAttemptsCount, serverCount)
+            if (totalUsed >= limit) {
+                onNotify(
+                    if (limit == 1) {
+                        "لقد أدّيت هذا الامتحان بالفعل ولا يُسمح بالدخول مرة أخرى نهائياً (1/1)."
+                    } else {
+                        "لقد استنفدت عدد المحاولات المسموحة لهذا الامتحان ($totalUsed/$limit)."
+                    },
+                )
+            } else {
+                onAllowed()
+            }
+        }
+    }
+
+    fun deleteSubmissionAndResetAttempt(submission: ExamSubmission) {
+        viewModelScope.launch {
+            examRepository.deleteSubmission(submission.examId, submission.id, submission.userId)
+                .onSuccess { onNotify("تم حذف التسليم وإعادة إتاحة المحاولة للطالب (${submission.userName}).") }
+                .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
+        }
+    }
+
+    fun resetStudentAttempts(examId: String, userId: String, studentName: String) {
+        viewModelScope.launch {
+            examRepository.resetStudentAttempts(examId, userId)
+                .onSuccess { onNotify("تمت إعادة تعيين عدّاد المحاولات للطالب $studentName بنجاح.") }
                 .onFailure { onNotify(friendlyArabicFirestoreError(it)) }
         }
     }
@@ -248,17 +307,19 @@ class ExamViewModel(
                         if (!q.isEssay) return@mapIndexedNotNull null
                         val qId = q.id.ifBlank { "q_${idx + 1}" }
                         val ans = essayTexts[qId].orEmpty()
-                        if (ans.isBlank()) null else Triple(qId, q, ans)
+                        val img = essayImages[qId].orEmpty()
+                        if (ans.isBlank() && img.isBlank()) null else arrayOf(qId, ans, img) to q
                     }
                     essayTargets.chunked(3).forEach { batch ->
                         val gradedBatch = coroutineScope {
-                            batch.map { (qId, q, ans) ->
+                            batch.map { (arr, q) ->
                                 async {
-                                    qId to aiRepository.gradeEssayAnswer(
+                                    arr[0] to aiRepository.gradeEssayAnswer(
                                         question = q.question,
                                         keyPoints = q.keyPoints,
                                         modelAnswer = q.modelAnswer,
-                                        studentAnswer = ans,
+                                        studentAnswer = arr[1],
+                                        studentImageBase64 = arr[2],
                                     ).getOrNull()
                                 }
                             }.awaitAll()
@@ -311,6 +372,7 @@ class ExamViewModel(
                     keyPoints = answer.keyPoints,
                     modelAnswer = answer.modelAnswer,
                     studentAnswer = answer.essayText,
+                    studentImageBase64 = answer.essayImageBase64,
                 ).onSuccess { grade ->
                     val scaled = ((grade.score / grade.maxScore.coerceAtLeast(1).toFloat()) * answer.maxPoints)
                         .roundToInt()
@@ -356,6 +418,7 @@ class ExamViewModel(
                                     keyPoints = ans.keyPoints,
                                     modelAnswer = ans.modelAnswer,
                                     studentAnswer = ans.essayText,
+                                    studentImageBase64 = ans.essayImageBase64,
                                 ).getOrNull()
                                 if (grade != null) {
                                     val scaled = ((grade.score / grade.maxScore.coerceAtLeast(1).toFloat()) * ans.maxPoints)

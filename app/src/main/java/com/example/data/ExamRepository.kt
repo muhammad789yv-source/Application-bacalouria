@@ -180,6 +180,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
                         timeLimitMinutes = (doc.getLong("timeLimitMinutes") ?: 20L).toInt(),
                         passingPercent = (doc.getLong("passingPercent") ?: 50L).toInt(),
                         allowRetake = doc.getBoolean("allowRetake") ?: true,
+                        maxAttempts = (doc.getLong("maxAttempts") ?: 0L).toInt().coerceIn(0, 100),
                         published = doc.getBoolean("published") ?: true,
                         isClosed = doc.getBoolean("isClosed") ?: false,
                         accessCode = doc.getString("accessCode").orEmpty(),
@@ -298,6 +299,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
         timeLimitMinutes: Int,
         passingPercent: Int,
         allowRetake: Boolean,
+        maxAttempts: Int = if (allowRetake) 0 else 1,
         published: Boolean,
         isClosed: Boolean = false,
         accessCode: String = "",
@@ -337,6 +339,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
                     "timeLimitMinutes" to timeLimitMinutes.coerceIn(1, 240),
                     "passingPercent" to passingPercent.coerceIn(1, 100),
                     "allowRetake" to allowRetake,
+                    "maxAttempts" to maxAttempts.coerceIn(0, 100),
                     "published" to published,
                     "isClosed" to isClosed,
                     "accessCode" to cleanCode,
@@ -364,6 +367,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
                     "timeLimitMinutes" to timeLimitMinutes.coerceIn(1, 240),
                     "passingPercent" to passingPercent.coerceIn(1, 100),
                     "allowRetake" to allowRetake,
+                    "maxAttempts" to maxAttempts.coerceIn(0, 100),
                     "published" to published,
                     "isClosed" to isClosed,
                     "accessCode" to cleanCode,
@@ -422,10 +426,40 @@ class ExamRepository(private val db: FirebaseFirestore) {
         Result.failure(e)
     }
 
+    suspend fun getStudentAttemptsCount(examId: String, userId: String = ""): Int {
+        val uid = userId.ifBlank { Firebase.auth.currentUser?.uid.orEmpty() }
+        if (uid.isBlank() || examId.isBlank()) return 0
+        val lockAttempts = runCatching {
+            val snap = examsCol.document(examId).collection("attempt_locks").document(uid).get().await()
+            if (snap.exists()) (snap.getLong("attemptsUsed") ?: 1L).toInt() else 0
+        }.getOrDefault(0)
+        val resultAttempts = runCatching {
+            val snap = db.collection("users").document(uid)
+                .collection("exam_results")
+                .whereEqualTo("examId", examId)
+                .get()
+                .await()
+            snap.size()
+        }.getOrDefault(0)
+        return maxOf(lockAttempts, resultAttempts)
+    }
+
+    suspend fun resetStudentAttempts(examId: String, userId: String): Result<Unit> = try {
+        requireUid()
+        require(examId.isNotBlank() && userId.isNotBlank()) { "بيانات الطالب أو الامتحان غير صالحة." }
+        examsCol.document(examId).collection("attempt_locks").document(userId).delete().await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, "exams/$examId/attempt_locks/$userId")
+        Result.failure(e)
+    }
+
     /**
      * Submits a student's attempt, auto-grading MCQ questions immediately and flagging essays
      * as PENDING_REVIEW (unless already graded by AI on request before/after submit).
-     * Atomically mirrors a summary document into users/{uid}/exam_results/{subId}.
+     * Atomically updates exams/{examId}/attempt_locks/{uid} and mirrors a summary into users/{uid}/exam_results/{subId}.
      */
     suspend fun submitExam(
         exam: Exam,
@@ -439,18 +473,41 @@ class ExamRepository(private val db: FirebaseFirestore) {
         isAdmin: Boolean = false,
     ): Result<StudentExamResult> = try {
         val uid = requireUid()
+        val lockRef = examsCol.document(exam.id).collection("attempt_locks").document(uid)
+        val lockSnap = runCatching { lockRef.get().await() }.getOrNull()
+        val lockUsed = if (lockSnap?.exists() == true) (lockSnap.getLong("attemptsUsed") ?: 1L).toInt() else 0
+
         if (!isAdmin) {
             when (exam.accessStatus()) {
                 ExamAccessStatus.CLOSED -> throw IllegalStateException("هذا الامتحان مغلق حالياً من قِبل الإدارة.")
                 ExamAccessStatus.NOT_STARTED -> throw IllegalStateException("لم يبدأ موعد هذا الامتحان بعد.")
                 ExamAccessStatus.ENDED -> {
-                    // Small grace window (5 min) for in-progress auto-submit right at end time
                     val now = System.currentTimeMillis()
                     if (exam.endsAtMs > 0L && now > exam.endsAtMs + 300_000L) {
                         throw IllegalStateException("انتهى موعد تسليم هذا الامتحان.")
                     }
                 }
                 ExamAccessStatus.OPEN -> Unit
+            }
+            val limit = exam.effectiveMaxAttempts
+            if (limit > 0) {
+                val legacyCount = runCatching {
+                    db.collection("users").document(uid)
+                        .collection("exam_results")
+                        .whereEqualTo("examId", exam.id)
+                        .get()
+                        .await()
+                        .size()
+                }.getOrDefault(0)
+                val usedSoFar = maxOf(lockUsed, legacyCount)
+                if (usedSoFar >= limit) {
+                    val msg = if (limit == 1) {
+                        "لقد أدّيت هذا الامتحان بالفعل ولا يُسمح بالدخول مرة أخرى نهائياً (1/1)."
+                    } else {
+                        "لقد استنفدت عدد المحاولات المسموحة لهذا الامتحان ($usedSoFar/$limit)."
+                    }
+                    throw IllegalStateException(msg)
+                }
             }
         }
         var mcqScore = 0
@@ -580,6 +637,28 @@ class ExamRepository(private val db: FirebaseFirestore) {
         )
 
         val batch = db.batch()
+        if (lockSnap?.exists() == true) {
+            val nextUsed = (lockUsed.coerceAtLeast(1)) + 1
+            batch.update(
+                lockRef,
+                mapOf(
+                    "attemptsUsed" to nextUsed,
+                    "lastSubId" to subRef.id,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+        } else {
+            batch.set(
+                lockRef,
+                mapOf(
+                    "examId" to exam.id,
+                    "userId" to uid,
+                    "attemptsUsed" to 1,
+                    "lastSubId" to subRef.id,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            )
+        }
         batch.set(subRef, submissionPayload)
         batch.set(resultRef, resultPayload)
         batch.commit().await()
@@ -608,7 +687,11 @@ class ExamRepository(private val db: FirebaseFirestore) {
         throw e
     } catch (e: Exception) {
         handleFirestoreError(e, OperationType.CREATE, "exams/${exam.id}/submissions")
-        Result.failure(e)
+        val fe = e as? com.google.firebase.firestore.FirebaseFirestoreException
+        val friendly = if (fe?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            IllegalStateException("تعذر تسليم الامتحان: إما أنك استنفدت المحاولات المسموحة أو تم إغلاق الامتحان من الإدارة.", e)
+        } else e
+        Result.failure(friendly)
     }
 
     /**
@@ -705,6 +788,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
         batch.delete(subRef)
         if (resolvedUserId.isNotBlank()) {
             batch.delete(db.collection("users").document(resolvedUserId).collection("exam_results").document(submissionId))
+            batch.delete(examsCol.document(examId).collection("attempt_locks").document(resolvedUserId))
         }
         batch.commit().await()
         Result.success(Unit)
