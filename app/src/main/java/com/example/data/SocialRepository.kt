@@ -667,7 +667,16 @@ class SocialRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            val msg = (e as? com.google.firebase.firestore.FirebaseFirestoreException)?.let { fe ->
+                if (fe.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val uid = auth.currentUser?.uid.orEmpty()
+                    val diag = if (uid.isNotBlank() && otherUserId.isNotBlank()) {
+                        checkCanDirectMessage(uid, otherUserId, isAdmin).exceptionOrNull()?.message
+                    } else null
+                    diag ?: "تعذر فتح المحادثة الخاصة الآن — تأكد من عدم وجود حظر أو أن حساب الطرف الآخر يسمح بالرسائل."
+                } else null
+            }
+            Result.failure(if (msg != null) IllegalStateException(msg, e) else e)
         }
     }
 
@@ -707,10 +716,6 @@ class SocialRepository(
         return try {
             val uid = requireUserId()
             val otherUid = chat.otherUserId(uid)
-            val privacyCheck = checkCanDirectMessage(uid, otherUid, isAdmin)
-            if (privacyCheck.isFailure) {
-                return Result.failure(privacyCheck.exceptionOrNull()!!)
-            }
             val effectiveText = mediaPreviewText(text, attachment)
             require(effectiveText.isNotEmpty()) { "اكتب رسالتك أو أرفق ملفاً أولاً." }
             val msgRef = db.collection("direct_chats").document(chat.id)
@@ -735,20 +740,32 @@ class SocialRepository(
             forwardedFromName?.takeIf { it.isNotBlank() }?.let { payload["forwardedFromName"] = it.take(80) }
             msgRef.set(payload).await()
 
-            db.collection("direct_chats").document(chat.id).update(
-                mapOf(
-                    "lastMessageText" to effectiveText.take(200),
-                    "lastMessageSenderId" to uid,
-                    "lastMessageAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                ),
-            ).await()
+            runCatching {
+                db.collection("direct_chats").document(chat.id).update(
+                    mapOf(
+                        "lastMessageText" to effectiveText.take(200),
+                        "lastMessageSenderId" to uid,
+                        "lastMessageAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            val msg = (e as? com.google.firebase.firestore.FirebaseFirestoreException)?.let { fe ->
+                if (fe.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val uid = auth.currentUser?.uid.orEmpty()
+                    val otherUid = chat.otherUserId(uid)
+                    val diag = if (uid.isNotBlank() && otherUid.isNotBlank()) {
+                        checkCanDirectMessage(uid, otherUid, isAdmin).exceptionOrNull()?.message
+                    } else null
+                    diag ?: "تعذر إرسال الرسالة الخاصة — تحقق من إعدادات الخصوصية أو الحظر."
+                } else null
+            }
+            Result.failure(if (msg != null) IllegalStateException(msg, e) else e)
         }
     }
 

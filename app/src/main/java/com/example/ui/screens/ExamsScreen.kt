@@ -114,6 +114,8 @@ fun ExamsScreen(
     val submissionsState by viewModel.submissionsState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGenerating.collectAsStateWithLifecycle()
+    val aiGenerationStatus by viewModel.aiGenerationStatus.collectAsStateWithLifecycle()
+    val aiGenerationProgress by viewModel.aiGenerationProgress.collectAsStateWithLifecycle()
     val isGradingAi by viewModel.isGradingAi.collectAsStateWithLifecycle()
 
     var kindFilter by remember { mutableStateOf("ALL") }
@@ -247,11 +249,22 @@ fun ExamsScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "${allExams.size} امتحان متاح • ${myResults.size} محاولة في نتائجي",
+                                    text = "صفحات كاملة سريعة ومريحة للحل والتصحيح",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    color = Color.White.copy(alpha = 0.88f),
                                 )
                             }
+                        }
+                        val openCount = remember(allExams, nowMs) {
+                            allExams.count { it.accessStatus(nowMs) == ExamAccessStatus.OPEN }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HeroStatPill("${allExams.size}", "إجمالي", Modifier.weight(1f))
+                            HeroStatPill("$openCount", "مفتوح الآن", Modifier.weight(1f))
+                            HeroStatPill("${myResults.size}", "محاولاتي", Modifier.weight(1f))
                         }
                         Button(
                             onClick = {
@@ -461,7 +474,7 @@ fun ExamsScreen(
     }
 
     runningExam?.let { exam ->
-        ExamRunnerDialog(
+        ExamRunnerScreen(
             exam = exam,
             isSubmitting = isSaving,
             isGradingAi = isGradingAi,
@@ -492,7 +505,7 @@ fun ExamsScreen(
     }
 
     reviewSnapshot?.let { snap ->
-        ExamAnswerReviewDialog(
+        ExamAnswerReviewScreen(
             exam = snap.exam,
             selectedOptions = snap.selectedOptions,
             essayTexts = snap.essayTexts,
@@ -503,12 +516,14 @@ fun ExamsScreen(
     }
 
     if (showAiGenerator) {
-        AiExamGeneratorDialog(
+        AiExamGeneratorScreen(
             courses = courses,
             initialCourseId = courseFilterId.orEmpty(),
             isGenerating = isGenerating,
+            generationStatus = aiGenerationStatus,
+            generationProgress = aiGenerationProgress,
             onDismiss = { showAiGenerator = false },
-            onGenerate = { subject, title, mcqCount, essayCount, text, bytes, mime, bitmap, _ ->
+            onGenerate = { subject, title, mcqCount, essayCount, text, bytes, mime, bitmap, _, difficulty, fastMode, topicHint ->
                 viewModel.generateExamWithAi(
                     subject = subject,
                     examTitle = title,
@@ -518,10 +533,15 @@ fun ExamsScreen(
                     fileBytes = bytes,
                     mimeType = mime,
                     bitmap = bitmap,
+                    difficulty = difficulty,
+                    fastMode = fastMode,
+                    topicHint = topicHint,
                     onResult = { generated ->
                         showAiGenerator = false
                         editingExam = null
-                        prefillTitle = title.ifBlank { "امتحان $subject" }
+                        prefillTitle = title.ifBlank {
+                            if (topicHint.isNotBlank()) "امتحان: ${topicHint.take(40)}" else "امتحان $subject"
+                        }
                         prefillSubject = subject
                         prefillQuestions = generated
                         showCreateEditor = true
@@ -532,7 +552,7 @@ fun ExamsScreen(
     }
 
     if (showCreateEditor) {
-        ExamEditorDialog(
+        ExamEditorScreen(
             existing = editingExam,
             initialTitle = prefillTitle,
             initialSubject = prefillSubject,
@@ -583,7 +603,7 @@ fun ExamsScreen(
     }
 
     gradingExam?.let { exam ->
-        ExamSubmissionsGradingDialog(
+        ExamSubmissionsGradingScreen(
             exam = exam,
             submissionsState = submissionsState,
             isSaving = isSaving,
@@ -864,6 +884,23 @@ fun ExamCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HeroStatPill(value: String, label: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White.copy(alpha = 0.16f),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Black, color = Color.White)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.9f), maxLines = 1)
         }
     }
 }

@@ -1195,10 +1195,10 @@ class AiRepository {
                 appendLine("لو الإجابة بعيدة عن السؤال أو فاضية، ادّي درجة صفر واذكر السبب.")
             }
             val jsonString = runWithFallback(
-                firstModel = essayGradeModel,
-                secondModel = fastEssayGradeModel,
-                firstTimeoutMs = PRIMARY_TIMEOUT_MS,
-                secondTimeoutMs = FALLBACK_TIMEOUT_MS,
+                firstModel = fastEssayGradeModel,
+                secondModel = essayGradeModel,
+                firstTimeoutMs = FAST_JSON_TIMEOUT_MS,
+                secondTimeoutMs = PRIMARY_TIMEOUT_MS,
             ) { model ->
                 val buffer = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
@@ -1234,8 +1234,8 @@ class AiRepository {
     }
 
     /**
-     * يبني امتحان كامل (اختياري + مقالي) بالذكاء الاصطناعي من ملف PDF أو صورة أو نص خام،
-     * ويرجّع الأسئلة مع الإجابات النموذجية ونقاط التصحيح والدرجات.
+     * يبني امتحان كامل (اختياري + مقالي) بالذكاء الاصطناعي من ملف PDF أو صورة أو نص خام أو موضوع فقط.
+     * يدعم الوضع السريع ⚡ (gemini-3.5-flash-lite أولاً) والوضع الدقيق 🎯 (gemini-4-hydrogen أولاً) مع بث حي لعدد الأسئلة.
      */
     suspend fun generateExamFromFile(
         subject: String,
@@ -1246,13 +1246,22 @@ class AiRepository {
         fileBytes: ByteArray? = null,
         mimeType: String = "",
         bitmap: Bitmap? = null,
+        difficulty: QuizDifficulty = QuizDifficulty.MEDIUM,
+        fastMode: Boolean = true,
+        topicHint: String = "",
+        onProgress: (generatedSoFar: Int, totalRequested: Int, statusText: String) -> Unit = { _, _, _ -> },
     ): Result<List<ExamQuestion>> {
         val safeMcq = mcqCount.coerceIn(0, 25)
         val safeEssay = essayCount.coerceIn(0, 15)
-        if (safeMcq + safeEssay == 0) {
+        val totalRequested = safeMcq + safeEssay
+        if (totalRequested == 0) {
             return Result.failure(IllegalArgumentException("حدد عدد الأسئلة (اختياري أو مقالي) أولاً."))
         }
+        onProgress(0, totalRequested, "جارٍ تجهيز المحتوى والاتصال بالذكاء الاصطناعي…")
         val preparedBitmap = bitmap?.let { prepareBitmapForAi(it) }
+        val hasAttachment = (fileBytes != null && fileBytes.isNotEmpty() && mimeType.isNotBlank()) || preparedBitmap != null
+        val questionMarkerRegex = Regex("\"question\"\\s*:")
+
         val requestContent = content {
             if (fileBytes != null && fileBytes.isNotEmpty() && mimeType.isNotBlank()) {
                 inlineData(fileBytes, mimeType)
@@ -1265,36 +1274,86 @@ class AiRepository {
                     appendLine("أنت خبير وضع امتحانات للثانوية العامة والبكالوريا المصرية.")
                     appendLine("المادة: ${subject.ifBlank { "عام" }}")
                     if (examTitle.isNotBlank()) appendLine("عنوان الامتحان: $examTitle")
-                    appendLine("المطلوب استخراج/إعداد امتحان احترافي من الملف أو النص المرفق باللغة العربية الواضحة:")
-                    appendLine("- عدد أسئلة الاختيار من متعدد (type=mcq): $safeMcq")
-                    appendLine("- عدد الأسئلة المقالية (type=essay): $safeEssay")
-                    appendLine("قواعد دقيقة:")
-                    appendLine("1. كل سؤال mcq يحتوي على 4 اختيارات قصيرة واضحة في options وcorrectIndex من 0 إلى 3 وexplanation مختصر.")
-                    appendLine("2. كل سؤال essay يحتوي على options فارغة، وإجابة نموذجية واضحة في modelAnswer، و2 إلى 4 نقاط أساسية للتصحيح في keyPoints.")
-                    appendLine("3. لا تخرج عن محتوى الملف أو النص المرفق إن وُجد، واكتب الأسئلة بمستوى امتحاني متنوع.")
+                    if (topicHint.isNotBlank()) appendLine("الدرس / المحور المستهدف: ${topicHint.take(400)}")
+                    appendLine("مستوى الصعوبة: ${difficulty.labelAr} (${difficulty.promptLabel}).")
+                    appendLine("اكتب بسرعة ودقة وبأسلوب عربي واضح ومباشر بدون مقدمات أو حشو:")
+                    appendLine("- أسئلة اختيار من متعدد (type=mcq): $safeMcq")
+                    appendLine("- أسئلة مقالية (type=essay): $safeEssay")
+                    appendLine("القواعد:")
+                    appendLine("1. لكل سؤال mcq: 4 اختيارات قصيرة ومتميزة في options، correctIndex من 0 إلى 3، explanation في جملة واحدة.")
+                    appendLine("2. لكل سؤال essay: options فارغة []، modelAnswer مختصرة واضحة، و2 إلى 4 keyPoints قصيرة للتصحيح.")
+                    if (hasAttachment || textContent.isNotBlank()) {
+                        appendLine("3. التزم تماماً بمحتوى الملف أو النص المرفق.")
+                    } else {
+                        appendLine("3. ابتكر أسئلة امتحانية أصلية ومتنوعة تغطي الموضوع والمادة المطلوبين بدقة منهج البكالوريا المصرية.")
+                    }
                     if (textContent.isNotBlank()) {
-                        appendLine("\n--- محتوى الملف / النص ---")
+                        appendLine("\n--- المحتوى المرجعي ---")
                         appendLine(textContent.take(18_000))
                     }
                 },
             )
         }
-        return try {
-            val jsonString = runWithFallback(
-                firstModel = primaryBookQuizModel,
-                secondModel = fastBookQuizModel,
-                firstTimeoutMs = PAGES_TIMEOUT_MS,
-                secondTimeoutMs = FALLBACK_TIMEOUT_MS,
-            ) { model ->
-                val buffer = StringBuilder()
-                model.generateContentStream(requestContent).collect { chunk ->
-                    buffer.append(chunk.text.orEmpty())
+
+        val firstModel = if (fastMode) fastBookQuizModel else primaryBookQuizModel
+        val secondModel = if (fastMode) primaryBookQuizModel else fastBookQuizModel
+        val firstTimeoutMs = when {
+            fastMode && hasAttachment -> 30_000L
+            fastMode -> 18_000L
+            hasAttachment -> 32_000L
+            else -> 24_000L
+        }
+        val secondTimeoutMs = if (hasAttachment) 28_000L else 24_000L
+
+        suspend fun streamQuestions(model: GenerativeModel, label: String): String {
+            onProgress(0, totalRequested, label)
+            val buffer = StringBuilder()
+            var lastCount = -1
+            model.generateContentStream(requestContent).collect { chunk ->
+                val piece = chunk.text.orEmpty()
+                if (piece.isNotEmpty()) {
+                    buffer.append(piece)
+                    val found = questionMarkerRegex.findAll(buffer).count().coerceAtMost(totalRequested)
+                    if (found != lastCount) {
+                        lastCount = found
+                        val msg = if (found == 0) {
+                            label
+                        } else {
+                            "تم تجهيز $found من $totalRequested سؤال…"
+                        }
+                        onProgress(found, totalRequested, msg)
+                    }
                 }
-                buffer.toString()
             }
+            return buffer.toString()
+        }
+
+        return try {
+            val jsonString = try {
+                withTimeout(firstTimeoutMs) {
+                    val label = if (fastMode) "توليد سريع ⚡ جارٍ صياغة الأسئلة…" else "وضع الدقة 🎯 جارٍ تحليل المحتوى وصياغة الأسئلة…"
+                    streamQuestions(firstModel, label)
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "First exam model timed out after ${firstTimeoutMs}ms; falling back", e)
+                withTimeout(secondTimeoutMs) {
+                    streamQuestions(secondModel, "تحويل تلقائي للنموذج البديل لإكمال الأسئلة…")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (isNonFallbackAuthError(e)) throw e
+                Log.w(TAG, "First exam model failed; falling back: ${aiDiagnostic(e)}", e)
+                withTimeout(secondTimeoutMs) {
+                    streamQuestions(secondModel, "تحويل تلقائي للنموذج البديل لإكمال الأسئلة…")
+                }
+            }
+
             if (jsonString.isBlank()) {
                 return Result.failure(IllegalStateException("لم يُرجع الذكاء الاصطناعي أي أسئلة."))
             }
+            onProgress(totalRequested, totalRequested, "جارٍ مراجعة التنسيق وترتيب الأسئلة…")
             val root = JSONObject(jsonString)
             val arr = root.optJSONArray("questions")
                 ?: return Result.failure(IllegalStateException("تنسيق الأسئلة غير صالح، أعد المحاولة."))
@@ -1327,7 +1386,7 @@ class AiRepository {
                 }
             }
             if (parsed.isEmpty()) {
-                Result.failure(IllegalStateException("تعذر استخراج أسئلة من الملف، جرّب ملفاً أوضح أو نصاً أطول."))
+                Result.failure(IllegalStateException("تعذر استخراج أسئلة، جرّب موضوعاً أوضح أو ملفاً مختلفاً."))
             } else {
                 Result.success(parsed)
             }

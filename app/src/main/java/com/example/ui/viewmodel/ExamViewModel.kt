@@ -13,12 +13,16 @@ import com.example.data.ExamRepository
 import com.example.data.ExamSubmission
 import com.example.data.HonorRollEntry
 import com.example.data.HonorRollMode
+import com.example.data.QuizDifficulty
 import com.example.data.StudentExamResult
 import com.example.data.UiState
 import com.example.data.friendlyAiError
 import com.example.data.friendlyArabicFirestoreError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +51,12 @@ class ExamViewModel(
 
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
+
+    private val _aiGenerationStatus = MutableStateFlow("")
+    val aiGenerationStatus: StateFlow<String> = _aiGenerationStatus.asStateFlow()
+
+    private val _aiGenerationProgress = MutableStateFlow(0 to 0)
+    val aiGenerationProgress: StateFlow<Pair<Int, Int>> = _aiGenerationProgress.asStateFlow()
 
     private val _isGradingAi = MutableStateFlow(false)
     val isGradingAi: StateFlow<Boolean> = _isGradingAi.asStateFlow()
@@ -172,11 +182,16 @@ class ExamViewModel(
         fileBytes: ByteArray? = null,
         mimeType: String = "",
         bitmap: Bitmap? = null,
+        difficulty: QuizDifficulty = QuizDifficulty.MEDIUM,
+        fastMode: Boolean = true,
+        topicHint: String = "",
         onResult: (List<ExamQuestion>) -> Unit,
         onError: (String) -> Unit = {},
     ) {
         viewModelScope.launch {
             _isGenerating.value = true
+            _aiGenerationProgress.value = 0 to (mcqCount + essayCount).coerceAtLeast(1)
+            _aiGenerationStatus.value = if (fastMode) "جارٍ البدء بالوضع السريع ⚡…" else "جارٍ البدء بوضع الدقة 🎯…"
             try {
                 aiRepository.generateExamFromFile(
                     subject = subject,
@@ -187,6 +202,13 @@ class ExamViewModel(
                     fileBytes = fileBytes,
                     mimeType = mimeType,
                     bitmap = bitmap,
+                    difficulty = difficulty,
+                    fastMode = fastMode,
+                    topicHint = topicHint,
+                    onProgress = { found, total, statusText ->
+                        _aiGenerationProgress.value = found to total
+                        _aiGenerationStatus.value = statusText
+                    },
                 ).onSuccess { questions ->
                     onNotify("تم تجهيز ${questions.size} سؤال بالذكاء الاصطناعي — راجعها ثم احفظ الامتحان.")
                     onResult(questions)
@@ -199,6 +221,8 @@ class ExamViewModel(
                 throw e
             } finally {
                 _isGenerating.value = false
+                _aiGenerationStatus.value = ""
+                _aiGenerationProgress.value = 0 to 0
             }
         }
     }
@@ -220,19 +244,27 @@ class ExamViewModel(
                 val aiGrades = mutableMapOf<String, EssayGrade>()
                 if (autoGradeEssaysWithAi && exam.hasEssay) {
                     _isGradingAi.value = true
-                    exam.questions.forEachIndexed { idx, q ->
-                        if (q.isEssay) {
-                            val qId = q.id.ifBlank { "q_${idx + 1}" }
-                            val ans = essayTexts[qId].orEmpty()
-                            if (ans.isNotBlank()) {
-                                val res = aiRepository.gradeEssayAnswer(
-                                    question = q.question,
-                                    keyPoints = q.keyPoints,
-                                    modelAnswer = q.modelAnswer,
-                                    studentAnswer = ans,
-                                )
-                                res.getOrNull()?.let { aiGrades[qId] = it }
-                            }
+                    val essayTargets = exam.questions.mapIndexedNotNull { idx, q ->
+                        if (!q.isEssay) return@mapIndexedNotNull null
+                        val qId = q.id.ifBlank { "q_${idx + 1}" }
+                        val ans = essayTexts[qId].orEmpty()
+                        if (ans.isBlank()) null else Triple(qId, q, ans)
+                    }
+                    essayTargets.chunked(3).forEach { batch ->
+                        val gradedBatch = coroutineScope {
+                            batch.map { (qId, q, ans) ->
+                                async {
+                                    qId to aiRepository.gradeEssayAnswer(
+                                        question = q.question,
+                                        keyPoints = q.keyPoints,
+                                        modelAnswer = q.modelAnswer,
+                                        studentAnswer = ans,
+                                    ).getOrNull()
+                                }
+                            }.awaitAll()
+                        }
+                        gradedBatch.forEach { (qId, grade) ->
+                            if (grade != null) aiGrades[qId] = grade
                         }
                     }
                     _isGradingAi.value = false
@@ -311,33 +343,41 @@ class ExamViewModel(
             _isGradingAi.value = true
             _isSaving.value = true
             try {
-                val updated = submission.answers.map { ans ->
-                    if (!ans.isEssay) {
-                        ans
-                    } else {
-                        val grade = aiRepository.gradeEssayAnswer(
-                            question = ans.questionText,
-                            keyPoints = ans.keyPoints,
-                            modelAnswer = ans.modelAnswer,
-                            studentAnswer = ans.essayText,
-                        ).getOrNull()
-                        if (grade != null) {
-                            val scaled = ((grade.score / grade.maxScore.coerceAtLeast(1).toFloat()) * ans.maxPoints)
-                                .roundToInt()
-                                .coerceIn(0, ans.maxPoints)
-                            val fb = buildString {
-                                if (grade.verdict.isNotBlank()) append(grade.verdict)
-                                if (grade.missing.isNotEmpty()) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append("ناقص: ${grade.missing.joinToString("، ")}")
-                                }
-                            }.take(800)
-                            ans.copy(earnedPoints = scaled, feedback = fb, gradedBy = "AI")
-                        } else {
-                            ans
-                        }
-                    }
+                val gradedMap = mutableMapOf<Int, ExamAnswer>()
+                val essayIndexed = submission.answers.mapIndexedNotNull { idx, ans ->
+                    if (ans.isEssay) idx to ans else null
                 }
+                essayIndexed.chunked(3).forEach { batch ->
+                    val results = coroutineScope {
+                        batch.map { (idx, ans) ->
+                            async {
+                                val grade = aiRepository.gradeEssayAnswer(
+                                    question = ans.questionText,
+                                    keyPoints = ans.keyPoints,
+                                    modelAnswer = ans.modelAnswer,
+                                    studentAnswer = ans.essayText,
+                                ).getOrNull()
+                                if (grade != null) {
+                                    val scaled = ((grade.score / grade.maxScore.coerceAtLeast(1).toFloat()) * ans.maxPoints)
+                                        .roundToInt()
+                                        .coerceIn(0, ans.maxPoints)
+                                    val fb = buildString {
+                                        if (grade.verdict.isNotBlank()) append(grade.verdict)
+                                        if (grade.missing.isNotEmpty()) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append("ناقص: ${grade.missing.joinToString("، ")}")
+                                        }
+                                    }.take(800)
+                                    idx to ans.copy(earnedPoints = scaled, feedback = fb, gradedBy = "AI")
+                                } else {
+                                    idx to ans
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    results.forEach { (idx, updatedAns) -> gradedMap[idx] = updatedAns }
+                }
+                val updated = submission.answers.mapIndexed { idx, ans -> gradedMap[idx] ?: ans }
                 val anyGraded = updated.any { it.isEssay && it.gradedBy == "AI" }
                 if (!anyGraded && updated.any { it.isEssay }) {
                     onNotify("تعذر الاتصال بالذكاء الاصطناعي للتصحيح، جرّب التصحيح اليدوي أو أعد المحاولة.")

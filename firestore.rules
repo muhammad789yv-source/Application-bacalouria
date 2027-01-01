@@ -2162,7 +2162,7 @@ service cloud.firestore {
 
     match /user_blocks/{ownerUid}/blocked/{targetUid} {
       allow get: if isSignedIn() && isValidId(ownerUid) && isValidId(targetUid) &&
-        (request.auth.uid == ownerUid || request.auth.uid == targetUid || isAdmin());
+        (resource == null || request.auth.uid == ownerUid || request.auth.uid == targetUid || isAdmin());
       allow list: if isSignedIn() && isValidId(ownerUid) &&
         (request.auth.uid == ownerUid || isAdmin());
       allow create: if isOwner(ownerUid) && isValidId(targetUid) &&
@@ -2197,7 +2197,7 @@ service cloud.firestore {
 
     match /friend_requests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) &&
-        (request.auth.uid in resource.data.participantUids || isAdmin());
+        (resource == null || request.auth.uid in resource.data.participantUids || isAdmin());
       allow list: if isSignedIn() &&
         request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(requestId) &&
@@ -2237,7 +2237,7 @@ service cloud.firestore {
 
     match /direct_chats/{chatId} {
       allow get: if isSignedIn() && isValidId(chatId) &&
-        (request.auth.uid in resource.data.participantUids || isAdmin());
+        (resource == null || request.auth.uid in resource.data.participantUids || isAdmin());
       allow list: if isSignedIn() &&
         request.auth.uid in resource.data.participantUids;
       allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(chatId) &&
@@ -2267,7 +2267,9 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(chatId);
 
       match /messages/{msgId} {
-        allow get, list: if isSignedIn() && isValidId(chatId) &&
+        allow get: if isSignedIn() && isValidId(chatId) &&
+          (resource == null || request.auth.uid in resource.data.participantUids || isAdmin());
+        allow list: if isSignedIn() && isValidId(chatId) &&
           request.auth.uid in resource.data.participantUids;
         allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(chatId) && isValidId(msgId) &&
           incoming().chatId == chatId &&
@@ -2308,7 +2310,7 @@ service cloud.firestore {
 
     match /social_spaces/{spaceId} {
       allow get: if isSignedIn() && isValidId(spaceId) &&
-        (resource.data.publicSpace == true || request.auth.uid in resource.data.memberUids || isAdmin());
+        (resource == null || resource.data.publicSpace == true || request.auth.uid in resource.data.memberUids || isAdmin());
       allow list: if isSignedIn() &&
         (resource.data.publicSpace == true || request.auth.uid in resource.data.memberUids || isAdmin());
       allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(spaceId) &&
