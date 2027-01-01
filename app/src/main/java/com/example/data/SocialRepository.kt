@@ -726,7 +726,9 @@ class SocialRepository(
                 "participantUids" to chat.participantUids,
                 "senderId" to uid,
                 "senderName" to senderName.trim().ifBlank { "طالب بكالوريا" }.take(80),
+                "messageType" to SocialConstants.MSG_TYPE_TEXT,
                 "text" to effectiveText,
+                "reactions" to emptyMap<String, List<String>>(),
                 "senderVerified" to senderVerified,
                 "senderEmoji" to senderEmoji.take(16),
                 "senderTheme" to senderTheme.take(30),
@@ -766,6 +768,153 @@ class SocialRepository(
                 } else null
             }
             Result.failure(if (msg != null) IllegalStateException(msg, e) else e)
+        }
+    }
+
+    suspend fun sendDirectSticker(
+        chat: DirectChat,
+        senderName: String,
+        sticker: com.example.utils.SoundSticker,
+        replyTo: DirectMessage? = null,
+        senderVerified: Boolean = false,
+        senderEmoji: String = "",
+        senderTheme: String = "",
+        isAdmin: Boolean = false,
+    ): Result<Unit> {
+        var path = "direct_chats/${chat.id}/messages"
+        return try {
+            val uid = requireUserId()
+            val preview = "🔊 ${sticker.emoji} ${sticker.label}".take(200)
+            val msgRef = db.collection("direct_chats").document(chat.id)
+                .collection("messages").document()
+            path = msgRef.path
+            val payload = mutableMapOf<String, Any>(
+                "chatId" to chat.id,
+                "participantUids" to chat.participantUids,
+                "senderId" to uid,
+                "senderName" to senderName.trim().ifBlank { "طالب بكالوريا" }.take(80),
+                "messageType" to SocialConstants.MSG_TYPE_STICKER,
+                "text" to "${sticker.emoji} ${sticker.label}".take(200),
+                "stickerId" to sticker.id.take(60),
+                "stickerEmoji" to sticker.emoji.take(32),
+                "stickerLabel" to sticker.label.take(80),
+                "stickerSoundId" to sticker.soundId.take(40),
+                "stickerColorStart" to sticker.colorStartHex,
+                "stickerColorEnd" to sticker.colorEndHex,
+                "stickerAnim" to sticker.animationType.key.take(20),
+                "reactions" to emptyMap<String, List<String>>(),
+                "attachmentType" to "NONE",
+                "attachmentSizeBytes" to 0L,
+                "attachmentDurationSec" to 0L,
+                "senderVerified" to senderVerified,
+                "senderEmoji" to senderEmoji.take(16),
+                "senderTheme" to senderTheme.take(30),
+                "edited" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+            replyTo?.id?.takeIf { it.isNotBlank() }?.let { payload["replyToId"] = it }
+            replyTo?.senderName?.takeIf { it.isNotBlank() }?.let { payload["replyToName"] = it.take(80) }
+            replyTo?.text?.takeIf { it.isNotBlank() }?.let { payload["replyToText"] = it.take(200) }
+            msgRef.set(payload).await()
+
+            runCatching {
+                db.collection("direct_chats").document(chat.id).update(
+                    mapOf(
+                        "lastMessageText" to preview,
+                        "lastMessageSenderId" to uid,
+                        "lastMessageAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            val msg = (e as? com.google.firebase.firestore.FirebaseFirestoreException)?.let { fe ->
+                if (fe.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                    val uid = auth.currentUser?.uid.orEmpty()
+                    val otherUid = chat.otherUserId(uid)
+                    val diag = if (uid.isNotBlank() && otherUid.isNotBlank()) {
+                        checkCanDirectMessage(uid, otherUid, isAdmin).exceptionOrNull()?.message
+                    } else null
+                    diag ?: "تعذر إرسال الملصق الصوتي — تحقق من إعدادات الخصوصية أو الحظر."
+                } else null
+            }
+            Result.failure(if (msg != null) IllegalStateException(msg, e) else e)
+        }
+    }
+
+    suspend fun toggleDirectReaction(chatId: String, messageId: String, emoji: String): Result<Unit> {
+        val path = "direct_chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val cleanEmoji = emoji.trim().take(32)
+            require(cleanEmoji.isNotEmpty()) { "اختر إيموجي للتفاعل." }
+            val ref = db.collection("direct_chats").document(chatId).collection("messages").document(messageId)
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                val current = (snap.get("reactions") as? Map<*, *>)
+                    ?.mapNotNull { (k, v) ->
+                        val key = k as? String ?: return@mapNotNull null
+                        val list = (v as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+                        key to list.toMutableList()
+                    }?.toMap()?.toMutableMap() ?: mutableMapOf()
+                val bucket = current.getOrPut(cleanEmoji) { mutableListOf() }
+                if (uid in bucket) bucket.remove(uid) else bucket.add(uid)
+                if (bucket.isEmpty()) current.remove(cleanEmoji)
+                tx.update(ref, "reactions", current)
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markDirectChatDelivered(chatId: String, deliveredAtMs: Long): Result<Unit> {
+        if (chatId.isBlank() || deliveredAtMs <= 0L) return Result.success(Unit)
+        val path = "direct_chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            db.collection("direct_chats").document(chatId)
+                .update(
+                    mapOf(
+                        "lastDeliveredBy.$uid" to deliveredAtMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Silent best-effort receipt update
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markDirectChatRead(chatId: String, readAtMs: Long): Result<Unit> {
+        if (chatId.isBlank() || readAtMs <= 0L) return Result.success(Unit)
+        val path = "direct_chats/$chatId"
+        return try {
+            val uid = requireUserId()
+            db.collection("direct_chats").document(chatId)
+                .update(
+                    mapOf(
+                        "lastReadBy.$uid" to readAtMs,
+                        "lastDeliveredBy.$uid" to readAtMs,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    ),
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Silent best-effort receipt update
+            Result.failure(e)
         }
     }
 

@@ -42,7 +42,7 @@ fun GroupsTabHost(
     val mySpacesState by socialViewModel.mySpacesState.collectAsStateWithLifecycle()
     val publicChannelsState by socialViewModel.publicChannelsState.collectAsStateWithLifecycle()
     val allSpacesAdminState by socialViewModel.allSpacesAdminState.collectAsStateWithLifecycle()
-    val activeDirectChat by socialViewModel.activeDirectChat.collectAsStateWithLifecycle()
+    val activeDirectChat by socialViewModel.activeDirectChatLive.collectAsStateWithLifecycle()
     val activeDirectMessagesState by socialViewModel.activeDirectMessagesState.collectAsStateWithLifecycle()
     val activeSpaceId by socialViewModel.activeSpaceId.collectAsStateWithLifecycle()
     val activeSpaceMessagesState by socialViewModel.activeSpaceMessagesState.collectAsStateWithLifecycle()
@@ -104,6 +104,18 @@ fun GroupsTabHost(
         },
         onSendDirectMessage = { chat, text, replyTo, attachment ->
             socialViewModel.sendDirectMessage(chat, myName, text, replyTo, attachment)
+        },
+        onSendDirectSticker = { chat, sticker, replyTo ->
+            socialViewModel.sendDirectSticker(chat, myName, sticker, replyTo)
+        },
+        onToggleDirectReaction = { chatId, msgId, emoji ->
+            socialViewModel.toggleDirectReaction(chatId, msgId, emoji)
+        },
+        onMarkDirectChatDelivered = { chatId, atMs ->
+            socialViewModel.markDirectChatDelivered(chatId, atMs)
+        },
+        onMarkDirectChatRead = { chatId, atMs ->
+            socialViewModel.markDirectChatRead(chatId, atMs)
         },
         onEditDirectMessage = { chatId, msgId, newText ->
             socialViewModel.editDirectMessage(chatId, msgId, newText)

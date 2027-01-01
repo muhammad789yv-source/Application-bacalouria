@@ -88,6 +88,7 @@ object SocialConstants {
     const val MSG_TYPE_TEXT = "TEXT"
     const val MSG_TYPE_POLL = "POLL"
     const val MSG_TYPE_BOT = "BOT"
+    const val MSG_TYPE_STICKER = "STICKER"
     const val BOT_NAME = "بوت سبام"
     const val INVITE_SCHEME = "baccalaureate"
     const val INVITE_HOST = "join"
@@ -326,12 +327,18 @@ data class DirectChat(
     val lastMessageText: String = "",
     val lastMessageSenderId: String = "",
     val lastMessageAt: Timestamp? = null,
+    val lastDeliveredBy: Map<String, Long> = emptyMap(),
+    val lastReadBy: Map<String, Long> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 ) {
     fun otherUserId(myUid: String): String = participantUids.firstOrNull { it != myUid }.orEmpty()
     fun otherName(myUid: String): String = participantNames[otherUserId(myUid)].orEmpty().ifBlank { "صديق" }
     fun otherTrack(myUid: String): String = participantTracks[otherUserId(myUid)].orEmpty().ifBlank { "بكالوريا" }
+    fun otherReadAtMs(myUid: String): Long = lastReadBy[otherUserId(myUid)] ?: 0L
+    fun otherDeliveredAtMs(myUid: String): Long = maxOf(lastDeliveredBy[otherUserId(myUid)] ?: 0L, otherReadAtMs(myUid))
+    fun isMessageSeenByOther(myUid: String, msgTimeMs: Long): Boolean = msgTimeMs > 0L && otherReadAtMs(myUid) >= msgTimeMs
+    fun isMessageDeliveredToOther(myUid: String, msgTimeMs: Long): Boolean = msgTimeMs > 0L && otherDeliveredAtMs(myUid) >= msgTimeMs
 }
 
 @Keep
@@ -342,6 +349,7 @@ data class DirectMessage(
     val participantUids: List<String> = emptyList(),
     val senderId: String = "",
     val senderName: String = "",
+    val messageType: String = SocialConstants.MSG_TYPE_TEXT,
     val text: String = "",
     val replyToId: String? = null,
     val replyToName: String? = null,
@@ -354,6 +362,14 @@ data class DirectMessage(
     val attachmentBlobId: String? = null,
     val attachmentSizeBytes: Long = 0L,
     val attachmentDurationSec: Long = 0L,
+    val stickerId: String? = null,
+    val stickerEmoji: String? = null,
+    val stickerLabel: String? = null,
+    val stickerSoundId: String? = null,
+    val stickerColorStart: Long = 0L,
+    val stickerColorEnd: Long = 0L,
+    val stickerAnim: String? = null,
+    val reactions: Map<String, List<String>> = emptyMap(),
     val senderVerified: Boolean = false,
     val senderEmoji: String = "",
     val senderTheme: String = "",
@@ -361,6 +377,10 @@ data class DirectMessage(
     val forwardedFromName: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
 ) {
+    val isSticker: Boolean
+        get() = messageType == SocialConstants.MSG_TYPE_STICKER && !stickerEmoji.isNullOrBlank()
+    val createdAtMs: Long
+        get() = createdAt?.toDate()?.time ?: 0L
     val attachment: MediaAttachment
         get() = MediaAttachment(
             type = attachmentType,

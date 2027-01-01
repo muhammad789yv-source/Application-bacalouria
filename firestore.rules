@@ -2303,14 +2303,25 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(chatId) &&
         request.auth.uid in existing().participantUids &&
         incoming().participantUids == existing().participantUids &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt']) &&
-        incoming().lastMessageText is string && incoming().lastMessageText.size() <= 200 &&
-        (incoming().lastMessageSenderId == request.auth.uid ||
-          (existing().lastMessageSenderId == request.auth.uid &&
-            incoming().lastMessageSenderId in existing().participantUids)) &&
-        incoming().lastMessageAt is timestamp && incoming().lastMessageAt <= request.time &&
-        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+        incoming().createdAt == existing().createdAt && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt']) &&
+            incoming().lastMessageText is string && incoming().lastMessageText.size() <= 200 &&
+            (incoming().lastMessageSenderId == request.auth.uid ||
+              (existing().lastMessageSenderId == request.auth.uid &&
+                incoming().lastMessageSenderId in existing().participantUids)) &&
+            incoming().lastMessageAt is timestamp && incoming().lastMessageAt <= request.time &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['lastDeliveredBy', 'lastReadBy', 'updatedAt']) &&
+            (!('lastDeliveredBy' in incoming()) || incoming().lastDeliveredBy is map) &&
+            (!('lastReadBy' in incoming()) || incoming().lastReadBy is map) &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['lastDeliveredBy', 'updatedAt']) &&
+            incoming().lastDeliveredBy is map &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['lastReadBy', 'updatedAt']) &&
+            incoming().lastReadBy is map &&
+            incoming().updatedAt is timestamp && incoming().updatedAt <= request.time)
+        );
       allow delete: if isAdmin() && isValidId(chatId);
 
       match /messages/{msgId} {
@@ -2332,8 +2343,17 @@ service cloud.firestore {
             incoming().participantUids[0] == request.auth.uid ? incoming().participantUids[1] : incoming().participantUids[0]
           ) &&
           incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
+          (!('messageType' in incoming()) || incoming().messageType in ['TEXT', 'STICKER']) &&
           incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
           isValidMediaAttachment(incoming()) &&
+          (!('stickerId' in incoming()) || (incoming().stickerId is string && incoming().stickerId.size() <= 60)) &&
+          (!('stickerEmoji' in incoming()) || (incoming().stickerEmoji is string && incoming().stickerEmoji.size() <= 32)) &&
+          (!('stickerLabel' in incoming()) || (incoming().stickerLabel is string && incoming().stickerLabel.size() <= 80)) &&
+          (!('stickerSoundId' in incoming()) || (incoming().stickerSoundId is string && incoming().stickerSoundId.size() <= 40)) &&
+          (!('stickerColorStart' in incoming()) || incoming().stickerColorStart is int) &&
+          (!('stickerColorEnd' in incoming()) || incoming().stickerColorEnd is int) &&
+          (!('stickerAnim' in incoming()) || (incoming().stickerAnim is string && incoming().stickerAnim.size() <= 20)) &&
+          (!('reactions' in incoming()) || (incoming().reactions is map && incoming().reactions.size() <= 40)) &&
           (!('replyToId' in incoming()) || (incoming().replyToId is string && incoming().replyToId.size() <= 128)) &&
           (!('replyToName' in incoming()) || (incoming().replyToName is string && incoming().replyToName.size() <= 80)) &&
           (!('replyToText' in incoming()) || (incoming().replyToText is string && incoming().replyToText.size() <= 200)) &&
@@ -2343,13 +2363,18 @@ service cloud.firestore {
           (!('edited' in incoming()) || incoming().edited == false) &&
           incoming().createdAt is timestamp && incoming().createdAt <= request.time;
         allow update: if isSignedIn() && isValidId(chatId) && isValidId(msgId) &&
-          existing().senderId == request.auth.uid &&
           incoming().senderId == existing().senderId &&
           incoming().chatId == existing().chatId &&
-          incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited']) &&
-          incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
-          incoming().edited == true;
+          incoming().createdAt == existing().createdAt && (
+            (existing().senderId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited']) &&
+              incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
+              incoming().edited == true) ||
+            (request.auth.uid in existing().participantUids &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['reactions']) &&
+              incoming().reactions is map &&
+              incoming().reactions.size() <= 60)
+          );
         allow delete: if isSignedIn() && isValidId(chatId) && isValidId(msgId) &&
           (existing().senderId == request.auth.uid || isAdmin());
       }

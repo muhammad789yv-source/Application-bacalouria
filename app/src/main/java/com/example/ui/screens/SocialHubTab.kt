@@ -173,6 +173,10 @@ fun SocialHubTab(
     onOpenDirectChat: (DirectChat?) -> Unit,
     onStartDirectChat: (otherUid: String, otherName: String, otherTrack: String) -> Unit,
     onSendDirectMessage: (chat: DirectChat, text: String, replyTo: DirectMessage?, attachment: MediaAttachment?) -> Unit,
+    onSendDirectSticker: (chat: DirectChat, sticker: com.example.utils.SoundSticker, replyTo: DirectMessage?) -> Unit = { _, _, _ -> },
+    onToggleDirectReaction: (chatId: String, msgId: String, emoji: String) -> Unit = { _, _, _ -> },
+    onMarkDirectChatDelivered: (chatId: String, deliveredAtMs: Long) -> Unit = { _, _ -> },
+    onMarkDirectChatRead: (chatId: String, readAtMs: Long) -> Unit = { _, _ -> },
     onEditDirectMessage: (chatId: String, msgId: String, newText: String) -> Unit,
     onDeleteDirectMessage: (chatId: String, msgId: String) -> Unit,
     onOpenSpace: (String?) -> Unit,
@@ -284,6 +288,17 @@ fun SocialHubTab(
     }
 
     val directChats = (directChatsState as? UiState.Success)?.data.orEmpty()
+    // Automatically acknowledge delivery for incoming direct messages so senders see double gray ticks ✓✓
+    LaunchedEffect(directChats) {
+        directChats.forEach { chat ->
+            val lastSender = chat.lastMessageSenderId
+            val lastTimeMs = chat.lastMessageAt?.toDate()?.time ?: 0L
+            val myDelivered = chat.lastDeliveredBy[currentUserId] ?: 0L
+            if (lastSender.isNotBlank() && lastSender != currentUserId && lastTimeMs > myDelivered) {
+                onMarkDirectChatDelivered(chat.id, maxOf(lastTimeMs, System.currentTimeMillis()))
+            }
+        }
+    }
     val mySpaces = (mySpacesState as? UiState.Success)?.data.orEmpty()
     val myGroups = remember(mySpaces) { mySpaces.filter { it.isGroup } }
     val myChannels = remember(mySpaces) { mySpaces.filter { it.isChannel } }
@@ -1425,6 +1440,9 @@ fun SocialHubTab(
             onOpenSettings = onOpenSettings,
             onBack = { onOpenDirectChat(null) },
             onSend = { text, reply, att -> onSendDirectMessage(activeDirectChat, text, reply, att) },
+            onSendSticker = { sticker, reply -> onSendDirectSticker(activeDirectChat, sticker, reply) },
+            onToggleReaction = { msgId, emoji -> onToggleDirectReaction(activeDirectChat.id, msgId, emoji) },
+            onMarkRead = { readAtMs -> onMarkDirectChatRead(activeDirectChat.id, readAtMs) },
             onEdit = { msgId, newText -> onEditDirectMessage(activeDirectChat.id, msgId, newText) },
             onDelete = { msgId -> onDeleteDirectMessage(activeDirectChat.id, msgId) },
             onBlockToggle = { block, uid, name, track ->
@@ -1988,13 +2006,49 @@ private fun DirectChatRowCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
-                Text(
-                    text = preview,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val lastTimeMs = chat.lastMessageAt?.toDate()?.time ?: 0L
+                val isLastMine = chat.lastMessageSenderId == myUid && chat.lastMessageText.isNotBlank()
+                val myLastRead = chat.lastReadBy[myUid] ?: 0L
+                val isUnread = !isBlocked && chat.lastMessageSenderId.isNotBlank() && chat.lastMessageSenderId != myUid && lastTimeMs > myLastRead
+                val receiptStatus = when {
+                    !isLastMine -> null
+                    chat.isMessageSeenByOther(myUid, lastTimeMs) -> com.example.ui.components.ReceiptStatus.SEEN
+                    chat.isMessageDeliveredToOther(myUid, lastTimeMs) -> com.example.ui.components.ReceiptStatus.DELIVERED
+                    else -> com.example.ui.components.ReceiptStatus.SENT
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (receiptStatus != null) {
+                        com.example.ui.components.ReadReceiptTicks(
+                            status = receiptStatus,
+                            onDarkBackground = false,
+                            size = 15.dp,
+                        )
+                    }
+                    Text(
+                        text = preview,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Normal,
+                        color = when {
+                            isBlocked -> MaterialTheme.colorScheme.error
+                            isUnread -> MaterialTheme.colorScheme.onSurface
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (isUnread) {
+                        Surface(
+                            shape = CircleShape,
+                            color = WhatsAppEmerald,
+                            modifier = Modifier.size(10.dp),
+                        ) {}
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),

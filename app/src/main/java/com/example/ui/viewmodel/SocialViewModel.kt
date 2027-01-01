@@ -21,6 +21,7 @@ import com.example.data.UsernameRecord
 import com.example.data.VerificationPlanOption
 import com.example.data.VerificationRequest
 import com.example.data.friendlyArabicFirestoreError
+import com.example.utils.SoundSticker
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -127,6 +128,13 @@ class SocialViewModel(
                     }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    /** Live active direct chat synchronized with Firestore updates (for instant delivered/read ticks). */
+    val activeDirectChatLive: StateFlow<DirectChat?> =
+        combine(_activeDirectChat, directChatsState) { selected, listState ->
+            if (selected == null) null
+            else (listState as? UiState.Success)?.data?.firstOrNull { it.id == selected.id } ?: selected
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     val mySpacesState: StateFlow<UiState<List<SocialSpace>>> =
         _retryNonce
@@ -449,6 +457,51 @@ class SocialViewModel(
                 senderTheme = theme,
                 isAdmin = _isAdminAccess.value,
             ).onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun sendDirectSticker(
+        chat: DirectChat,
+        senderName: String,
+        sticker: SoundSticker,
+        replyTo: DirectMessage? = null,
+    ) {
+        val me = _myDirectory.value
+        val verified = me?.isVerifiedActive() == true
+        val emoji = me?.effectiveStatusEmoji.orEmpty()
+        val theme = if (verified) me?.premiumTheme.orEmpty() else ""
+        viewModelScope.launch {
+            repository.sendDirectSticker(
+                chat = chat,
+                senderName = senderName,
+                sticker = sticker,
+                replyTo = replyTo,
+                senderVerified = verified,
+                senderEmoji = emoji,
+                senderTheme = theme,
+                isAdmin = _isAdminAccess.value,
+            ).onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun toggleDirectReaction(chatId: String, messageId: String, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleDirectReaction(chatId, messageId, emoji)
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun markDirectChatDelivered(chatId: String, deliveredAtMs: Long) {
+        if (chatId.isBlank() || deliveredAtMs <= 0L) return
+        viewModelScope.launch {
+            repository.markDirectChatDelivered(chatId, deliveredAtMs)
+        }
+    }
+
+    fun markDirectChatRead(chatId: String, readAtMs: Long) {
+        if (chatId.isBlank() || readAtMs <= 0L) return
+        viewModelScope.launch {
+            repository.markDirectChatRead(chatId, readAtMs)
         }
     }
 
