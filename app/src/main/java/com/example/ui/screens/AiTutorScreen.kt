@@ -100,6 +100,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.AiConversation
 import com.example.data.AiStudyMode
+import com.example.data.AiWebsiteTaskMode
 import com.example.data.BaccalaureateDefaults
 import com.example.data.ChatMessage
 import com.example.data.EssayGrade
@@ -159,7 +160,17 @@ fun AiTutorScreen(
     websiteAiMessages: List<ChatMessage> = emptyList(),
     isWebsiteAiLoading: Boolean = false,
     websiteAiError: String? = null,
-    onSendWebsiteAiHelp: (userPrompt: String, pageTextSnippet: String?, screenshot: Bitmap?, siteHost: String) -> Unit = { _, _, _, _ -> },
+    websiteAiTaskMode: AiWebsiteTaskMode = AiWebsiteTaskMode.SOLVE_PROBLEM,
+    onSelectWebsiteTaskMode: (AiWebsiteTaskMode) -> Unit = {},
+    onSendWebsiteAiHelp: (
+        userPrompt: String,
+        pageTextSnippet: String?,
+        screenshots: List<Bitmap>,
+        siteHost: String,
+        mode: AiWebsiteTaskMode,
+        detectedLanguage: String?,
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onRetryWebsiteAiHelp: () -> Unit = {},
     onCancelWebsiteAiStreaming: () -> Unit = {},
     onResetWebsiteAiChat: () -> Unit = {},
 ) {
@@ -170,7 +181,14 @@ fun AiTutorScreen(
     }
 
     var selectedTab by remember {
-        mutableIntStateOf(if (!prefilledChatPrompt.isNullOrBlank()) 0 else if (!prefilledTopic.isNullOrBlank()) 3 else 0)
+        mutableIntStateOf(
+            when {
+                !aiEnabled -> 5
+                !prefilledChatPrompt.isNullOrBlank() -> 0
+                !prefilledTopic.isNullOrBlank() -> 3
+                else -> 0
+            },
+        )
     }
     var queuedWebsiteUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(prefilledChatPrompt) {
@@ -189,37 +207,6 @@ fun AiTutorScreen(
         } else {
             onNotify("الرابط غير صالح أو غير آمن للفتح داخل المعاينة.")
         }
-    }
-
-    if (!aiEnabled) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Card(shape = RoundedCornerShape(20.dp)) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(36.dp),
-                    )
-                    Text("المساعد الذكي متوقف مؤقتاً", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "تم إيقاف ميزة الذكاء الاصطناعي مؤقتاً من لوحة التحكم السحابية.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        return
     }
 
     Column(
@@ -397,7 +384,39 @@ fun AiTutorScreen(
             }
         }
 
-        when (selectedTab) {
+        if (!aiEnabled && selectedTab != 5) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Card(shape = RoundedCornerShape(20.dp)) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(36.dp),
+                        )
+                        Text("هذا القسم متوقف مؤقتاً", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "يمكنك استخدام قسم «موقعي» المتاح للجميع في أي وقت لفتح المواقع البرمجية والمنصات وحل الفصول.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = { selectedTab = 5 }, modifier = Modifier.height(48.dp)) {
+                            Text("افتح «موقعي» الآن")
+                        }
+                    }
+                }
+            }
+        } else when (selectedTab) {
             0 -> AiChatTab(
                 messages = messages,
                 isLoading = isChatLoading,
@@ -470,9 +489,12 @@ fun AiTutorScreen(
                 solverMessages = websiteAiMessages,
                 isSolverLoading = isWebsiteAiLoading,
                 solverError = websiteAiError,
+                taskMode = websiteAiTaskMode,
+                onSelectTaskMode = onSelectWebsiteTaskMode,
                 fastMode = fastMode,
                 onToggleFastMode = onToggleFastMode,
                 onSendSolverHelp = onSendWebsiteAiHelp,
+                onRetrySolverHelp = onRetryWebsiteAiHelp,
                 onCancelSolverStreaming = onCancelWebsiteAiStreaming,
                 onResetSolverChat = onResetWebsiteAiChat,
                 onSpeak = {

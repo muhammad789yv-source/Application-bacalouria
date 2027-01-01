@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -24,11 +26,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -36,7 +41,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AiWebsiteTaskMode
 import com.example.data.ChatMessage
 import com.example.ui.theme.HeroGradientEnd
 import com.example.ui.theme.HeroGradientMid
@@ -77,7 +83,7 @@ object AiWebsiteUrlHelper {
         pattern = """^(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:/[^\s<>"{}|\\^`\[\]]*)?$""",
     )
     private val OPEN_VERB_DOMAIN_REGEX = Regex(
-        pattern = """(?:افتح(?:لي)?|افتح\s+لي|شغ[ّ]?ل|عايز\s+افتح|وديني|open)\s+(?:موقع|لينك|اللينك|رابط|الرابط|صفحة)?\s*([^\s<>"{}|\\^`\[\]]+)""",
+        pattern = """(?:افتح(?:لي)?|افتح\s+لي|شغ[ّ]?ل|عايز\s+افتح|وديني|open)\s+(?:موقع|لينك|اللينك|رابط|الرابط|صفحة|منصة)?\s*([^\s<>"{}|\\^`\[\]]+)""",
         option = RegexOption.IGNORE_CASE,
     )
     private val OPEN_COMMAND_PREFIX_REGEX = Regex(
@@ -124,9 +130,7 @@ object AiWebsiteUrlHelper {
         val clean = text?.trim().orEmpty()
         if (clean.isEmpty()) return false
         val extracted = extractFirstUrl(clean) ?: return false
-        // Message is just a URL itself
         if (normalizeWebsiteUrl(clean) != null) return true
-        // Or starts with an explicit "open this link" command
         return OPEN_COMMAND_PREFIX_REGEX.containsMatchIn(clean) && extracted.isNotBlank()
     }
 
@@ -136,6 +140,31 @@ object AiWebsiteUrlHelper {
     }
 }
 
+private data class PlatformPreset(
+    val title: String,
+    val subtitle: String,
+    val url: String,
+)
+
+private val CODING_PLATFORM_PRESETS = listOf(
+    PlatformPreset("Programiz", "محرر Python / C++ / JS", "https://www.programiz.com/python-programming/online-compiler/"),
+    PlatformPreset("W3Schools", "تعلم الويب والبرمجة", "https://www.w3schools.com/"),
+    PlatformPreset("LeetCode", "مسائل وخوارزميات", "https://leetcode.com/problemset/"),
+    PlatformPreset("Codeforces", "مسابقات البرمجة", "https://codeforces.com/problemset"),
+    PlatformPreset("HackerRank", "تحديات برمجية", "https://www.hackerrank.com/dashboard"),
+    PlatformPreset("Replit", "مشاريع وأكواد", "https://replit.com/"),
+    PlatformPreset("GeeksforGeeks", "شرح وحلول", "https://www.geeksforgeeks.org/"),
+    PlatformPreset("MDN Docs", "مرجع HTML/CSS/JS", "https://developer.mozilla.org/en-US/"),
+)
+
+private val EDU_PLATFORM_PRESETS = listOf(
+    PlatformPreset("بنك المعرفة المصري", "مناهج ومصادر", "https://www.ekb.eg/"),
+    PlatformPreset("Khan Academy", "رياضيات وعلوم وبرمجة", "https://www.khanacademy.org/"),
+    PlatformPreset("وزارة التربية", "منصات التعليم", "https://moe.gov.eg/"),
+    PlatformPreset("Coursera", "كورسات جامعية", "https://www.coursera.org/"),
+    PlatformPreset("freeCodeCamp", "تعلم برمجة عملي", "https://www.freecodecamp.org/"),
+)
+
 @Suppress("DEPRECATION")
 @Composable
 fun AiWebsiteTab(
@@ -144,9 +173,19 @@ fun AiWebsiteTab(
     solverMessages: List<ChatMessage>,
     isSolverLoading: Boolean,
     solverError: String?,
+    taskMode: AiWebsiteTaskMode = AiWebsiteTaskMode.SOLVE_PROBLEM,
+    onSelectTaskMode: (AiWebsiteTaskMode) -> Unit = {},
     fastMode: Boolean,
     onToggleFastMode: (Boolean) -> Unit,
-    onSendSolverHelp: (userPrompt: String, pageTextSnippet: String?, screenshot: Bitmap?, siteHost: String) -> Unit,
+    onSendSolverHelp: (
+        userPrompt: String,
+        pageTextSnippet: String?,
+        screenshots: List<Bitmap>,
+        siteHost: String,
+        mode: AiWebsiteTaskMode,
+        detectedLanguage: String?,
+    ) -> Unit,
+    onRetrySolverHelp: () -> Unit = {},
     onCancelSolverStreaming: () -> Unit,
     onResetSolverChat: () -> Unit,
     onSpeak: (String) -> Unit,
@@ -212,51 +251,78 @@ fun AiWebsiteTab(
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = Color.White.copy(alpha = 0.18f),
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(46.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.Language,
                                     contentDescription = "موقعي",
                                     tint = Color(0xFF5EEAD4),
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(26.dp),
                                 )
                             }
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "موقعي — معاينة خاصة مع AI",
+                                text = "موقعي — مساعد المنصات والبرمجة",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                             )
                             Text(
-                                text = "افتح موقعك وسجّل بياناتك بحرية بدون تخزين",
+                                text = "افتح أي منصة برمجية أو فصل دراسي وحله خطوة بخطوة",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.9f),
+                                color = Color.White.copy(alpha = 0.92f),
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color.White.copy(alpha = 0.16f),
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.18f),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Shield,
-                                contentDescription = null,
-                                tint = Color(0xFF99F6E4),
-                                modifier = Modifier.size(15.dp),
-                            )
-                            Text(
-                                text = "جلسة مؤقتة — الكاش والكوكيز وبيانات النماذج تُمسح عند الإغلاق",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = null,
+                                    tint = Color(0xFF99F6E4),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "متاح للجميع • بدون تخزين",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color.White.copy(alpha = 0.18f),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Code,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFDE68A),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "أكواد + فصول كاملة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                )
+                            }
                         }
                     }
                 }
@@ -274,7 +340,7 @@ fun AiWebsiteTab(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "افتح رابط موقعك الآن",
+                        text = "افتح رابط الموقع أو المنصة",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
@@ -285,7 +351,7 @@ fun AiWebsiteTab(
                             if (inputError != null) inputError = null
                         },
                         label = { Text("رابط الموقع (URL)") },
-                        placeholder = { Text("https://example.com") },
+                        placeholder = { Text("https://leetcode.com أو أي رابط درس") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Filled.Lock,
@@ -343,13 +409,79 @@ fun AiWebsiteTab(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("فتح معاينة الموقع", fontWeight = FontWeight.Bold)
+                        Text("فتح معاينة الموقع مع المساعد الذكي", fontWeight = FontWeight.Bold)
                     }
 
                     Text(
-                        text = "ملاحظة: التطبيق لا يحفظ الرابط ولا أي بيانات تكتبها داخل الموقع على الإطلاق.",
+                        text = "التطبيق لا يحفظ الرابط ولا بيانات تسجيلك داخل الموقع؛ كل شيء مؤقت ويُمسح عند الإغلاق.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // Coding platforms quick access
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                Icon(
+                    Icons.Filled.Code,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "منصات برمجة وحل مسائل (فتح سريع)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(CODING_PLATFORM_PRESETS) { preset ->
+                    PlatformPresetCard(
+                        preset = preset,
+                        icon = Icons.Filled.Code,
+                        accent = MaterialTheme.colorScheme.primary,
+                        onClick = { openEnteredUrl(preset.url) },
+                    )
+                }
+            }
+        }
+
+        // Educational platforms quick access
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                Icon(
+                    Icons.Filled.School,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "منصات تعليمية ودراسية",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(EDU_PLATFORM_PRESETS) { preset ->
+                    PlatformPresetCard(
+                        preset = preset,
+                        icon = Icons.Filled.MenuBook,
+                        accent = MaterialTheme.colorScheme.tertiary,
+                        onClick = { openEnteredUrl(preset.url) },
                     )
                 }
             }
@@ -358,37 +490,34 @@ fun AiWebsiteTab(
         // Feature overview cards
         item {
             Text(
-                text = "إزاي الميزة بتساعدك؟",
+                text = "مميزات المساعد المطوّر",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 4.dp),
             )
         }
-
         item {
             WebsiteFeatureTile(
-                icon = Icons.Filled.Shield,
-                iconTint = MaterialTheme.colorScheme.tertiary,
-                title = "من غير تخزين تماماً",
-                subtitle = "تصفح وسجّل بياناتك داخل الموقع براحتك؛ أول ما تقفل المعاينة أو تضغط «مسح الجلسة» بيتشال كل أثر للجلسة.",
+                icon = Icons.Filled.MenuBook,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = "حل الفصل كامل بضغطة واحدة",
+                subtitle = "وأنت جوه أي درس أو فصل اضغط «حل الفصل» — يقرأ المحتوى ويحافظ على تنسيق الأكواد ويحل كل الأسئلة بالترتيب مع التحقق من النواتج.",
             )
         }
-
+        item {
+            WebsiteFeatureTile(
+                icon = Icons.Filled.Code,
+                iconTint = MaterialTheme.colorScheme.secondary,
+                title = "تصحيح ونسخ الأكواد بدون أخطاء",
+                subtitle = "يشرح الغلطة سطراً بسطر ويعطيك الكود الكامل قابل للتشغيل مع زر نسخ سريع وتتبع للتنفيذ (Dry Run) ووضع سطح المكتب للمنصات.",
+            )
+        }
         item {
             WebsiteFeatureTile(
                 icon = Icons.Filled.PhotoCamera,
-                iconTint = MaterialTheme.colorScheme.primary,
-                title = "صوّر المسألة اللي واقفة معاك",
-                subtitle = "وأنت جوه الموقع اضغط زر الذكاء الاصطناعي لالتقاط صورة المسألة الظاهرة قدامك وشرح الحل خطوة بخطوة (بعد ما تراجع الصورة بنفسك).",
-            )
-        }
-
-        item {
-            WebsiteFeatureTile(
-                icon = Icons.Filled.AutoAwesome,
-                iconTint = MaterialTheme.colorScheme.secondary,
-                title = "قراءة نص السؤال فقط بدون بياناتك",
-                subtitle = "لو حددت نص المسألة أو طلبت قراءة الصفحة، المساعد يقرأ نص السؤال فقط ويتجاهل تماماً أي حقول إدخال أو كلمات مرور.",
+                iconTint = MaterialTheme.colorScheme.tertiary,
+                title = "تصوير حتى 3 أجزاء بدقة عالية",
+                subtitle = "لو الفصل طويل أو المسألة مقسمة على أكثر من شاشة، التقط حتى 3 لقطات متتالية وراجعها قبل الإرسال للمساعد الذكي.",
             )
         }
     }
@@ -399,9 +528,12 @@ fun AiWebsiteTab(
             solverMessages = solverMessages,
             isSolverLoading = isSolverLoading,
             solverError = solverError,
+            taskMode = taskMode,
+            onSelectTaskMode = onSelectTaskMode,
             fastMode = fastMode,
             onToggleFastMode = onToggleFastMode,
             onSendSolverHelp = onSendSolverHelp,
+            onRetrySolverHelp = onRetrySolverHelp,
             onCancelSolverStreaming = onCancelSolverStreaming,
             onResetSolverChat = onResetSolverChat,
             onSpeak = onSpeak,
@@ -416,8 +548,60 @@ fun AiWebsiteTab(
 }
 
 @Composable
+private fun PlatformPresetCard(
+    preset: PlatformPreset,
+    icon: ImageVector,
+    accent: Color,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .width(152.dp)
+            .testTag("ai_website_preset_${preset.title.lowercase().replace(' ', '_')}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = accent.copy(alpha = 0.14f),
+                modifier = Modifier.size(34.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Text(
+                text = preset.title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = preset.subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 private fun WebsiteFeatureTile(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     iconTint: Color,
     title: String,
     subtitle: String,

@@ -6,6 +6,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,33 +36,42 @@ import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -70,14 +81,16 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AiWebsiteTaskMode
 import com.example.data.ChatMessage
 import com.example.ui.components.MarkdownText
 import com.example.ui.components.cleanAiTextForCopyOrSpeech
 import com.example.utils.decodeScaledBitmap
+import kotlinx.coroutines.delay
 
 /**
- * Ephemeral in-sheet AI helper overlaid on top of the student's live website preview.
- * Keeps no history in Firestore and only attaches page content or screenshot on explicit user tap.
+ * Ephemeral in-sheet AI coding & chapter task helper overlaid on top of "موقعي".
+ * Keeps zero history in Firestore and attaches page content/screenshots strictly on explicit user tap.
  */
 @Suppress("DEPRECATION")
 @OptIn(ExperimentalMaterial3Api::class)
@@ -87,16 +100,20 @@ fun AiWebsiteSolverSheet(
     messages: List<ChatMessage>,
     isLoading: Boolean,
     error: String?,
+    taskMode: AiWebsiteTaskMode,
+    onSelectTaskMode: (AiWebsiteTaskMode) -> Unit,
     fastMode: Boolean,
-    capturedSnapshot: Bitmap?,
+    capturedSnapshots: List<Bitmap>,
     extractedPageText: String?,
+    detectedLanguage: String?,
     onToggleFastMode: (Boolean) -> Unit,
     onCaptureScreen: () -> Unit,
-    onClearSnapshot: () -> Unit,
+    onRemoveSnapshot: (Int) -> Unit,
     onReadPageText: () -> Unit,
     onClearPageText: () -> Unit,
     onAttachPhotoBitmap: (Bitmap) -> Unit,
-    onSend: (prompt: String, pageText: String?, bitmap: Bitmap?) -> Unit,
+    onSend: (prompt: String, pageText: String?, screenshots: List<Bitmap>, mode: AiWebsiteTaskMode) -> Unit,
+    onRetry: () -> Unit,
     onCancelStreaming: () -> Unit,
     onResetChat: () -> Unit,
     onSpeak: (String) -> Unit,
@@ -114,7 +131,7 @@ fun AiWebsiteSolverSheet(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) {
-            decodeScaledBitmap(context, uri, maxDimension = 1280)?.let(onAttachPhotoBitmap)
+            decodeScaledBitmap(context, uri, maxDimension = 1568)?.let(onAttachPhotoBitmap)
         }
     }
 
@@ -124,13 +141,29 @@ fun AiWebsiteSolverSheet(
         }
     }
 
-    val quickPrompts = remember {
-        listOf(
-            "حل المسألة الظاهرة خطوة بخطوة",
-            "اشرح الفكرة الرئيسية ببساطة",
-            "إيه الغلطة اللي ممكن أقع فيها هنا؟",
-            "اعطني تلميح صغير من غير ما تقول الإجابة",
-        )
+    val quickPrompts = remember(taskMode) {
+        when (taskMode) {
+            AiWebsiteTaskMode.SOLVE_CHAPTER -> listOf(
+                "حل كل أسئلة الفصل بالترتيب وراجع النواتج",
+                "اعمل خطة حل سريعة لجميع مهام هذا الفصل",
+                "استخرج أهم القوانين والأفكار قبل الحل",
+            )
+            AiWebsiteTaskMode.DEBUG_CODE -> listOf(
+                "اكتشف الخطأ وصحّح الكود كامل مع حالات اختبار",
+                "ليه الكود مش بيشتغل أو بيدي خطأ منطقي؟",
+                "حسّن سرعة الكود واكتب الـ Time Complexity",
+            )
+            AiWebsiteTaskMode.EXPLAIN_SUMMARY -> listOf(
+                "اشرح الدرس ده ببساطة مع مثال عملي",
+                "لخّص أهم النقاط في 5 سطور للامتحان",
+                "اعمل لي 3 أسئلة تدريب على الصفحة دي",
+            )
+            AiWebsiteTaskMode.SOLVE_PROBLEM -> listOf(
+                "حل المسألة الظاهرة خطوة بخطوة وتأكد من الناتج",
+                "اكتب الكود الكامل مع Dry Run والمخرجات",
+                "اعطني تلميح ذكي الأول بدون الحل الكامل",
+            )
+        }
     }
 
     ModalBottomSheet(
@@ -142,7 +175,7 @@ fun AiWebsiteSolverSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 620.dp)
+                .heightIn(min = 420.dp, max = 660.dp)
                 .padding(bottom = 12.dp),
         ) {
             // Header
@@ -168,13 +201,32 @@ fun AiWebsiteSolverSheet(
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "مساعد البرمجة والفصول",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        if (!detectedLanguage.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = detectedLanguage.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = "مساعد حل مسائل «موقعي»",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "$siteHost • محادثة مؤقتة غير محفوظة",
+                        text = "$siteHost • دقة عالية • بدون تخزين",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -192,35 +244,66 @@ fun AiWebsiteSolverSheet(
                 }
             }
 
-            // Action strip: Speed + Capture Screen + Read Question Text
+            // Task mode selector strip (حل مسألة / حل الفصل كامل / تصحيح كود / شرح وتلخيص)
             LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(AiWebsiteTaskMode.entries) { mode ->
+                    val modeIcon = when (mode) {
+                        AiWebsiteTaskMode.SOLVE_PROBLEM -> Icons.Filled.AutoAwesome
+                        AiWebsiteTaskMode.SOLVE_CHAPTER -> Icons.Filled.MenuBook
+                        AiWebsiteTaskMode.DEBUG_CODE -> Icons.Filled.BugReport
+                        AiWebsiteTaskMode.EXPLAIN_SUMMARY -> Icons.Filled.Code
+                    }
+                    FilterChip(
+                        selected = taskMode == mode,
+                        onClick = { onSelectTaskMode(mode) },
+                        leadingIcon = {
+                            Icon(modeIcon, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                        label = {
+                            Text(mode.labelAr, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        },
+                        modifier = Modifier.testTag("ai_website_mode_${mode.name.lowercase()}"),
+                    )
+                }
+            }
+
+            // Action strip: Speed + Capture Screen (up to 3) + Read Chapter/Code Text
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 item {
                     FilterChip(
-                        selected = fastMode,
+                        selected = !fastMode,
                         onClick = { onToggleFastMode(!fastMode) },
                         leadingIcon = {
                             Icon(
                                 imageVector = if (fastMode) Icons.Filled.Bolt else Icons.Filled.Psychology,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(15.dp),
                             )
                         },
                         label = {
-                            Text(if (fastMode) "سريع ⚡" else "عميق 🧠", style = MaterialTheme.typography.labelSmall)
+                            Text(if (fastMode) "سريع ⚡" else "أعلى دقة 🎯", style = MaterialTheme.typography.labelSmall)
                         },
                     )
                 }
                 item {
                     FilterChip(
-                        selected = capturedSnapshot != null,
+                        selected = capturedSnapshots.isNotEmpty(),
                         onClick = onCaptureScreen,
                         leadingIcon = {
-                            Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.PhotoCamera, contentDescription = null, modifier = Modifier.size(15.dp))
                         },
-                        label = { Text("التقاط المسألة", style = MaterialTheme.typography.labelSmall) },
+                        label = {
+                            Text(
+                                text = if (capturedSnapshots.isEmpty()) "التقاط شاشة" else "إضافة لقطة (${capturedSnapshots.size}/3)",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        },
                         modifier = Modifier.testTag("ai_website_capture_screen_chip"),
                     )
                 }
@@ -229,9 +312,11 @@ fun AiWebsiteSolverSheet(
                         selected = !extractedPageText.isNullOrBlank(),
                         onClick = onReadPageText,
                         leadingIcon = {
-                            Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(15.dp))
                         },
-                        label = { Text("قراءة نص السؤال", style = MaterialTheme.typography.labelSmall) },
+                        label = {
+                            Text("قراءة الفصل/الكود", style = MaterialTheme.typography.labelSmall)
+                        },
                         modifier = Modifier.testTag("ai_website_read_text_chip"),
                     )
                 }
@@ -258,8 +343,8 @@ fun AiWebsiteSolverSheet(
                                 bottomStart = if (msg.isUser) 18.dp else 4.dp,
                                 bottomEnd = if (msg.isUser) 4.dp else 18.dp,
                             ),
-                            color = if (msg.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                            modifier = Modifier.widthIn(max = 310.dp),
+                            color = if (msg.isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.widthIn(max = 326.dp),
                         ) {
                             Column(modifier = Modifier.padding(12.dp)) {
                                 if (msg.hasImage) {
@@ -275,18 +360,31 @@ fun AiWebsiteSolverSheet(
                                             modifier = Modifier.size(14.dp),
                                         )
                                         Text(
-                                            text = "صورة مرفقة",
+                                            text = "صور مرفقة للتحليل",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f),
                                         )
                                     }
                                 }
                                 if (msg.isStreaming && msg.text.isBlank()) {
-                                    Text(
-                                        text = "جاري تحليل المسألة...",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    var elapsed by remember(msg.id) { mutableIntStateOf(0) }
+                                    LaunchedEffect(msg.id) {
+                                        while (true) {
+                                            delay(1000L)
+                                            elapsed += 1
+                                        }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = if (elapsed == 0) "جاري تحليل وحل المهمة بدقة..." else "جاري التحليل والمراجعة... (${elapsed}ث)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
                                 } else if (msg.isUser) {
                                     SelectionContainer {
                                         Text(
@@ -347,18 +445,32 @@ fun AiWebsiteSolverSheet(
                             color = MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = error,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(10.dp),
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedButton(
+                                    onClick = onRetry,
+                                    modifier = Modifier.height(48.dp),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("إعادة", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Quick prompts
+            // Context-aware quick prompts
             if (!isLoading) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
@@ -367,10 +479,10 @@ fun AiWebsiteSolverSheet(
                     items(quickPrompts) { prompt ->
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
                             modifier = Modifier.clickable {
-                                onSend(prompt, extractedPageText, capturedSnapshot)
+                                onSend(prompt, extractedPageText, capturedSnapshots, taskMode)
                             },
                         ) {
                             Text(
@@ -384,41 +496,60 @@ fun AiWebsiteSolverSheet(
                 }
             }
 
-            // Preview of captured snapshot (user verifies before sending!)
-            capturedSnapshot?.let { bmp ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
+            // Multi-screenshot preview strip (user verifies every shot before sending!)
+            if (capturedSnapshots.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "معاينة الصورة الملتقطة قبل الإرسال",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(10.dp)),
-                        )
-                        Text(
-                            text = "صورة جاهزة للإرسال (راجعها وتأكد إن مفيهاش بيانات خاصة)",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = onClearSnapshot) {
-                            Icon(Icons.Filled.Close, contentDescription = "حذف الصورة")
+                    itemsIndexed(capturedSnapshots) { idx, bmp ->
+                        Box {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "لقطة ${idx + 1} قبل الإرسال",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(12.dp)),
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(4.dp),
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .minimumInteractiveComponentSize()
+                                    .size(22.dp)
+                                    .clickable { onRemoveSnapshot(idx) },
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "حذف لقطة ${idx + 1}",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Preview of extracted non-form page text
+            // Preview of extracted non-form page text / code
             if (!extractedPageText.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -440,12 +571,12 @@ fun AiWebsiteSolverSheet(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "نص السؤال مرفق (تم استبعاد حقول الإدخال وكلمات المرور)",
+                                text = "محتوى مرفق (${extractedPageText.length} حرف) — بدون حقول الإدخال وكلمات المرور",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = extractedPageText.take(110),
+                                text = extractedPageText.replace('\n', ' ').take(110),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -483,24 +614,34 @@ fun AiWebsiteSolverSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Filled.AddPhotoAlternate,
-                            contentDescription = "إرفاق صورة مسألة من المعرض",
+                            contentDescription = "إرفاق صورة مسألة أو كود من المعرض",
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     }
                     OutlinedTextField(
                         value = input,
                         onValueChange = { input = it },
-                        placeholder = { Text("اكتب المسألة أو سؤالك...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        placeholder = {
+                            Text(
+                                text = when (taskMode) {
+                                    AiWebsiteTaskMode.SOLVE_CHAPTER -> "اكتب: حل الفصل كامل أو رقم السؤال..."
+                                    AiWebsiteTaskMode.DEBUG_CODE -> "الصق الكود أو اشرح الخطأ..."
+                                    else -> "اكتب سؤالك أو المسألة..."
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         maxLines = 3,
                         colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
                         ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("ai_website_solver_input"),
                     )
-                    val canSend = input.isNotBlank() || capturedSnapshot != null || !extractedPageText.isNullOrBlank()
+                    val canSend = input.isNotBlank() || capturedSnapshots.isNotEmpty() || !extractedPageText.isNullOrBlank()
                     if (isLoading) {
                         Surface(
                             shape = CircleShape,
@@ -526,7 +667,7 @@ fun AiWebsiteSolverSheet(
                                 .clickable(enabled = canSend) {
                                     val toSend = input
                                     input = ""
-                                    onSend(toSend, extractedPageText, capturedSnapshot)
+                                    onSend(toSend, extractedPageText, capturedSnapshots, taskMode)
                                 }
                                 .testTag("ai_website_solver_send"),
                         ) {

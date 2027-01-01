@@ -31,15 +31,35 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.withStyle
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.unit.dp
 
 /**
  * Normalizes common LaTeX math snippets into crisp readable Unicode formulas so Arabic
- * students never see raw `\frac`, `\times`, `\sqrt`, or `$$` tokens in AI replies.
+ * students never see raw `\frac`, `\times`, `\sqrt`, or `$$` tokens in AI replies,
+ * while strictly preserving fenced code blocks and inline code verbatim.
  */
 fun normalizeAiMathAndSymbols(raw: String): String {
-    var out = raw.replace("\r\n", "\n").replace('\r', '\n')
+    val normalizedNewlines = raw.replace("\r\n", "\n").replace('\r', '\n')
+    val protectedParts = mutableListOf<String>()
+    // Protect fenced code blocks (```...```) and inline code (`...`) before math cleanup
+    val codeRegex = Regex("""```[\s\S]*?(?:```|$)|`[^`\n]+`""")
+    val tokenized = codeRegex.replace(normalizedNewlines) { match ->
+        val token = "§§CODE_${protectedParts.size}§§"
+        protectedParts.add(match.value)
+        token
+    }
 
+    var out = tokenized
     // Unwrap display and inline math delimiters cleanly
     out = out.replace(Regex("""\$\$([\s\S]*?)\$\$""")) { m ->
         "\n" + cleanLatexBody(m.groupValues[1].trim()) + "\n"
@@ -63,6 +83,11 @@ fun normalizeAiMathAndSymbols(raw: String): String {
     // Handle any stray standalone LaTeX commands even outside $ delimiters
     if (out.contains('\\')) {
         out = cleanLatexBody(out)
+    }
+
+    // Restore protected code blocks verbatim
+    protectedParts.forEachIndexed { idx, original ->
+        out = out.replace("§§CODE_${idx}§§", original)
     }
     return out
 }
@@ -284,22 +309,60 @@ fun MarkdownText(
                     }
                 }
 
-                is MdBlock.Code -> Text(
-                    text = block.text,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        textDirection = TextDirection.Ltr,
-                    ),
-                    fontFamily = FontFamily.Monospace,
-                    color = color,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            MaterialTheme.colorScheme.surfaceVariant,
-                            RoundedCornerShape(10.dp),
-                        )
-                        .horizontalScroll(rememberScrollState())
-                        .padding(10.dp),
-                )
+                is MdBlock.Code -> {
+                    @Suppress("DEPRECATION")
+                    val clipboard = LocalClipboardManager.current
+                    var copied by remember(block.text) { mutableStateOf(false) }
+                    LaunchedEffectReset(copied) { copied = false }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
+                                    .padding(start = 10.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = block.language.ifBlank { "code" }.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(block.text))
+                                        copied = true
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                        contentDescription = "نسخ الكود",
+                                        tint = if (copied) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = block.text,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    textDirection = TextDirection.Ltr,
+                                ),
+                                fontFamily = FontFamily.Monospace,
+                                color = color,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(10.dp),
+                            )
+                        }
+                    }
+                }
 
                 is MdBlock.Table -> Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -357,7 +420,7 @@ private sealed interface MdBlock {
     data object Divider : MdBlock
     data class Bullet(val items: List<String>) : MdBlock
     data class Numbered(val items: List<String>) : MdBlock
-    data class Code(val text: String) : MdBlock
+    data class Code(val text: String, val language: String = "") : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
 }
 
@@ -380,6 +443,7 @@ private fun parseMarkdown(raw: String): List<MdBlock> {
     val bullets = mutableListOf<String>()
     val numbers = mutableListOf<String>()
     val code = StringBuilder()
+    var codeLang = ""
     var inCode = false
 
     fun flushParagraph() {
@@ -412,12 +476,14 @@ private fun parseMarkdown(raw: String): List<MdBlock> {
 
         if (trimmed.startsWith("```")) {
             if (inCode) {
-                blocks.add(MdBlock.Code(code.toString().trim()))
+                blocks.add(MdBlock.Code(code.toString().trimEnd(), codeLang))
                 code.setLength(0)
+                codeLang = ""
                 inCode = false
             } else {
                 flushParagraph()
                 flushLists()
+                codeLang = trimmed.removePrefix("```").trim().take(24)
                 inCode = true
             }
             i++
@@ -498,10 +564,20 @@ private fun parseMarkdown(raw: String): List<MdBlock> {
         i++
     }
 
-    if (inCode && code.isNotBlank()) blocks.add(MdBlock.Code(code.toString().trim()))
+    if (inCode && code.isNotBlank()) blocks.add(MdBlock.Code(code.toString().trimEnd(), codeLang))
     flushParagraph()
     flushLists()
     return blocks
+}
+
+@Composable
+private fun LaunchedEffectReset(active: Boolean, onReset: () -> Unit) {
+    androidx.compose.runtime.LaunchedEffect(active) {
+        if (active) {
+            kotlinx.coroutines.delay(1800L)
+            onReset()
+        }
+    }
 }
 
 /**

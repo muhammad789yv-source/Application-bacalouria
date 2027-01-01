@@ -9,6 +9,7 @@ import com.example.data.AiHistoryRepository
 import com.example.data.AiRepository
 import com.example.data.AiScheduleSuggestion
 import com.example.data.AiStudyMode
+import com.example.data.AiWebsiteTaskMode
 import com.example.data.BacklogLesson
 import com.example.data.ChatMessage
 import com.example.data.EssayGrade
@@ -98,6 +99,13 @@ class AiViewModel(
     // Ephemeral in-memory AI solver for the "موقعي" preview (never stored in Firestore)
     private val websiteAiHistory = mutableListOf<Content>()
     private var websiteAiJob: Job? = null
+    private var lastWebsitePrompt: String = ""
+    private var lastWebsitePageText: String? = null
+    private var lastWebsiteScreenshots: List<Bitmap> = emptyList()
+    private var lastWebsiteHost: String = ""
+    private var lastWebsiteLang: String? = null
+    private val _websiteAiTaskMode = MutableStateFlow(AiWebsiteTaskMode.SOLVE_PROBLEM)
+    val websiteAiTaskMode: StateFlow<AiWebsiteTaskMode> = _websiteAiTaskMode.asStateFlow()
     private val _websiteAiMessages = MutableStateFlow(listOf(websiteWelcomeMessage()))
     val websiteAiMessages: StateFlow<List<ChatMessage>> = _websiteAiMessages.asStateFlow()
     private val _isWebsiteAiLoading = MutableStateFlow(false)
@@ -553,44 +561,75 @@ class AiViewModel(
         }
     }
 
+    fun selectWebsiteTaskMode(mode: AiWebsiteTaskMode) {
+        _websiteAiTaskMode.value = mode
+    }
+
     fun resetWebsiteAiChat() {
         cancelWebsiteAiStreaming()
         websiteAiHistory.clear()
+        lastWebsitePrompt = ""
+        lastWebsitePageText = null
+        lastWebsiteScreenshots = emptyList()
+        lastWebsiteHost = ""
+        lastWebsiteLang = null
         _websiteAiError.value = null
         _websiteAiMessages.value = listOf(websiteWelcomeMessage())
+    }
+
+    fun retryLastWebsiteAiHelp() {
+        val safeShots = lastWebsiteScreenshots.filter { !it.isRecycled }
+        if (lastWebsitePrompt.isBlank() && lastWebsitePageText.isNullOrBlank() && safeShots.isEmpty()) return
+        val current = _websiteAiMessages.value
+        val lastUserIdx = current.indexOfLast { it.isUser }
+        if (lastUserIdx >= 0) {
+            _websiteAiMessages.value = current.subList(0, lastUserIdx)
+        }
+        sendWebsiteAiHelp(
+            userPrompt = lastWebsitePrompt,
+            pageTextSnippet = lastWebsitePageText,
+            screenshots = safeShots,
+            siteHost = lastWebsiteHost,
+            taskMode = _websiteAiTaskMode.value,
+            detectedLanguage = lastWebsiteLang,
+        )
     }
 
     fun sendWebsiteAiHelp(
         userPrompt: String,
         pageTextSnippet: String? = null,
-        screenshot: Bitmap? = null,
+        screenshots: List<Bitmap> = emptyList(),
         siteHost: String = "",
+        taskMode: AiWebsiteTaskMode = _websiteAiTaskMode.value,
+        detectedLanguage: String? = null,
     ) {
         val cleanPrompt = userPrompt.trim()
-        val cleanPageText = pageTextSnippet?.trim().orEmpty().take(4500)
-        if ((cleanPrompt.isEmpty() && cleanPageText.isEmpty() && screenshot == null) || _isWebsiteAiLoading.value) {
+        val cleanPageText = pageTextSnippet?.trim().orEmpty().take(12_000)
+        val safeShots = screenshots.filter { !it.isRecycled }.take(3)
+        if ((cleanPrompt.isEmpty() && cleanPageText.isEmpty() && safeShots.isEmpty()) || _isWebsiteAiLoading.value) {
             return
         }
+        _websiteAiTaskMode.value = taskMode
+        lastWebsitePrompt = cleanPrompt
+        lastWebsitePageText = cleanPageText.ifBlank { null }
+        lastWebsiteScreenshots = safeShots
+        lastWebsiteHost = siteHost
+        lastWebsiteLang = detectedLanguage
+
         val displayUserText = when {
             cleanPrompt.isNotEmpty() -> cleanPrompt
-            screenshot != null -> "حل المسألة الموجودة في الصورة خطوة بخطوة"
+            taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER -> "حل الفصل كامل بالترتيب وبدقة عالية"
+            taskMode == AiWebsiteTaskMode.DEBUG_CODE -> "راجع الكود وصحّح الأخطاء مع الشرح"
+            taskMode == AiWebsiteTaskMode.EXPLAIN_SUMMARY -> "اشرح ولخّص المحتوى الظاهر ببساطة"
+            safeShots.isNotEmpty() -> "حل المسألة الموجودة في ${if (safeShots.size > 1) "الصور (${safeShots.size})" else "الصورة"} خطوة بخطوة"
             else -> "حل المسألة الموجودة في النص المرفق خطوة بخطوة"
-        }
-        val modelPrompt = buildString {
-            appendLine("[مساعدة الطالب في حل مسألة من موقع دراسي (${siteHost.ifBlank { "معاينة مؤقتة" }})]")
-            appendLine("اشرح الحل خطوة بخطوة باللغة العربية الواضحة وبأسلوب مشجع، ولا تطلب من الطالب أي بيانات شخصية أو كلمات مرور.")
-            if (cleanPageText.isNotEmpty()) {
-                appendLine("نص السؤال من الصفحة (بدون حقول الإدخال):")
-                appendLine(cleanPageText)
-            }
-            append(displayUserText)
         }
 
         val userMsg = ChatMessage(
             id = UUID.randomUUID().toString(),
             isUser = true,
-            text = displayUserText,
-            hasImage = screenshot != null,
+            text = "[${taskMode.labelAr}] $displayUserText",
+            hasImage = safeShots.isNotEmpty(),
         )
         val assistantMsgId = UUID.randomUUID().toString()
         val placeholderMsg = ChatMessage(id = assistantMsgId, isUser = false, text = "", isStreaming = true)
@@ -600,19 +639,25 @@ class AiViewModel(
         _hasUsedAi.value = true
         _websiteAiMessages.value = _websiteAiMessages.value + userMsg + placeholderMsg
 
-        val useFast = if (screenshot != null) false else _fastMode.value
         val safeHistory = normalizeChatHistory(websiteAiHistory.toList())
+        val preferHighAccuracy = !_fastMode.value ||
+            safeShots.isNotEmpty() ||
+            taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER ||
+            taskMode == AiWebsiteTaskMode.DEBUG_CODE
 
         websiteAiJob = viewModelScope.launch {
             var finalReply = ""
             var lastUiEmitMs = 0L
             try {
-                aiRepository.streamChatReply(
+                aiRepository.streamWebsiteTaskSolver(
                     history = safeHistory,
-                    userMessage = modelPrompt,
-                    studyMode = AiStudyMode.EXPLAIN,
-                    imageBitmap = screenshot,
-                    fastMode = useFast,
+                    userMessage = cleanPrompt,
+                    taskMode = taskMode,
+                    pageTextSnippet = cleanPageText.ifBlank { null },
+                    siteHost = siteHost,
+                    detectedLanguage = detectedLanguage,
+                    screenshots = safeShots,
+                    preferHighAccuracy = preferHighAccuracy,
                 ).collect { partial ->
                     finalReply = partial
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -626,12 +671,13 @@ class AiViewModel(
                 if (finalReply.isNotBlank()) {
                     websiteAiHistory.add(content("user") { text(displayUserText) })
                     websiteAiHistory.add(content("model") { text(finalReply) })
+                    lastWebsiteScreenshots = emptyList()
                     _websiteAiMessages.value = _websiteAiMessages.value.map { msg ->
                         if (msg.id == assistantMsgId) msg.copy(text = finalReply, isStreaming = false) else msg
                     }
                 } else {
                     _websiteAiMessages.value = _websiteAiMessages.value.filterNot { it.id == assistantMsgId }
-                    _websiteAiError.value = "لم يصل رد من المساعد الذكي. جرّب مرة أخرى."
+                    _websiteAiError.value = "لم يصل رد من المساعد الذكي. اضغط إعادة المحاولة."
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Website AI solver timed out", e)

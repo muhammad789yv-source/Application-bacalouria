@@ -70,6 +70,34 @@ private const val TUTOR_SYSTEM_PROMPT =
         "استخدم خطوات مرقمة ونقاطاً قصيرة وعناوين واضحة (**عنوان**) لتسهيل القراءة السريعة على الهاتف، " +
         "واكتب القوانين برموز مباشرة مقروءة مثل (×، ÷، √، ²، ³، π، θ، ≤، ≥، →) وتجنّب LaTeX المعقد مثل $$ أو \\frac، وأضف خلاصة امتحانية سريعة في النهاية عند الحاجة."
 
+private const val WEBSITE_TASK_SYSTEM_PROMPT =
+    "أنت مساعد تعليمي وبرمجي دقيق جداً للطلاب داخل قسم «موقعي» في تطبيق «متراكم البكالوريا». " +
+        "مهمتك مساعدة الطالب على فهم وحل مسائل البرمجة والرياضيات والعلوم ومهام الفصول الدراسية على المنصات التعليمية والبرمجية بأعلى دقة ممكنة:\n" +
+        "1) عند حل فصل كامل أو عدة أسئلة: مرّم كل سؤال أو مهمة بالترتيب وحلها جميعاً بدون تخطي أي نقطة، مع التحقق من الحسابات والمنطق وحالات الحافة (Edge Cases).\n" +
+        "2) عند كتابة أو تصحيح كود برمجي: اكتب الكود كاملاً وصحيحاً وقابلاً للتشغيل داخل ```language ... ``` (مثل python, cpp, javascript, java, html, css, sql) مع الحفاظ على المسافات البادئة (Indentation)، ثم أضف تتبعاً مبسطاً للتنفيذ (Dry Run) والمخرجات المتوقعة وسبب كل خطوة.\n" +
+        "3) لا تخمّن أبداً: لو جزء من السؤال مقطوع أو مش واضح في الصورة/النص، اذكر ما هو واضح وحله بدقة، ونبّه الطالب لإرفاق الجزء الناقص.\n" +
+        "4) تحقّق من صحة كل إجابة نهائية وراجع حساباتك قبل عرضها، واجعل الشرح بالعربية الواضحة والبسيطة والمشجعة.\n" +
+        "5) لا تطلب من الطالب أي كلمات مرور أو بيانات حساب شخصية أبداً."
+
+enum class AiWebsiteTaskMode(val labelAr: String, val instructionAr: String) {
+    SOLVE_PROBLEM(
+        labelAr = "حل مسألة",
+        instructionAr = "حل المسألة خطوة بخطوة بدقة عالية مع التحقق من الناتج النهائي وتوضيح الفكرة الأساسية.",
+    ),
+    SOLVE_CHAPTER(
+        labelAr = "حل الفصل كامل",
+        instructionAr = "اقرأ جميع الأسئلة أو المهام في هذا الفصل/الدرس وحلها كلها بالترتيب وبترقيم واضح، ولا تترك أي سؤال بدون حل دقيق مع شرح مبسط ومراجعة النواتج في النهاية.",
+    ),
+    DEBUG_CODE(
+        labelAr = "تصحيح كود",
+        instructionAr = "اكتشف جميع الأخطاء البرمجية أو المنطقية سطراً بسطر، واشرح سبب كل خطأ، ثم قدّم النسخة المصححة الكاملة داخل code block مع حالات اختبار للتأكد.",
+    ),
+    EXPLAIN_SUMMARY(
+        labelAr = "شرح وتلخيص",
+        instructionAr = "اشرح محتوى الصفحة أو الفصل ببساطة مع أمثلة عملية أو كود توضيحي وأهم النقاط والقوانين والأسئلة المتوقعة.",
+    ),
+}
+
 private const val SUPPORT_SYSTEM_PROMPT =
     "أنت مسؤول الدعم الفني الذكي داخل تطبيق «متراكم البكالوريا» برعاية وتطوير محمد رمضان الحرباوي. " +
         "مهمتك مساعدة الطلاب وأولياء الأمور باللغة العربية البسيطة والواضحة والودودة لحل أي مشكلة في التطبيق فوراً. " +
@@ -246,6 +274,14 @@ class AiRepository {
     }
     private val fastSupportModel by lazy {
         buildTextModel(FAST_MODEL, ThinkingLevel.MINIMAL, SUPPORT_SYSTEM_PROMPT, maxTokens = 2048)
+    }
+
+    // Dedicated high-accuracy coding & chapter task solver models for "موقعي"
+    private val primaryWebsiteSolverModel by lazy {
+        buildTextModel(PRIMARY_MODEL, ThinkingLevel.LOW, WEBSITE_TASK_SYSTEM_PROMPT, maxTokens = 8192)
+    }
+    private val fallbackWebsiteSolverModel by lazy {
+        buildTextModel(FAST_MODEL, ThinkingLevel.MINIMAL, WEBSITE_TASK_SYSTEM_PROMPT, maxTokens = 8192)
     }
 
     private val quizSchema by lazy {
@@ -614,6 +650,118 @@ class AiRepository {
             },
             emitChunk = { emit(it) },
         )
+    }
+
+    /**
+     * Streams high-accuracy coding, math, and full-chapter task help for the "موقعي" preview.
+     * Supports up to 3 in-memory screenshots plus indentation-preserving non-form chapter text.
+     * Uses primary gemini-4-hydrogen (LOW) with split-timeout transient failover to gemini-3.5-flash-lite.
+     */
+    fun streamWebsiteTaskSolver(
+        history: List<Content>,
+        userMessage: String,
+        taskMode: AiWebsiteTaskMode = AiWebsiteTaskMode.SOLVE_PROBLEM,
+        pageTextSnippet: String? = null,
+        siteHost: String = "",
+        detectedLanguage: String? = null,
+        screenshots: List<Bitmap> = emptyList(),
+        preferHighAccuracy: Boolean = true,
+    ): Flow<String> = flow {
+        val safeText = pageTextSnippet?.trim().orEmpty().take(12_000)
+        val safeImages = screenshots
+            .filter { !it.isRecycled }
+            .take(3)
+            .map { prepareBitmapForAi(it, MAX_IMAGE_DIMENSION) }
+
+        val enrichedPrompt = buildString {
+            appendLine("[الوضع: ${taskMode.labelAr} — ${taskMode.instructionAr}]")
+            if (siteHost.isNotBlank()) {
+                appendLine("[الموقع/المنصة: $siteHost]")
+            }
+            if (!detectedLanguage.isNullOrBlank()) {
+                appendLine("[لغة البرمجة المكتشفة: $detectedLanguage]")
+            }
+            if (safeText.isNotEmpty()) {
+                appendLine("--- محتوى الفصل / المسألة (بدون أي حقول إدخال أو بيانات خاصة) ---")
+                appendLine(safeText)
+                appendLine("--- نهاية المحتوى ---")
+            }
+            if (userMessage.isNotBlank()) {
+                append(userMessage.trim())
+            } else if (taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER) {
+                append("حل جميع الأسئلة والمهام في هذا الفصل بالترتيب وبدقة عالية وتحقق من كل إجابة.")
+            } else if (taskMode == AiWebsiteTaskMode.DEBUG_CODE) {
+                append("راجع الكود واكتشف كل الأخطاء وقدّم النسخة المصححة الكاملة مع الشرح وحالات الاختبار.")
+            } else if (safeImages.isNotEmpty()) {
+                append("اقرأ جميع المسائل/الأكواد في الصور المرفقة وحلها بدقة خطوة بخطوة.")
+            }
+        }
+
+        val safeHistory = normalizeChatHistory(history, MAX_HISTORY_TURNS)
+        val usePrimaryFirst = preferHighAccuracy || safeImages.isNotEmpty() || taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER || taskMode == AiWebsiteTaskMode.DEBUG_CODE
+        val firstModel = if (usePrimaryFirst) primaryWebsiteSolverModel else fallbackWebsiteSolverModel
+        val secondModel = if (usePrimaryFirst) fallbackWebsiteSolverModel else primaryWebsiteSolverModel
+        val firstTimeout = if (usePrimaryFirst) 25_000L else 18_000L
+        val secondTimeout = 35_000L
+
+        var emittedAny = false
+        var shouldFallback = false
+        suspend fun runAttempt(model: GenerativeModel) {
+            val accumulated = StringBuilder()
+            val stream = if (safeImages.isNotEmpty()) {
+                val promptContent = content {
+                    safeImages.forEach { img -> image(img) }
+                    text(enrichedPrompt)
+                }
+                if (safeHistory.isEmpty()) {
+                    model.generateContentStream(promptContent)
+                } else {
+                    model.startChat(history = safeHistory).sendMessageStream(promptContent)
+                }
+            } else if (safeHistory.isEmpty()) {
+                model.generateContentStream(enrichedPrompt)
+            } else {
+                model.startChat(history = safeHistory).sendMessageStream(enrichedPrompt)
+            }
+            stream.collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    emittedAny = true
+                    accumulated.append(delta)
+                    emit(accumulated.toString())
+                }
+            }
+        }
+
+        try {
+            withTimeout(firstTimeout) { runAttempt(firstModel) }
+            if (!emittedAny) {
+                Log.w(TAG, "Website solver primary stream was empty; falling back")
+                shouldFallback = true
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (!emittedAny) {
+                Log.w(TAG, "Website solver primary timed out (${firstTimeout}ms); falling back", e)
+                shouldFallback = true
+            } else {
+                throw e
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!emittedAny && !isNonFallbackAuthError(e) && isTransientFailure(e)) {
+                Log.w(TAG, "Website solver hit transient error; falling back", e)
+                shouldFallback = true
+            } else {
+                throw e
+            }
+        }
+
+        if (shouldFallback) {
+            currentCoroutineContext().ensureActive()
+            withTimeout(secondTimeout) { runAttempt(secondModel) }
+        }
     }
 
     fun streamLessonSummary(subject: String, lessonTitle: String, notes: String): Flow<String> = flow {

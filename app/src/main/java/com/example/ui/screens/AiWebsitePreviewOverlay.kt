@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -45,7 +44,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
@@ -55,6 +57,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,20 +78,33 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.AiWebsiteTaskMode
 import com.example.data.ChatMessage
+import org.json.JSONObject
 import org.json.JSONTokener
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val MAX_CAPTURED_SHOTS = 3
+private const val DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+private data class ExtractedPagePayload(
+    val text: String,
+    val detectedLanguage: String?,
+)
 
 /**
- * Full-screen ephemeral WebView preview for the student's own site ("موقعي").
+ * Full-screen ephemeral WebView preview for coding and educational platforms ("موقعي").
  *
  * Security & zero-storage guarantees:
  * - Only HTTP/HTTPS navigation is allowed; javascript:, file:, content:, data:, intent: are blocked.
  * - Zero JS-to-Kotlin bridges (`addJavascriptInterface` is never called).
  * - File access, content access, mixed content, and popup windows are disabled.
  * - Cache mode is LOAD_NO_CACHE; form data and passwords are never saved.
- * - Never calls `CookieManager.flush()`, and on close/clear it wipes localStorage/sessionStorage,
- *   expires cookies for every origin visited during this session (leaving AdminWebScreen untouched),
- *   and clears WebView cache, history, and form data.
+ * - Read-only page extraction preserves `<pre>`/`<code>` indentation while strictly excluding all
+ *   `<input>`, `<textarea>`, `<select>`, password fields, login forms, and editable elements.
+ * - Never calls `CookieManager.flush()`, and guarantees teardown cleanup of visited origins only
+ *   (leaving AdminWebScreen's separate session untouched).
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -97,9 +113,19 @@ fun AiWebsitePreviewOverlay(
     solverMessages: List<ChatMessage>,
     isSolverLoading: Boolean,
     solverError: String?,
+    taskMode: AiWebsiteTaskMode,
+    onSelectTaskMode: (AiWebsiteTaskMode) -> Unit,
     fastMode: Boolean,
     onToggleFastMode: (Boolean) -> Unit,
-    onSendSolverHelp: (userPrompt: String, pageTextSnippet: String?, screenshot: Bitmap?, siteHost: String) -> Unit,
+    onSendSolverHelp: (
+        userPrompt: String,
+        pageTextSnippet: String?,
+        screenshots: List<Bitmap>,
+        siteHost: String,
+        mode: AiWebsiteTaskMode,
+        detectedLanguage: String?,
+    ) -> Unit,
+    onRetrySolverHelp: () -> Unit,
     onCancelSolverStreaming: () -> Unit,
     onResetSolverChat: () -> Unit,
     onSpeak: (String) -> Unit,
@@ -109,6 +135,8 @@ fun AiWebsitePreviewOverlay(
 ) {
     val context = LocalContext.current
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var defaultMobileUa by remember { mutableStateOf<String?>(null) }
+    var isDesktopMode by remember { mutableStateOf(false) }
     var currentUrl by remember { mutableStateOf(initialUrl) }
     var pageTitle by remember { mutableStateOf("") }
     var canGoBack by remember { mutableStateOf(false) }
@@ -118,8 +146,9 @@ fun AiWebsitePreviewOverlay(
     var loadError by remember { mutableStateOf<String?>(null) }
     var sslError by remember { mutableStateOf(false) }
     var showSolverSheet by remember { mutableStateOf(false) }
-    var capturedSnapshot by remember { mutableStateOf<Bitmap?>(null) }
+    val capturedSnapshots = remember { mutableStateListOf<Bitmap>() }
     var extractedPageText by remember { mutableStateOf<String?>(null) }
+    var detectedLanguage by remember { mutableStateOf<String?>(null) }
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val visitedOrigins = remember { mutableStateListOf<String>() }
 
@@ -144,8 +173,9 @@ fun AiWebsitePreviewOverlay(
                 reloadUrl = if (reloadInitial) initialUrl else null,
             )
         }
-        capturedSnapshot = null
+        capturedSnapshots.clear()
         extractedPageText = null
+        detectedLanguage = null
         onResetSolverChat()
         if (reloadInitial) {
             currentUrl = initialUrl
@@ -153,6 +183,18 @@ fun AiWebsitePreviewOverlay(
             sslError = false
             onNotify("تم مسح بيانات الجلسة المؤقتة بنجاح")
         }
+    }
+
+    fun toggleDesktopMode() {
+        val view = webView ?: return
+        val next = !isDesktopMode
+        isDesktopMode = next
+        view.settings.userAgentString = if (next) DESKTOP_USER_AGENT else defaultMobileUa
+        view.settings.useWideViewPort = true
+        view.settings.loadWithOverviewMode = true
+        loadError = null
+        view.reload()
+        onNotify(if (next) "تم تفعيل وضع سطح المكتب للمنصات البرمجية" else "تم العودة لوضع الهاتف")
     }
 
     val fileChooser = rememberLauncherForActivityResult(
@@ -182,41 +224,130 @@ fun AiWebsitePreviewOverlay(
             val raw = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(raw)
             view.draw(canvas)
-            scaleBitmapForAi(raw, maxDimension = 1280)
+            scaleBitmapForAi(raw, maxDimension = 1568)
         }.getOrNull()
     }
 
-    fun readSafeNonFormText(onResult: (String?) -> Unit) {
+    /**
+     * Extracts highlighted selection OR visible chapter/problem text while preserving `<pre>`/`<code>`
+     * indentation and strictly removing all forms/inputs/passwords/editable fields.
+     */
+    fun readSafeStructuredPageContent(onResult: (ExtractedPagePayload?) -> Unit) {
         val view = webView ?: run {
             onResult(null)
             return
         }
-        // Only reads highlighted selection OR visible text after stripping form/password fields
         val js = """
             (function() {
                 try {
+                    var lang = '';
+                    var codeEl = document.querySelector('code[class*="language-"], pre[class*="language-"], code[class*="lang-"], [data-language], [data-lang]');
+                    if (codeEl) {
+                        var cls = codeEl.className || '';
+                        var m = cls.match(/(?:language|lang)-([a-zA-Z0-9+#]+)/);
+                        lang = (m && m[1]) || codeEl.getAttribute('data-language') || codeEl.getAttribute('data-lang') || '';
+                    }
+                    if (!lang) {
+                        var u = (location.href || '').toLowerCase();
+                        if (u.indexOf('python') !== -1) lang = 'python';
+                        else if (u.indexOf('cpp') !== -1 || u.indexOf('c++') !== -1) lang = 'cpp';
+                        else if (u.indexOf('javascript') !== -1 || u.indexOf('/js') !== -1) lang = 'javascript';
+                        else if (u.indexOf('/java') !== -1) lang = 'java';
+                        else if (u.indexOf('/sql') !== -1) lang = 'sql';
+                        else if (u.indexOf('/html') !== -1) lang = 'html';
+                        else if (u.indexOf('/css') !== -1) lang = 'css';
+                    }
+
                     var sel = (window.getSelection && window.getSelection().toString() || '').trim();
-                    if (sel.length > 0) return sel.slice(0, 4500);
-                    if (!document.body) return '';
-                    var clone = document.body.cloneNode(true);
-                    var removeSel = 'script,style,noscript,svg,iframe,input,textarea,select,option,button,[type="password"],[contenteditable="true"]';
-                    var nodes = clone.querySelectorAll(removeSel);
+                    if (sel.length > 0) {
+                        return JSON.stringify({ text: sel.slice(0, 12000), lang: lang });
+                    }
+
+                    var root = document.querySelector('main, article, [role="main"], .content, .problem-statement, .chapter') || document.body;
+                    if (!root) return JSON.stringify({ text: '', lang: lang });
+
+                    var clone = root.cloneNode(true);
+                    // Remove login forms or anything containing password fields
+                    var forms = clone.querySelectorAll('form');
+                    for (var f = 0; f < forms.length; f++) {
+                        if (forms[f].querySelector('input[type="password"], input[type="email"], input[autocomplete*="pass"]')) {
+                            forms[f].remove();
+                        }
+                    }
+                    var stripSel = 'script,style,noscript,svg,iframe,input,textarea,select,option,button,nav,footer,header,[type="password"],[type="email"],[contenteditable="true"],[aria-hidden="true"]';
+                    var nodes = clone.querySelectorAll(stripSel);
                     for (var i = 0; i < nodes.length; i++) {
                         nodes[i].remove();
                     }
-                    var text = (clone.innerText || clone.textContent || '').replace(/\s+/g, ' ').trim();
-                    return text.slice(0, 4500);
+
+                    // Preserve exact newlines & indentation inside <pre>/<code> blocks
+                    var pres = clone.querySelectorAll('pre');
+                    for (var p = 0; p < pres.length; p++) {
+                        var preText = pres[p].textContent || '';
+                        pres[p].textContent = '\n```' + (lang || '') + '\n' + preText.replace(/\s+$/, '') + '\n```\n';
+                    }
+
+                    var rawText = (clone.innerText || clone.textContent || '');
+                    var lines = rawText.split(/\r?\n/);
+                    var cleaned = [];
+                    var inFence = false;
+                    for (var k = 0; k < lines.length; k++) {
+                        var ln = lines[k];
+                        if (ln.trim().indexOf('```') === 0) {
+                            inFence = !inFence;
+                            cleaned.push(ln.trim());
+                        } else if (inFence) {
+                            cleaned.push(ln);
+                        } else {
+                            var t = ln.replace(/\s+/g, ' ').trim();
+                            if (t.length > 0) cleaned.push(t);
+                        }
+                    }
+                    return JSON.stringify({ text: cleaned.join('\n').slice(0, 12000), lang: lang });
                 } catch (e) {
-                    return '';
+                    return JSON.stringify({ text: '', lang: '' });
                 }
             })();
         """.trimIndent()
         view.evaluateJavascript(js) { rawResult ->
-            val decoded = runCatching {
-                if (rawResult.isNullOrBlank() || rawResult == "null") ""
-                else (JSONTokener(rawResult).nextValue() as? String).orEmpty()
-            }.getOrDefault("").trim()
-            onResult(decoded.ifBlank { null })
+            val payload = runCatching {
+                if (rawResult.isNullOrBlank() || rawResult == "null") return@runCatching null
+                val jsonString = JSONTokener(rawResult).nextValue() as? String ?: return@runCatching null
+                val obj = JSONObject(jsonString)
+                val text = obj.optString("text").trim()
+                val lang = obj.optString("lang").trim().ifBlank { null }
+                if (text.isBlank()) null else ExtractedPagePayload(text, lang)
+            }.getOrNull()
+            onResult(payload)
+        }
+    }
+
+    fun launchQuickChapterSolve() {
+        onSelectTaskMode(AiWebsiteTaskMode.SOLVE_CHAPTER)
+        readSafeStructuredPageContent { payload ->
+            if (payload != null) {
+                extractedPageText = payload.text
+                detectedLanguage = payload.detectedLanguage
+                showSolverSheet = true
+                onSendSolverHelp(
+                    "حل جميع الأسئلة والمهام في هذا الفصل بالترتيب وبدقة عالية وتحقق من كل إجابة.",
+                    payload.text,
+                    capturedSnapshots.toList(),
+                    AiWebsiteUrlHelper.extractHostLabel(currentUrl),
+                    AiWebsiteTaskMode.SOLVE_CHAPTER,
+                    payload.detectedLanguage,
+                )
+                capturedSnapshots.clear()
+                extractedPageText = null
+            } else {
+                // Fallback to screenshot capture for canvas/image-heavy chapters
+                val shot = captureVisiblePageBitmap()
+                if (shot != null && capturedSnapshots.size < MAX_CAPTURED_SHOTS) {
+                    capturedSnapshots.add(shot)
+                }
+                showSolverSheet = true
+                onNotify("تم فتح وضع «حل الفصل» — راجع اللقطة أو أضف لقطات أخرى واضغط إرسال")
+            }
         }
     }
 
@@ -324,11 +455,11 @@ fun AiWebsitePreviewOverlay(
                             }
                         }
 
-                        // Compact navigation & privacy wipe bar
+                        // Compact navigation, desktop mode, privacy badge & wipe bar
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = 4.dp)
                                 .padding(bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -354,6 +485,17 @@ fun AiWebsitePreviewOverlay(
                                         modifier = Modifier.size(20.dp),
                                     )
                                 }
+                                IconButton(
+                                    onClick = { toggleDesktopMode() },
+                                    modifier = Modifier.testTag("ai_website_desktop_toggle"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDesktopMode) Icons.Filled.DesktopWindows else Icons.Filled.PhoneAndroid,
+                                        contentDescription = if (isDesktopMode) "وضع سطح المكتب مفعّل" else "تفعيل وضع سطح المكتب",
+                                        tint = if (isDesktopMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
                             }
                             Surface(
                                 shape = RoundedCornerShape(50),
@@ -371,7 +513,7 @@ fun AiWebsitePreviewOverlay(
                                         modifier = Modifier.size(13.dp),
                                     )
                                     Text(
-                                        text = "وضع مؤقت بدون حفظ",
+                                        text = if (isDesktopMode) "سطح مكتب • مؤقت" else "وضع مؤقت بدون حفظ",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                                     )
@@ -408,6 +550,7 @@ fun AiWebsitePreviewOverlay(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                 )
+                                defaultMobileUa = settings.userAgentString
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
                                 settings.databaseEnabled = false
@@ -589,23 +732,44 @@ fun AiWebsitePreviewOverlay(
                         }
                     }
 
-                    // Floating AI Problem Solver trigger
-                    ExtendedFloatingActionButton(
-                        onClick = { showSolverSheet = true },
-                        icon = {
-                            Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = "مساعد الذكاء الاصطناعي للموقع",
-                            )
-                        },
-                        text = { Text("حل مسألة بالـ AI", fontWeight = FontWeight.Bold) },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    // Dual floating actions: 1-tap "حل الفصل" + full AI Solver sheet
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 16.dp, bottom = 18.dp)
-                            .testTag("ai_website_open_solver_fab"),
-                    )
+                            .padding(end = 16.dp, bottom = 18.dp),
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = { launchQuickChapterSolve() },
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.testTag("ai_website_quick_solve_chapter_fab"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MenuBook,
+                                contentDescription = "حل الفصل كامل الآن",
+                            )
+                        }
+                        ExtendedFloatingActionButton(
+                            onClick = { showSolverSheet = true },
+                            icon = {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = "مساعد الذكاء الاصطناعي للموقع",
+                                )
+                            },
+                            text = {
+                                Text(
+                                    text = if (capturedSnapshots.isNotEmpty()) "حل بالـ AI (${capturedSnapshots.size})" else "حل بالـ AI",
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.testTag("ai_website_open_solver_fab"),
+                        )
+                    }
                 }
             }
         }
@@ -616,51 +780,81 @@ fun AiWebsitePreviewOverlay(
                 messages = solverMessages,
                 isLoading = isSolverLoading,
                 error = solverError,
+                taskMode = taskMode,
+                onSelectTaskMode = onSelectTaskMode,
                 fastMode = fastMode,
-                capturedSnapshot = capturedSnapshot,
+                capturedSnapshots = capturedSnapshots.toList(),
                 extractedPageText = extractedPageText,
+                detectedLanguage = detectedLanguage,
                 onToggleFastMode = onToggleFastMode,
                 onCaptureScreen = {
-                    val bmp = captureVisiblePageBitmap()
-                    if (bmp != null) {
-                        capturedSnapshot = bmp
-                        onNotify("تم التقاط لقطة مؤقتة — راجعها قبل الإرسال")
+                    if (capturedSnapshots.size >= MAX_CAPTURED_SHOTS) {
+                        onNotify("وصلت للحد الأقصى (3 لقطات). احذف واحدة لإضافة غيرها.")
                     } else {
-                        onNotify("تعذر التقاط صورة الصفحة حالياً")
-                    }
-                },
-                onClearSnapshot = { capturedSnapshot = null },
-                onReadPageText = {
-                    readSafeNonFormText { text ->
-                        if (!text.isNullOrBlank()) {
-                            extractedPageText = text
-                            onNotify("تم قراءة نص السؤال فقط بدون بيانات النماذج")
+                        val bmp = captureVisiblePageBitmap()
+                        if (bmp != null) {
+                            capturedSnapshots.add(bmp)
+                            onNotify("تم التقاط لقطة (${capturedSnapshots.size}/$MAX_CAPTURED_SHOTS) — راجعها قبل الإرسال")
                         } else {
-                            onNotify("مفيش نص ظاهر للقراءة. جرب تحديد السؤال أو تصويره")
+                            onNotify("تعذر التقاط صورة الصفحة حالياً")
                         }
                     }
                 },
-                onClearPageText = { extractedPageText = null },
-                onAttachPhotoBitmap = { bmp -> capturedSnapshot = bmp },
-                onSend = { prompt, pageText, bitmap ->
+                onRemoveSnapshot = { idx ->
+                    if (idx in capturedSnapshots.indices) {
+                        capturedSnapshots.removeAt(idx)
+                    }
+                },
+                onReadPageText = {
+                    readSafeStructuredPageContent { payload ->
+                        if (payload != null) {
+                            extractedPageText = payload.text
+                            detectedLanguage = payload.detectedLanguage
+                            val langHint = payload.detectedLanguage?.let { " (${it.uppercase()})" }.orEmpty()
+                            onNotify("تم قراءة محتوى الصفحة$langHint بدون بيانات النماذج")
+                        } else {
+                            onNotify("مفيش نص ظاهر للقراءة. جرب تحديد السؤال أو التقاط صورة")
+                        }
+                    }
+                },
+                onClearPageText = {
+                    extractedPageText = null
+                    detectedLanguage = null
+                },
+                onAttachPhotoBitmap = { bmp ->
+                    if (capturedSnapshots.size >= MAX_CAPTURED_SHOTS) {
+                        onNotify("وصلت للحد الأقصى (3 صور).")
+                    } else {
+                        capturedSnapshots.add(bmp)
+                    }
+                },
+                onSend = { prompt, pageText, shots, mode ->
                     onSendSolverHelp(
                         prompt,
                         pageText,
-                        bitmap,
+                        shots,
                         AiWebsiteUrlHelper.extractHostLabel(currentUrl),
+                        mode,
+                        detectedLanguage,
                     )
-                    capturedSnapshot = null
+                    capturedSnapshots.clear()
                     extractedPageText = null
                 },
+                onRetry = onRetrySolverHelp,
                 onCancelStreaming = onCancelSolverStreaming,
-                onResetChat = onResetSolverChat,
+                onResetChat = {
+                    capturedSnapshots.clear()
+                    extractedPageText = null
+                    detectedLanguage = null
+                    onResetSolverChat()
+                },
                 onSpeak = onSpeak,
                 onSaveToVault = { clean ->
                     val title = clean.lineSequence()
                         .map { it.trim() }
                         .firstOrNull { it.isNotBlank() }
                         ?.take(55)
-                        ?: "حل مسألة من موقعي"
+                        ?: "حل من موقعي"
                     onSaveToVault(title, clean, "مسائل موقعي")
                 },
                 onNotify = onNotify,
@@ -684,8 +878,9 @@ fun AiWebsitePreviewOverlay(
                     destroyAfter = true,
                 )
             }
-            capturedSnapshot = null
+            capturedSnapshots.clear()
             extractedPageText = null
+            detectedLanguage = null
         }
     }
 }
@@ -714,7 +909,7 @@ private fun clearEphemeralWebViewSession(
     reloadUrl: String?,
     destroyAfter: Boolean = false,
 ) {
-    val cleaned = java.util.concurrent.atomic.AtomicBoolean(false)
+    val cleaned = AtomicBoolean(false)
     val finalizeCleanup = {
         if (cleaned.compareAndSet(false, true)) {
             try {

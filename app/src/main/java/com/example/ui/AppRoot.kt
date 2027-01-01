@@ -576,6 +576,7 @@ fun AppRoot(
     val websiteAiMessages by aiViewModel.websiteAiMessages.collectAsStateWithLifecycle()
     val isWebsiteAiLoading by aiViewModel.isWebsiteAiLoading.collectAsStateWithLifecycle()
     val websiteAiError by aiViewModel.websiteAiError.collectAsStateWithLifecycle()
+    val websiteAiTaskMode by aiViewModel.websiteAiTaskMode.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
     val lessons = (lessonsState as? UiState.Success)?.data.orEmpty()
@@ -1580,9 +1581,12 @@ fun AppRoot(
                 websiteAiMessages = websiteAiMessages,
                 isWebsiteAiLoading = isWebsiteAiLoading,
                 websiteAiError = websiteAiError,
-                onSendWebsiteAiHelp = { prompt, pageText, bitmap, host ->
-                    aiViewModel.sendWebsiteAiHelp(prompt, pageText, bitmap, host)
+                websiteAiTaskMode = websiteAiTaskMode,
+                onSelectWebsiteTaskMode = { aiViewModel.selectWebsiteTaskMode(it) },
+                onSendWebsiteAiHelp = { prompt, pageText, screenshots, host, mode, lang ->
+                    aiViewModel.sendWebsiteAiHelp(prompt, pageText, screenshots, host, mode, lang)
                 },
+                onRetryWebsiteAiHelp = { aiViewModel.retryLastWebsiteAiHelp() },
                 onCancelWebsiteAiStreaming = { aiViewModel.cancelWebsiteAiStreaming() },
                 onResetWebsiteAiChat = { aiViewModel.resetWebsiteAiChat() },
             )
