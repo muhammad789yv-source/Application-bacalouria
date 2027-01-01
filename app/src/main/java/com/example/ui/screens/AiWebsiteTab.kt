@@ -70,6 +70,30 @@ import com.example.ui.theme.HeroGradientMid
 import com.example.ui.theme.HeroGradientStart
 import com.example.utils.SafeUrl
 
+const val QUREO_PLATFORM_URL = "https://me-portal.qureo.education/login"
+const val SPRIX_FINANCIAL_URL = "https://egy.app.spx-learning-square.com/login"
+const val MOE_UNIFIED_LOGIN_URL = "https://moe-register.emis.gov.eg/login"
+const val EBI_FINANCIAL_URL = "https://ebi.gov.eg"
+
+enum class AiPlatformKind(val badgeAr: String, val helperHintAr: String) {
+    QUREO(
+        badgeAr = "كيريو • برمجة",
+        helperHintAr = "مساعدك يكتب الكود الكامل ويشرحه لتنسخه وتشغّله بنفسك ثم تنتقل للفصل التالي.",
+    ),
+    SPRIX_FINANCIAL(
+        badgeAr = "سبركس • ثقافة مالية",
+        helperHintAr = "مساعدك يحل أسئلة الفصل وحساباته المالية خطوة بخطوة مع شرح واضح لتراجعها وتكمل.",
+    ),
+    CODING_GENERIC(
+        badgeAr = "منصة برمجية",
+        helperHintAr = "مساعدك يجهز الكود والمنطق وتتبع التنفيذ لتنسخه وتختبره بنفسك.",
+    ),
+    GENERAL(
+        badgeAr = "معاينة خاصة",
+        helperHintAr = "مساعدك يحل المسائل والفصول بدقة مع الحفاظ على خصوصيتك.",
+    ),
+}
+
 /**
  * Validates and extracts web URLs safely for the ephemeral "موقعي" preview.
  * Only HTTP/HTTPS links are allowed; dangerous schemes (javascript:, file:, content:, data:, intent:) are blocked.
@@ -87,11 +111,37 @@ object AiWebsiteUrlHelper {
         option = RegexOption.IGNORE_CASE,
     )
     private val OPEN_COMMAND_PREFIX_REGEX = Regex(
-        pattern = """^(?:من\s+فضلك\s+|ممكن\s+|لو\s+سمحت\s+)?(?:افتح(?:لي)?|افتح\s+لي|شغ[ّ]?ل|عايز\s+افتح|وديني|open)\b""",
+        pattern = """^(?:من\s+فضلك\s+|ممكن\s+|لو\s+سمحت\s+)?(?:افتح(?:لي)?|افتح\s+لي|شغ[ّ]?ل|عايز\s+افتح|وديني|ادخل|open)\b""",
         option = RegexOption.IGNORE_CASE,
     )
     private val TRAILING_PUNCTUATION = charArrayOf('.', ',', '،', '؛', ';', ':', ')', ']', '}', '!', '؟', '?', '"', '\'')
     private val BLOCKED_SCHEMES = listOf("javascript:", "file:", "content:", "data:", "intent:", "about:", "blob:", "ftp:", "tel:", "mailto:")
+
+    private val QUREO_KEYWORDS = listOf("كيريو", "كويريو", "qureo", "tofas", "توفاس")
+    private val SPRIX_KEYWORDS = listOf("سبركس", "سبريكس", "ستريك", "sprix", "الثقافة المالية", "الثقافه الماليه", "ثقافة مالية", "ثقافه ماليه")
+    private val MOE_KEYWORDS = listOf("الحساب الموحد", "الحساب المدرسي", "بريد موحد")
+
+    fun resolvePlatformShortcut(text: String?): String? {
+        val lower = text?.trim()?.lowercase().orEmpty()
+        if (lower.isEmpty()) return null
+        return when {
+            SPRIX_KEYWORDS.any { it in lower } -> SPRIX_FINANCIAL_URL
+            QUREO_KEYWORDS.any { it in lower } -> QUREO_PLATFORM_URL
+            MOE_KEYWORDS.any { it in lower } -> MOE_UNIFIED_LOGIN_URL
+            else -> null
+        }
+    }
+
+    fun detectPlatformKind(url: String?): AiPlatformKind {
+        val host = SafeUrl.parseSafeHttpUri(url, requireHttps = false)?.host?.lowercase().orEmpty()
+        return when {
+            "qureo" in host -> AiPlatformKind.QUREO
+            "spx-learning-square" in host || "sprix" in host || "ebi.gov.eg" in host -> AiPlatformKind.SPRIX_FINANCIAL
+            listOf("programiz", "leetcode", "codeforces", "hackerrank", "replit", "w3schools", "geeksforgeeks", "freecodecamp", "developer.mozilla").any { it in host } ->
+                AiPlatformKind.CODING_GENERIC
+            else -> AiPlatformKind.GENERAL
+        }
+    }
 
     fun normalizeWebsiteUrl(raw: String?): String? {
         val cleaned = raw?.trim().orEmpty().trimEnd(*TRAILING_PUNCTUATION)
@@ -123,7 +173,7 @@ object AiWebsiteUrlHelper {
         if (verbMatch != null) {
             normalizeWebsiteUrl(verbMatch)?.let { return it }
         }
-        return null
+        return resolvePlatformShortcut(text)
     }
 
     fun isExplicitOpenLinkCommand(text: String?): Boolean {
@@ -144,6 +194,13 @@ private data class PlatformPreset(
     val title: String,
     val subtitle: String,
     val url: String,
+)
+
+private val OFFICIAL_BACCALAUREATE_PRESETS = listOf(
+    PlatformPreset("كيريو QUREO", "منصة البرمجة والذكاء الاصطناعي", QUREO_PLATFORM_URL),
+    PlatformPreset("سبركس الثقافة المالية", "SPRIX • فصول وتمارين مالية", SPRIX_FINANCIAL_URL),
+    PlatformPreset("الحساب المدرسي الموحد", "بيانات دخول كيريو وسبركس", MOE_UNIFIED_LOGIN_URL),
+    PlatformPreset("التثقيف المالي EBI", "محتوى البنك المركزي", EBI_FINANCIAL_URL),
 )
 
 private val CODING_PLATFORM_PRESETS = listOf(
@@ -180,6 +237,7 @@ fun AiWebsiteTab(
     onSendSolverHelp: (
         userPrompt: String,
         pageTextSnippet: String?,
+        detectedQuestions: List<String>,
         screenshots: List<Bitmap>,
         siteHost: String,
         mode: AiWebsiteTaskMode,
@@ -421,6 +479,70 @@ fun AiWebsiteTab(
             }
         }
 
+        // Featured official Egyptian Baccalaureate platforms (Qureo & Sprix Financial Literacy)
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
+                Icon(
+                    Icons.Filled.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "منصات البكالوريا الرسمية (كيريو وسبركس)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FeaturedOfficialPlatformCard(
+                    title = "منصة كيريو",
+                    badge = "QUREO • برمجة",
+                    subtitle = "اكتب الكود صح وافهمه خطوة بخطوة",
+                    icon = Icons.Filled.Code,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("ai_website_featured_qureo"),
+                    onClick = { openEnteredUrl(QUREO_PLATFORM_URL) },
+                )
+                FeaturedOfficialPlatformCard(
+                    title = "سبركس المالية",
+                    badge = "SPRIX • ثقافة مالية",
+                    subtitle = "حل الفصول والحسابات المالية بدقة",
+                    icon = Icons.Filled.School,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("ai_website_featured_sprix"),
+                    onClick = { openEnteredUrl(SPRIX_FINANCIAL_URL) },
+                )
+            }
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(OFFICIAL_BACCALAUREATE_PRESETS.drop(2)) { preset ->
+                    PlatformPresetCard(
+                        preset = preset,
+                        icon = Icons.Filled.School,
+                        accent = MaterialTheme.colorScheme.secondary,
+                        onClick = { openEnteredUrl(preset.url) },
+                    )
+                }
+            }
+        }
+
         // Coding platforms quick access
         item {
             Row(
@@ -514,10 +636,10 @@ fun AiWebsiteTab(
         }
         item {
             WebsiteFeatureTile(
-                icon = Icons.Filled.PhotoCamera,
+                icon = Icons.Filled.AutoAwesome,
                 iconTint = MaterialTheme.colorScheme.tertiary,
-                title = "تصوير حتى 3 أجزاء بدقة عالية",
-                subtitle = "لو الفصل طويل أو المسألة مقسمة على أكثر من شاشة، التقط حتى 3 لقطات متتالية وراجعها قبل الإرسال للمساعد الذكي.",
+                title = "يتعرّف على كل الأسئلة تلقائياً بدون تصوير",
+                subtitle = "أول ما تفتح أي فصل أو مسألة (مع تجاهل صفحات تسجيل الدخول وكلمات المرور)، بيظهر زر «حل الكل تلقائياً» ويحل كل الأسئلة بالترتيب بضغطة واحدة.",
             )
         }
     }
@@ -544,6 +666,66 @@ fun AiWebsiteTab(
                 onResetSolverChat()
             },
         )
+    }
+}
+
+@Composable
+private fun FeaturedOfficialPlatformCard(
+    title: String,
+    badge: String,
+    subtitle: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.16f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor.copy(alpha = 0.82f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

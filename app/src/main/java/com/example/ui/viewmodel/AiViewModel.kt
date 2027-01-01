@@ -101,6 +101,7 @@ class AiViewModel(
     private var websiteAiJob: Job? = null
     private var lastWebsitePrompt: String = ""
     private var lastWebsitePageText: String? = null
+    private var lastWebsiteQuestions: List<String> = emptyList()
     private var lastWebsiteScreenshots: List<Bitmap> = emptyList()
     private var lastWebsiteHost: String = ""
     private var lastWebsiteLang: String? = null
@@ -570,6 +571,7 @@ class AiViewModel(
         websiteAiHistory.clear()
         lastWebsitePrompt = ""
         lastWebsitePageText = null
+        lastWebsiteQuestions = emptyList()
         lastWebsiteScreenshots = emptyList()
         lastWebsiteHost = ""
         lastWebsiteLang = null
@@ -579,7 +581,7 @@ class AiViewModel(
 
     fun retryLastWebsiteAiHelp() {
         val safeShots = lastWebsiteScreenshots.filter { !it.isRecycled }
-        if (lastWebsitePrompt.isBlank() && lastWebsitePageText.isNullOrBlank() && safeShots.isEmpty()) return
+        if (lastWebsitePrompt.isBlank() && lastWebsitePageText.isNullOrBlank() && lastWebsiteQuestions.isEmpty() && safeShots.isEmpty()) return
         val current = _websiteAiMessages.value
         val lastUserIdx = current.indexOfLast { it.isUser }
         if (lastUserIdx >= 0) {
@@ -588,6 +590,7 @@ class AiViewModel(
         sendWebsiteAiHelp(
             userPrompt = lastWebsitePrompt,
             pageTextSnippet = lastWebsitePageText,
+            detectedQuestions = lastWebsiteQuestions,
             screenshots = safeShots,
             siteHost = lastWebsiteHost,
             taskMode = _websiteAiTaskMode.value,
@@ -598,6 +601,7 @@ class AiViewModel(
     fun sendWebsiteAiHelp(
         userPrompt: String,
         pageTextSnippet: String? = null,
+        detectedQuestions: List<String> = emptyList(),
         screenshots: List<Bitmap> = emptyList(),
         siteHost: String = "",
         taskMode: AiWebsiteTaskMode = _websiteAiTaskMode.value,
@@ -605,19 +609,22 @@ class AiViewModel(
     ) {
         val cleanPrompt = userPrompt.trim()
         val cleanPageText = pageTextSnippet?.trim().orEmpty().take(12_000)
+        val cleanQuestions = detectedQuestions.map { it.trim() }.filter { it.isNotEmpty() }.take(25)
         val safeShots = screenshots.filter { !it.isRecycled }.take(3)
-        if ((cleanPrompt.isEmpty() && cleanPageText.isEmpty() && safeShots.isEmpty()) || _isWebsiteAiLoading.value) {
+        if ((cleanPrompt.isEmpty() && cleanPageText.isEmpty() && cleanQuestions.isEmpty() && safeShots.isEmpty()) || _isWebsiteAiLoading.value) {
             return
         }
         _websiteAiTaskMode.value = taskMode
         lastWebsitePrompt = cleanPrompt
         lastWebsitePageText = cleanPageText.ifBlank { null }
+        lastWebsiteQuestions = cleanQuestions
         lastWebsiteScreenshots = safeShots
         lastWebsiteHost = siteHost
         lastWebsiteLang = detectedLanguage
 
         val displayUserText = when {
             cleanPrompt.isNotEmpty() -> cleanPrompt
+            cleanQuestions.isNotEmpty() -> "حل تلقائي لجميع الأسئلة المكتشفة (${cleanQuestions.size}) بالترتيب"
             taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER -> "حل الفصل كامل بالترتيب وبدقة عالية"
             taskMode == AiWebsiteTaskMode.DEBUG_CODE -> "راجع الكود وصحّح الأخطاء مع الشرح"
             taskMode == AiWebsiteTaskMode.EXPLAIN_SUMMARY -> "اشرح ولخّص المحتوى الظاهر ببساطة"
@@ -641,6 +648,7 @@ class AiViewModel(
 
         val safeHistory = normalizeChatHistory(websiteAiHistory.toList())
         val preferHighAccuracy = !_fastMode.value ||
+            cleanQuestions.isNotEmpty() ||
             safeShots.isNotEmpty() ||
             taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER ||
             taskMode == AiWebsiteTaskMode.DEBUG_CODE
@@ -654,6 +662,7 @@ class AiViewModel(
                     userMessage = cleanPrompt,
                     taskMode = taskMode,
                     pageTextSnippet = cleanPageText.ifBlank { null },
+                    detectedQuestions = cleanQuestions,
                     siteHost = siteHost,
                     detectedLanguage = detectedLanguage,
                     screenshots = safeShots,
@@ -709,7 +718,7 @@ class AiViewModel(
         fun websiteWelcomeMessage() = ChatMessage(
             id = "website_welcome",
             isUser = false,
-            text = "أنا جاهز أساعدك في أي مسألة واقفة معاك جوه الموقع!\n• اضغط «التقاط المسألة» لتصوير السؤال الظاهر (بتراجعه قبل الإرسال).\n• أو اضغط «قراءة نص السؤال» لقراءة النص فقط بدون أي حقول إدخال أو بيانات خاصة.\n• المحادثة هنا مؤقتة ومبتتحفظش.",
+            text = "المساعد التلقائي جاهز — من غير تصوير!\n• أول ما تفتح أي فصل أو مسألة، التطبيق بيتعرّف على كل الأسئلة تلقائياً (مع تجاهل حقول الإدخال وكلمات المرور).\n• اضغط «حل كل الأسئلة تلقائياً» أو اكتب «حل» وهحلهم لك كلهم بالترتيب وبدقة عالية.",
         )
     }
 }

@@ -1583,8 +1583,8 @@ fun AppRoot(
                 websiteAiError = websiteAiError,
                 websiteAiTaskMode = websiteAiTaskMode,
                 onSelectWebsiteTaskMode = { aiViewModel.selectWebsiteTaskMode(it) },
-                onSendWebsiteAiHelp = { prompt, pageText, screenshots, host, mode, lang ->
-                    aiViewModel.sendWebsiteAiHelp(prompt, pageText, screenshots, host, mode, lang)
+                onSendWebsiteAiHelp = { prompt, pageText, detectedQuestions, screenshots, host, mode, lang ->
+                    aiViewModel.sendWebsiteAiHelp(prompt, pageText, detectedQuestions, screenshots, host, mode, lang)
                 },
                 onRetryWebsiteAiHelp = { aiViewModel.retryLastWebsiteAiHelp() },
                 onCancelWebsiteAiStreaming = { aiViewModel.cancelWebsiteAiStreaming() },

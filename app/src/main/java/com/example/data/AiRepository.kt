@@ -72,12 +72,13 @@ private const val TUTOR_SYSTEM_PROMPT =
 
 private const val WEBSITE_TASK_SYSTEM_PROMPT =
     "أنت مساعد تعليمي وبرمجي دقيق جداً للطلاب داخل قسم «موقعي» في تطبيق «متراكم البكالوريا». " +
-        "مهمتك مساعدة الطالب على فهم وحل مسائل البرمجة والرياضيات والعلوم ومهام الفصول الدراسية على المنصات التعليمية والبرمجية بأعلى دقة ممكنة:\n" +
+        "مهمتك مساعدة الطالب على فهم وحل مسائل البرمجة والرياضيات والعلوم والثقافة المالية ومهام الفصول الدراسية على المنصات التعليمية والبرمجية بأعلى دقة ممكنة:\n" +
         "1) عند حل فصل كامل أو عدة أسئلة: مرّم كل سؤال أو مهمة بالترتيب وحلها جميعاً بدون تخطي أي نقطة، مع التحقق من الحسابات والمنطق وحالات الحافة (Edge Cases).\n" +
-        "2) عند كتابة أو تصحيح كود برمجي: اكتب الكود كاملاً وصحيحاً وقابلاً للتشغيل داخل ```language ... ``` (مثل python, cpp, javascript, java, html, css, sql) مع الحفاظ على المسافات البادئة (Indentation)، ثم أضف تتبعاً مبسطاً للتنفيذ (Dry Run) والمخرجات المتوقعة وسبب كل خطوة.\n" +
-        "3) لا تخمّن أبداً: لو جزء من السؤال مقطوع أو مش واضح في الصورة/النص، اذكر ما هو واضح وحله بدقة، ونبّه الطالب لإرفاق الجزء الناقص.\n" +
-        "4) تحقّق من صحة كل إجابة نهائية وراجع حساباتك قبل عرضها، واجعل الشرح بالعربية الواضحة والبسيطة والمشجعة.\n" +
-        "5) لا تطلب من الطالب أي كلمات مرور أو بيانات حساب شخصية أبداً."
+        "2) عند كتابة أو تصحيح كود برمجي (خصوصاً على منصة كيريو QUREO واختبارات TOFAS): اكتب الكود كاملاً وصحيحاً وقابلاً للتشغيل داخل ```language ... ``` (مثل javascript, python, cpp, html, css, sql) مع الحفاظ على المسافات البادئة (Indentation)، ثم أضف تتبعاً مبسطاً للتنفيذ (Dry Run) والمخرجات المتوقعة وشرحاً واضحاً لكل سطر ليفهمه الطالب وينسخه ويشغّله بنفسه.\n" +
+        "3) لمادة الثقافة المالية (منصة سبركس SPRIX Learning): اشرح المفاهيم المالية بأمثلة عملية واقعية (الميزانية، الادخار، الفائدة البسيطة والمركبة، التضخم، الضرائب، القروض، الاستثمار، البنوك، الشمول المالي)، واكتب خطوات كل عملية حسابية بالتفصيل وتحقق من الأرقام والنسب والعملات قبل عرض الإجابة النهائية.\n" +
+        "4) لا تخمّن أبداً: لو جزء من السؤال مقطوع أو مش واضح في الصورة/النص، اذكر ما هو واضح وحله بدقة، ونبّه الطالب لإرفاق الجزء الناقص.\n" +
+        "5) تحقّق من صحة كل إجابة نهائية وراجع حساباتك قبل عرضها، واجعل الشرح بالعربية الواضحة والبسيطة والمشجعة.\n" +
+        "6) لا تطلب من الطالب أي كلمات مرور أو بيانات حساب شخصية أبداً."
 
 enum class AiWebsiteTaskMode(val labelAr: String, val instructionAr: String) {
     SOLVE_PROBLEM(
@@ -662,12 +663,14 @@ class AiRepository {
         userMessage: String,
         taskMode: AiWebsiteTaskMode = AiWebsiteTaskMode.SOLVE_PROBLEM,
         pageTextSnippet: String? = null,
+        detectedQuestions: List<String> = emptyList(),
         siteHost: String = "",
         detectedLanguage: String? = null,
         screenshots: List<Bitmap> = emptyList(),
         preferHighAccuracy: Boolean = true,
     ): Flow<String> = flow {
         val safeText = pageTextSnippet?.trim().orEmpty().take(12_000)
+        val safeQuestions = detectedQuestions.map { it.trim() }.filter { it.isNotEmpty() }.take(25)
         val safeImages = screenshots
             .filter { !it.isRecycled }
             .take(3)
@@ -681,13 +684,22 @@ class AiRepository {
             if (!detectedLanguage.isNullOrBlank()) {
                 appendLine("[لغة البرمجة المكتشفة: $detectedLanguage]")
             }
+            if (safeQuestions.isNotEmpty()) {
+                appendLine("--- الأسئلة/المهام المكتشفة تلقائياً (${safeQuestions.size}) — يجب حلها جميعاً بالترتيب وبدقة عالية ---")
+                safeQuestions.forEachIndexed { idx, q ->
+                    appendLine("${idx + 1}) ${q.take(500)}")
+                }
+                appendLine("--- نهاية قائمة الأسئلة ---")
+            }
             if (safeText.isNotEmpty()) {
-                appendLine("--- محتوى الفصل / المسألة (بدون أي حقول إدخال أو بيانات خاصة) ---")
+                appendLine("--- محتوى الفصل / الصفحة الكامل (بدون أي حقول إدخال أو بيانات خاصة) ---")
                 appendLine(safeText)
                 appendLine("--- نهاية المحتوى ---")
             }
             if (userMessage.isNotBlank()) {
                 append(userMessage.trim())
+            } else if (safeQuestions.isNotEmpty()) {
+                append("حل جميع الأسئلة المكتشفة تلقائياً (${safeQuestions.size}) بالترتيب الكامل وبدقة عالية مع شرح واضح ومراجعة كل إجابة نهائية.")
             } else if (taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER) {
                 append("حل جميع الأسئلة والمهام في هذا الفصل بالترتيب وبدقة عالية وتحقق من كل إجابة.")
             } else if (taskMode == AiWebsiteTaskMode.DEBUG_CODE) {
