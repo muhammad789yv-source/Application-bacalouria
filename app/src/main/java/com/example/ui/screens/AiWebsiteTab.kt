@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,6 +75,7 @@ const val QUREO_PLATFORM_URL = "https://me-portal.qureo.education/login"
 const val SPRIX_FINANCIAL_URL = "https://egy.app.spx-learning-square.com/login"
 const val MOE_UNIFIED_LOGIN_URL = "https://moe-register.emis.gov.eg/login"
 const val EBI_FINANCIAL_URL = "https://ebi.gov.eg"
+const val QUREO_EG_TELEGRAM_BOT_URL = "https://t.me/QureoegBOT"
 
 enum class AiPlatformKind(val badgeAr: String, val helperHintAr: String) {
     QUREO(
@@ -250,6 +252,7 @@ fun AiWebsiteTab(
     onSaveToVault: (title: String, body: String, subject: String) -> Unit,
     onNotify: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var urlInput by remember { mutableStateOf("") }
     var inputError by remember { mutableStateOf<String?>(null) }
@@ -538,6 +541,70 @@ fun AiWebsiteTab(
                         icon = Icons.Filled.School,
                         accent = MaterialTheme.colorScheme.secondary,
                         onClick = { openEnteredUrl(preset.url) },
+                    )
+                }
+            }
+        }
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                onClick = {
+                    SafeUrl.openExternalUrl(
+                        context = context,
+                        rawUrl = QUREO_EG_TELEGRAM_BOT_URL,
+                        requireHttps = true,
+                    ).onFailure {
+                        onNotify("تعذر فتح تيليجرام. تأكد من تثبيت تطبيق تيليجرام أو وجود متصفح.")
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_website_open_qureoegbot"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "فتح بوت @QureoegBOT على تيليجرام",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "رابط خارجي يفتح في تيليجرام (غير مدمج وغير تابع للتطبيق)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.OpenInNew,
+                        contentDescription = "فتح خارجي في تيليجرام",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
