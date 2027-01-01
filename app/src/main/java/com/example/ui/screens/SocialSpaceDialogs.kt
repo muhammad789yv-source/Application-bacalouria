@@ -19,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AlternateEmail
@@ -87,6 +89,8 @@ fun SpaceInfoDialog(
     onKickMember: (uid: String, name: String) -> Unit,
     onBanMember: (uid: String, name: String) -> Unit,
     onUnbanMember: (uid: String) -> Unit,
+    onMuteMember: (uid: String, name: String) -> Unit = { _, _ -> },
+    onUnmuteMember: (uid: String, name: String) -> Unit = { _, _ -> },
     onMessageMember: (uid: String, name: String, track: String) -> Unit,
     onToggleSuspended: (Boolean) -> Unit,
     onReportSpace: () -> Unit,
@@ -283,9 +287,11 @@ fun SpaceInfoDialog(
                             val memberName = space.memberDisplayName(uid)
                             val memberIsOwner = space.isOwner(uid)
                             val memberIsAdmin = uid in space.adminUids
+                            val memberIsMuted = space.isMuted(uid)
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                color = if (memberIsMuted) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -297,44 +303,71 @@ fun SpaceInfoDialog(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(memberName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             Text(
-                                                when {
-                                                    memberIsOwner -> "المالك"
-                                                    memberIsAdmin -> "مشرف"
-                                                    else -> "عضو"
+                                                buildString {
+                                                    append(
+                                                        when {
+                                                            memberIsOwner -> "المالك"
+                                                            memberIsAdmin -> "مشرف"
+                                                            else -> "عضو"
+                                                        },
+                                                    )
+                                                    if (memberIsMuted) append(" • مكتوم 🔒")
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = if (memberIsMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                             )
                                         }
                                         if (uid != currentUserId) {
                                             TextButton(onClick = { onMessageMember(uid, memberName, "بكالوريا") }) {
-                                                Text("مراسلة")
+                                                Text("ملف / مراسلة")
                                             }
                                         }
                                     }
                                     if ((canManage || isSpaceAdmin) && !memberIsOwner && uid != currentUserId) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            if (canManage) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            item {
                                                 TextButton(
                                                     onClick = {
-                                                        if (memberIsAdmin) onDemoteAdmin(uid, memberName)
-                                                        else onPromoteAdmin(uid, memberName)
+                                                        if (memberIsMuted) onUnmuteMember(uid, memberName)
+                                                        else onMuteMember(uid, memberName)
                                                     },
                                                 ) {
-                                                    Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(15.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text(if (memberIsAdmin) "إزالة الإشراف" else "ترقية مشرف", style = MaterialTheme.typography.labelSmall)
+                                                    Icon(
+                                                        if (memberIsMuted) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text(if (memberIsMuted) "فك الكتم" else "كتم", style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
-                                            TextButton(onClick = { onKickMember(uid, memberName) }) {
-                                                Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(15.dp))
-                                                Spacer(Modifier.width(3.dp))
-                                                Text("طرد", style = MaterialTheme.typography.labelSmall)
+                                            if (canManage) {
+                                                item {
+                                                    TextButton(
+                                                        onClick = {
+                                                            if (memberIsAdmin) onDemoteAdmin(uid, memberName)
+                                                            else onPromoteAdmin(uid, memberName)
+                                                        },
+                                                    ) {
+                                                        Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(if (memberIsAdmin) "إزالة الإشراف" else "ترقية مشرف", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
                                             }
-                                            TextButton(onClick = { onBanMember(uid, memberName) }) {
-                                                Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
-                                                Spacer(Modifier.width(3.dp))
-                                                Text("حظر", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                            item {
+                                                TextButton(onClick = { onKickMember(uid, memberName) }) {
+                                                    Icon(Icons.Filled.PersonRemove, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text("طرد", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                            item {
+                                                TextButton(onClick = { onBanMember(uid, memberName) }) {
+                                                    Icon(Icons.Filled.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Text("حظر", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                                }
                                             }
                                         }
                                     }

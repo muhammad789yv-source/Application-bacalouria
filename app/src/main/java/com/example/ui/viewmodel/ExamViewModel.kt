@@ -108,6 +108,9 @@ class ExamViewModel(
         passingPercent: Int,
         allowRetake: Boolean,
         maxAttempts: Int = if (allowRetake) 0 else 1,
+        shuffleQuestions: Boolean = false,
+        shuffleOptions: Boolean = false,
+        showAnswersAfterSubmit: Boolean = true,
         published: Boolean,
         isClosed: Boolean = false,
         accessCode: String = "",
@@ -132,6 +135,9 @@ class ExamViewModel(
                 passingPercent = passingPercent,
                 allowRetake = allowRetake,
                 maxAttempts = maxAttempts,
+                shuffleQuestions = shuffleQuestions,
+                shuffleOptions = shuffleOptions,
+                showAnswersAfterSubmit = showAnswersAfterSubmit,
                 published = published,
                 isClosed = isClosed,
                 accessCode = accessCode,
@@ -295,6 +301,7 @@ class ExamViewModel(
         elapsedSeconds: Int,
         autoGradeEssaysWithAi: Boolean = false,
         essayImages: Map<String, String> = emptyMap(),
+        leaveCount: Int = 0,
         onSubmitted: (StudentExamResult) -> Unit,
     ) {
         viewModelScope.launch {
@@ -339,6 +346,7 @@ class ExamViewModel(
                     elapsedSeconds = elapsedSeconds,
                     preGradedAiEssays = aiGrades,
                     essayImages = essayImages,
+                    leaveCount = leaveCount,
                     isAdmin = isAdmin,
                 ).onSuccess { result ->
                     val msg = when (result.statusEnum) {

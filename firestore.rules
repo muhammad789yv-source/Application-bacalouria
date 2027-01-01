@@ -475,6 +475,9 @@ service cloud.firestore {
         (!('isClosed' in data) || data.isClosed is bool) &&
         (!('allowRetake' in data) || data.allowRetake is bool) &&
         (!('maxAttempts' in data) || (data.maxAttempts is int && data.maxAttempts >= 0 && data.maxAttempts <= 100)) &&
+        (!('shuffleQuestions' in data) || data.shuffleQuestions is bool) &&
+        (!('shuffleOptions' in data) || data.shuffleOptions is bool) &&
+        (!('showAnswersAfterSubmit' in data) || data.showAnswersAfterSubmit is bool) &&
         (!('accessCode' in data) || (data.accessCode is string && data.accessCode.size() <= 32)) &&
         (!('startsAtMs' in data) || (data.startsAtMs is int && data.startsAtMs >= 0)) &&
         (!('endsAtMs' in data) || (data.endsAtMs is int && data.endsAtMs >= 0)) &&
@@ -2073,6 +2076,7 @@ service cloud.firestore {
           incoming().userId == request.auth.uid &&
           incoming().answers is list && incoming().answers.size() <= 60 &&
           isValidExamScoreBreakdown(incoming()) &&
+          (!('leaveCount' in incoming()) || (incoming().leaveCount is int && incoming().leaveCount >= 0 && incoming().leaveCount <= 999)) &&
           incoming().maxScore == get(/databases/$(database)/documents/exams/$(examId)).data.totalPoints &&
           incoming().gradingStatus in ['AUTO_GRADED', 'PENDING_REVIEW', 'AI_GRADED'] &&
           incoming().submittedAt is timestamp && incoming().submittedAt <= request.time;
@@ -2382,7 +2386,7 @@ service cloud.firestore {
 
     match /social_spaces/{spaceId} {
       allow get: if isSignedIn() && isValidId(spaceId) &&
-        (resource == null || resource.data.publicSpace == true || request.auth.uid in resource.data.memberUids || isAdmin());
+        (resource == null || resource.data.publicSpace == true || resource.data.inviteEnabled == true || request.auth.uid in resource.data.memberUids || isAdmin());
       allow list: if isSignedIn() &&
         (resource.data.publicSpace == true || request.auth.uid in resource.data.memberUids || isAdmin());
       allow create: if isSignedIn() && isUserActiveForCommunity() && isValidId(spaceId) &&
@@ -2405,6 +2409,7 @@ service cloud.firestore {
         (!('expiredSubscription' in incoming()) || incoming().expiredSubscription == false) &&
         (!('spamBotEnabled' in incoming()) || incoming().spamBotEnabled is bool) &&
         (!('bannedUids' in incoming()) || (incoming().bannedUids is list && incoming().bannedUids.size() == 0)) &&
+        (!('mutedUids' in incoming()) || (incoming().mutedUids is list && incoming().mutedUids.size() == 0)) &&
         (!('memberNames' in incoming()) || incoming().memberNames is map) &&
         incoming().adminUids is list && incoming().adminUids.size() == 1 && request.auth.uid in incoming().adminUids &&
         incoming().memberUids is list && incoming().memberUids.size() == 1 && request.auth.uid in incoming().memberUids &&
@@ -2418,7 +2423,7 @@ service cloud.firestore {
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
           // App admin super-control: suspend/unsuspend, verify/unverify, manage everything
           (isAdmin() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'suspended', 'suspendReason', 'verified', 'verifiedUntilMs', 'verifiedPlan', 'verifiedEmoji', 'expiredSubscription', 'spamBotEnabled', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'suspended', 'suspendReason', 'verified', 'verifiedUntilMs', 'verifiedPlan', 'verifiedEmoji', 'expiredSubscription', 'spamBotEnabled', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'mutedUids', 'memberCount', 'updatedAt'])) ||
           // Automatic subscription expiry enforcement (anyone may flag a channel/group ONLY once its verifiedUntilMs has truly expired)
           (existing().get('verifiedUntilMs', 0) > 0 &&
             existing().get('verifiedUntilMs', 0) <= request.time.toMillis() &&
@@ -2426,9 +2431,9 @@ service cloud.firestore {
             incoming().suspended == true &&
             incoming().verified == false &&
             incoming().expiredSubscription == true) ||
-          // Space owner updates settings, username, slow mode, spam bot, invite code, promotes/demotes admins, kicks/bans
+          // Space owner updates settings, username, slow mode, spam bot, invite code, promotes/demotes admins, kicks/bans/mutes
           (existing().ownerId == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'spamBotEnabled', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'memberCount', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'username', 'onlyAdminsPost', 'inviteEnabled', 'publicSpace', 'inviteCode', 'slowModeSeconds', 'spamBotEnabled', 'adminUids', 'memberUids', 'memberNames', 'bannedUids', 'mutedUids', 'memberCount', 'updatedAt']) &&
             (existing().kind != 'CHANNEL' || incoming().onlyAdminsPost == true) &&
             existing().ownerId in incoming().adminUids &&
             existing().ownerId in incoming().memberUids &&
@@ -2437,12 +2442,13 @@ service cloud.firestore {
             (!('username' in incoming()) || incoming().username == '' || isValidUsernameHandle(incoming().username)) &&
             (!('slowModeSeconds' in incoming()) || incoming().slowModeSeconds in [0, 10, 30, 60]) &&
             incoming().inviteCode is string && incoming().inviteCode.size() >= 5 && incoming().inviteCode.size() <= 16) ||
-          // Space admin can kick/ban/unban regular members & toggle spam bot (cannot remove or ban owner)
+          // Space admin can kick/ban/unban/mute/unmute regular members & toggle spam bot (cannot remove, ban, or mute owner)
           (request.auth.uid in existing().adminUids &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'bannedUids', 'adminUids', 'memberCount', 'spamBotEnabled', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'bannedUids', 'mutedUids', 'adminUids', 'memberCount', 'spamBotEnabled', 'updatedAt']) &&
             existing().ownerId in incoming().adminUids &&
             existing().ownerId in incoming().memberUids &&
-            !(existing().ownerId in incoming().get('bannedUids', []))) ||
+            !(existing().ownerId in incoming().get('bannedUids', [])) &&
+            !(existing().ownerId in incoming().get('mutedUids', []))) ||
           // Any active, non-banned member joining via invite or public space (blocked if expired or suspended)
           (isUserActiveForCommunity() &&
             existing().get('suspended', false) == false &&
@@ -2494,7 +2500,9 @@ service cloud.firestore {
             get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('expiredSubscription', false) == false &&
             (get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('verifiedUntilMs', 0) == 0 ||
               get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('verifiedUntilMs', 0) > request.time.toMillis()) &&
-            !(request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('bannedUids', []))
+            !(request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('bannedUids', [])) &&
+            (request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.adminUids ||
+              !(request.auth.uid in get(/databases/$(database)/documents/social_spaces/$(spaceId)).data.get('mutedUids', [])))
           )) &&
           incoming().spaceId == spaceId &&
           incoming().senderId == request.auth.uid &&

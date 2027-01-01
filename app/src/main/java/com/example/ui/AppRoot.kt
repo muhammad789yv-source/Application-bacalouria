@@ -573,6 +573,9 @@ fun AppRoot(
     val summaryState by aiViewModel.summaryState.collectAsStateWithLifecycle()
     val schedulePlanState by aiViewModel.schedulePlanState.collectAsStateWithLifecycle()
     val dailyAdviceState by aiViewModel.dailyAdviceState.collectAsStateWithLifecycle()
+    val websiteAiMessages by aiViewModel.websiteAiMessages.collectAsStateWithLifecycle()
+    val isWebsiteAiLoading by aiViewModel.isWebsiteAiLoading.collectAsStateWithLifecycle()
+    val websiteAiError by aiViewModel.websiteAiError.collectAsStateWithLifecycle()
 
     val profile = (profileState as? UiState.Success)?.data
     val lessons = (lessonsState as? UiState.Success)?.data.orEmpty()
@@ -1574,6 +1577,14 @@ fun AppRoot(
                 },
                 onSaveToVault = saveToLocalVault,
                 onNotify = { msg -> mainViewModel.showMessage(msg) },
+                websiteAiMessages = websiteAiMessages,
+                isWebsiteAiLoading = isWebsiteAiLoading,
+                websiteAiError = websiteAiError,
+                onSendWebsiteAiHelp = { prompt, pageText, bitmap, host ->
+                    aiViewModel.sendWebsiteAiHelp(prompt, pageText, bitmap, host)
+                },
+                onCancelWebsiteAiStreaming = { aiViewModel.cancelWebsiteAiStreaming() },
+                onResetWebsiteAiChat = { aiViewModel.resetWebsiteAiChat() },
             )
 
             AppTab.FOCUS -> FocusTimerScreen(

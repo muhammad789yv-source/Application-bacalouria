@@ -95,6 +95,16 @@ class AiViewModel(
     private val _dailyAdviceState = MutableStateFlow<UiState<String>?>(null)
     val dailyAdviceState: StateFlow<UiState<String>?> = _dailyAdviceState.asStateFlow()
 
+    // Ephemeral in-memory AI solver for the "موقعي" preview (never stored in Firestore)
+    private val websiteAiHistory = mutableListOf<Content>()
+    private var websiteAiJob: Job? = null
+    private val _websiteAiMessages = MutableStateFlow(listOf(websiteWelcomeMessage()))
+    val websiteAiMessages: StateFlow<List<ChatMessage>> = _websiteAiMessages.asStateFlow()
+    private val _isWebsiteAiLoading = MutableStateFlow(false)
+    val isWebsiteAiLoading: StateFlow<Boolean> = _isWebsiteAiLoading.asStateFlow()
+    private val _websiteAiError = MutableStateFlow<String?>(null)
+    val websiteAiError: StateFlow<String?> = _websiteAiError.asStateFlow()
+
     val conversationsState: StateFlow<UiState<List<AiConversation>>> =
         combine(_historyUserId, _historyRetryNonce) { uid, _ -> uid }
             .flatMapLatest { uid ->
@@ -530,6 +540,116 @@ class AiViewModel(
         _schedulePlanState.value = null
     }
 
+    fun cancelWebsiteAiStreaming() {
+        websiteAiJob?.cancel()
+        websiteAiJob = null
+        _isWebsiteAiLoading.value = false
+        _websiteAiMessages.value = _websiteAiMessages.value.mapNotNull { msg ->
+            if (msg.isStreaming) {
+                if (msg.text.isBlank()) null else msg.copy(isStreaming = false)
+            } else {
+                msg
+            }
+        }
+    }
+
+    fun resetWebsiteAiChat() {
+        cancelWebsiteAiStreaming()
+        websiteAiHistory.clear()
+        _websiteAiError.value = null
+        _websiteAiMessages.value = listOf(websiteWelcomeMessage())
+    }
+
+    fun sendWebsiteAiHelp(
+        userPrompt: String,
+        pageTextSnippet: String? = null,
+        screenshot: Bitmap? = null,
+        siteHost: String = "",
+    ) {
+        val cleanPrompt = userPrompt.trim()
+        val cleanPageText = pageTextSnippet?.trim().orEmpty().take(4500)
+        if ((cleanPrompt.isEmpty() && cleanPageText.isEmpty() && screenshot == null) || _isWebsiteAiLoading.value) {
+            return
+        }
+        val displayUserText = when {
+            cleanPrompt.isNotEmpty() -> cleanPrompt
+            screenshot != null -> "حل المسألة الموجودة في الصورة خطوة بخطوة"
+            else -> "حل المسألة الموجودة في النص المرفق خطوة بخطوة"
+        }
+        val modelPrompt = buildString {
+            appendLine("[مساعدة الطالب في حل مسألة من موقع دراسي (${siteHost.ifBlank { "معاينة مؤقتة" }})]")
+            appendLine("اشرح الحل خطوة بخطوة باللغة العربية الواضحة وبأسلوب مشجع، ولا تطلب من الطالب أي بيانات شخصية أو كلمات مرور.")
+            if (cleanPageText.isNotEmpty()) {
+                appendLine("نص السؤال من الصفحة (بدون حقول الإدخال):")
+                appendLine(cleanPageText)
+            }
+            append(displayUserText)
+        }
+
+        val userMsg = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = displayUserText,
+            hasImage = screenshot != null,
+        )
+        val assistantMsgId = UUID.randomUUID().toString()
+        val placeholderMsg = ChatMessage(id = assistantMsgId, isUser = false, text = "", isStreaming = true)
+
+        _websiteAiError.value = null
+        _isWebsiteAiLoading.value = true
+        _hasUsedAi.value = true
+        _websiteAiMessages.value = _websiteAiMessages.value + userMsg + placeholderMsg
+
+        val useFast = if (screenshot != null) false else _fastMode.value
+        val safeHistory = normalizeChatHistory(websiteAiHistory.toList())
+
+        websiteAiJob = viewModelScope.launch {
+            var finalReply = ""
+            var lastUiEmitMs = 0L
+            try {
+                aiRepository.streamChatReply(
+                    history = safeHistory,
+                    userMessage = modelPrompt,
+                    studyMode = AiStudyMode.EXPLAIN,
+                    imageBitmap = screenshot,
+                    fastMode = useFast,
+                ).collect { partial ->
+                    finalReply = partial
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (lastUiEmitMs == 0L || (now - lastUiEmitMs) >= 50L) {
+                        lastUiEmitMs = now
+                        _websiteAiMessages.value = _websiteAiMessages.value.map { msg ->
+                            if (msg.id == assistantMsgId) msg.copy(text = partial, isStreaming = true) else msg
+                        }
+                    }
+                }
+                if (finalReply.isNotBlank()) {
+                    websiteAiHistory.add(content("user") { text(displayUserText) })
+                    websiteAiHistory.add(content("model") { text(finalReply) })
+                    _websiteAiMessages.value = _websiteAiMessages.value.map { msg ->
+                        if (msg.id == assistantMsgId) msg.copy(text = finalReply, isStreaming = false) else msg
+                    }
+                } else {
+                    _websiteAiMessages.value = _websiteAiMessages.value.filterNot { it.id == assistantMsgId }
+                    _websiteAiError.value = "لم يصل رد من المساعد الذكي. جرّب مرة أخرى."
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Website AI solver timed out", e)
+                _websiteAiMessages.value = _websiteAiMessages.value.filterNot { it.id == assistantMsgId && it.text.isBlank() }
+                _websiteAiError.value = friendlyAiError(e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Website AI solver failed", e)
+                _websiteAiMessages.value = _websiteAiMessages.value.filterNot { it.id == assistantMsgId && it.text.isBlank() }
+                _websiteAiError.value = friendlyAiError(e)
+            } finally {
+                _isWebsiteAiLoading.value = false
+                websiteAiJob = null
+            }
+        }
+    }
+
     private companion object {
         const val TAG = "AiViewModel"
         const val STOP_TIMEOUT_MS = 5000L
@@ -538,6 +658,12 @@ class AiViewModel(
             id = "welcome",
             isUser = false,
             text = "أهلاً بك يا بطل البكالوريا! أنا معلمك الذكي الأسرع والمحفوظ دائماً.\n• كل محادثاتك تُحفظ تلقائياً في «السجل» لتعود لها وقتما تشاء.\n• بدّل بين الوضع السريع ⚡ والعميق 🧠 حسب صعوبة السؤال.\n• أرفق صورة أي مسألة لأحلها لك خطوة بخطوة!",
+        )
+
+        fun websiteWelcomeMessage() = ChatMessage(
+            id = "website_welcome",
+            isUser = false,
+            text = "أنا جاهز أساعدك في أي مسألة واقفة معاك جوه الموقع!\n• اضغط «التقاط المسألة» لتصوير السؤال الظاهر (بتراجعه قبل الإرسال).\n• أو اضغط «قراءة نص السؤال» لقراءة النص فقط بدون أي حقول إدخال أو بيانات خاصة.\n• المحادثة هنا مؤقتة ومبتتحفظش.",
         )
     }
 }

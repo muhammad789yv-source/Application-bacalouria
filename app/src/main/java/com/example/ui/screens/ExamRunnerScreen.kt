@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.OutlinedFlag
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewCarousel
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -92,6 +94,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.Exam
 import com.example.data.ExamQuestion
 import com.example.ui.components.QuestionHeaderImage
@@ -107,7 +112,7 @@ fun ExamRunnerScreen(
     isSubmitting: Boolean,
     isGradingAi: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (Map<String, Int>, Map<String, String>, Map<String, String>, Int, Boolean) -> Unit,
+    onSubmit: (Map<String, Int>, Map<String, String>, Map<String, String>, Int, Boolean, Int) -> Unit,
 ) {
     Dialog(
         onDismissRequest = { /* Controlled by BackHandler & top bar exit button */ },
@@ -134,12 +139,26 @@ private fun ExamRunnerFullContent(
     isSubmitting: Boolean,
     isGradingAi: Boolean,
     onDismiss: () -> Unit,
-    onSubmit: (Map<String, Int>, Map<String, String>, Map<String, String>, Int, Boolean) -> Unit,
+    onSubmit: (Map<String, Int>, Map<String, String>, Map<String, String>, Int, Boolean, Int) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val navStripState = rememberLazyListState()
+
+    val displayedQuestions = remember(exam.id, exam.shuffleQuestions) {
+        val base = exam.questions.mapIndexed { idx, q ->
+            q.id.ifBlank { "q_${idx + 1}" } to q
+        }
+        if (exam.shuffleQuestions) base.shuffled() else base
+    }
+    val optionOrderByQId = remember(exam.id, exam.shuffleOptions) {
+        displayedQuestions.associate { (qId, q) ->
+            val indices = q.options.indices.toList()
+            qId to (if (exam.shuffleOptions && !q.isEssay && indices.size > 1) indices.shuffled() else indices)
+        }
+    }
 
     val selectedOptions = remember(exam.id) { mutableStateMapOf<String, Int>() }
     val essayTexts = remember(exam.id) { mutableStateMapOf<String, String>() }
@@ -147,6 +166,8 @@ private fun ExamRunnerFullContent(
     val flaggedIds = remember(exam.id) { mutableStateMapOf<String, Boolean>() }
 
     var elapsedSec by remember(exam.id) { mutableIntStateOf(0) }
+    var leaveCount by remember(exam.id) { mutableIntStateOf(0) }
+    var isPickingPhoto by remember(exam.id) { mutableStateOf(false) }
     var autoAiGrade by remember(exam.id) { mutableStateOf(false) }
     var focusMode by remember(exam.id) { mutableStateOf(false) }
     var currentIndex by remember(exam.id) { mutableIntStateOf(0) }
@@ -156,11 +177,23 @@ private fun ExamRunnerFullContent(
     var encodingEssayQId by remember(exam.id) { mutableStateOf<String?>(null) }
     var imagePickError by remember(exam.id) { mutableStateOf<String?>(null) }
 
+    // Anti-cheat: count app leaves / switches during exam (ignoring our own Photo Picker launch)
+    DisposableEffect(lifecycleOwner, exam.id) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !isPickingPhoto && !isSubmitting) {
+                leaveCount += 1
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val totalLimitSec = (exam.timeLimitMinutes * 60).coerceAtLeast(60)
 
     val essayImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri: Uri? ->
+        isPickingPhoto = false
         val targetQId = pendingEssayPhotoQId
         pendingEssayPhotoQId = null
         if (uri == null || targetQId.isNullOrBlank()) return@rememberLauncherForActivityResult
@@ -179,22 +212,20 @@ private fun ExamRunnerFullContent(
             delay(1000L)
             elapsedSec += 1
         }
-        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade)
+        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade, leaveCount)
     }
 
     LaunchedEffect(currentIndex) {
-        if (exam.questions.isNotEmpty()) {
-            navStripState.animateScrollToItem(currentIndex.coerceIn(0, exam.questions.lastIndex))
+        if (displayedQuestions.isNotEmpty()) {
+            navStripState.animateScrollToItem(currentIndex.coerceIn(0, displayedQuestions.lastIndex))
         }
     }
 
     val remaining = (totalLimitSec - elapsedSec).coerceAtLeast(0)
     val mins = remaining / 60
     val secs = remaining % 60
-    val totalQ = exam.questions.size.coerceAtLeast(1)
-    val answeredCount = exam.questions.indices.count { idx ->
-        val q = exam.questions[idx]
-        val qId = q.id.ifBlank { "q_${idx + 1}" }
+    val totalQ = displayedQuestions.size.coerceAtLeast(1)
+    val answeredCount = displayedQuestions.count { (qId, q) ->
         if (q.isEssay) {
             !essayTexts[qId].isNullOrBlank() || !essayImages[qId].isNullOrBlank()
         } else {
@@ -213,11 +244,11 @@ private fun ExamRunnerFullContent(
     BackHandler(enabled = true) { handleExitRequest() }
 
     val handleSubmitClick = {
-        val unanswered = exam.questions.size - answeredCount
+        val unanswered = displayedQuestions.size - answeredCount
         if (unanswered > 0) {
             confirmUnansweredCount = unanswered
         } else {
-            onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade)
+            onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade, leaveCount)
         }
     }
 
@@ -225,7 +256,7 @@ private fun ExamRunnerFullContent(
         AlertDialog(
             onDismissRequest = { confirmExit = false },
             title = { Text("الخروج من الامتحان؟", fontWeight = FontWeight.Bold) },
-            text = { Text("أجبت على $answeredCount من ${exam.questions.size} سؤال. إذا خرجت الآن فلن يتم حفظ إجاباتك.") },
+            text = { Text("أجبت على $answeredCount من ${displayedQuestions.size} سؤال. إذا خرجت الآن فلن يتم حفظ إجاباتك.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -256,7 +287,7 @@ private fun ExamRunnerFullContent(
                 Button(
                     onClick = {
                         confirmUnansweredCount = 0
-                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade)
+                        onSubmit(selectedOptions.toMap(), essayTexts.toMap(), essayImages.toMap(), elapsedSec, autoAiGrade, leaveCount)
                     },
                 ) { Text("تسليم الآن") }
             },
@@ -445,6 +476,28 @@ private fun ExamRunnerFullContent(
                 .padding(innerPadding)
                 .widthIn(max = 780.dp),
         ) {
+            // Anti-cheat warning pill when student leaves exam
+            AnimatedVisibility(visible = leaveCount > 0) {
+                Surface(
+                    color = Color(0xFFDC2626).copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth().testTag("exam_leave_warning_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.Warning, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "تنبيه نزاهة الامتحان: تم رصد خروجك من صفحة الامتحان $leaveCount مرة ويُبلّغ به المعلم عند التسليم.",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFB91C1C),
+                        )
+                    }
+                }
+            }
+
             // Question Navigator Strip
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -456,8 +509,7 @@ private fun ExamRunnerFullContent(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        itemsIndexed(exam.questions) { idx, q ->
-                            val qId = q.id.ifBlank { "q_${idx + 1}" }
+                        itemsIndexed(displayedQuestions) { idx, (qId, q) ->
                             val isAnswered = if (q.isEssay) {
                                 !essayTexts[qId].isNullOrBlank() || !essayImages[qId].isNullOrBlank()
                             } else {
@@ -522,18 +574,15 @@ private fun ExamRunnerFullContent(
                 }
             }
 
-            if (focusMode && exam.questions.isNotEmpty()) {
-                val safeIdx = currentIndex.coerceIn(0, exam.questions.lastIndex)
-                val q = exam.questions[safeIdx]
-                val qId = q.id.ifBlank { "q_${safeIdx + 1}" }
+            if (focusMode && displayedQuestions.isNotEmpty()) {
+                val safeIdx = currentIndex.coerceIn(0, displayedQuestions.lastIndex)
                 AnimatedContent(
                     targetState = safeIdx,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     label = "exam_focus_question",
                 ) { activeIdx ->
-                    val activeQ = exam.questions[activeIdx]
-                    val activeQId = activeQ.id.ifBlank { "q_${activeIdx + 1}" }
+                    val (activeQId, activeQ) = displayedQuestions[activeIdx]
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -542,9 +591,10 @@ private fun ExamRunnerFullContent(
                         item(key = "focus_$activeQId") {
                             ExamQuestionRunnerCard(
                                 index = activeIdx,
-                                total = exam.questions.size,
+                                total = displayedQuestions.size,
                                 question = activeQ,
                                 qId = activeQId,
+                                optionOrder = optionOrderByQId[activeQId] ?: activeQ.options.indices.toList(),
                                 selectedOption = selectedOptions[activeQId],
                                 essayText = essayTexts[activeQId].orEmpty(),
                                 essayImage = essayImages[activeQId].orEmpty(),
@@ -556,6 +606,7 @@ private fun ExamRunnerFullContent(
                                 onEssayChange = { essayTexts[activeQId] = it },
                                 onToggleFlag = { flaggedIds[activeQId] = !(flaggedIds[activeQId] ?: false) },
                                 onPickEssayPhoto = {
+                                    isPickingPhoto = true
                                     pendingEssayPhotoQId = activeQId
                                     essayImagePicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -564,7 +615,7 @@ private fun ExamRunnerFullContent(
                                 onRemoveEssayPhoto = { essayImages.remove(activeQId) },
                             )
                         }
-                        if (exam.hasEssay && activeIdx == exam.questions.lastIndex) {
+                        if (exam.hasEssay && activeIdx == displayedQuestions.lastIndex) {
                             item(key = "focus_ai_toggle") {
                                 ExamAiAutoGradeToggleCard(
                                     checked = autoAiGrade,
@@ -606,13 +657,13 @@ private fun ExamRunnerFullContent(
                             }
                         }
                     }
-                    itemsIndexed(exam.questions, key = { idx, q -> q.id.ifBlank { "q_${idx + 1}" } }) { idx, q ->
-                        val qId = q.id.ifBlank { "q_${idx + 1}" }
+                    itemsIndexed(displayedQuestions, key = { _, pair -> pair.first }) { idx, (qId, q) ->
                         ExamQuestionRunnerCard(
                             index = idx,
-                            total = exam.questions.size,
+                            total = displayedQuestions.size,
                             question = q,
                             qId = qId,
+                            optionOrder = optionOrderByQId[qId] ?: q.options.indices.toList(),
                             selectedOption = selectedOptions[qId],
                             essayText = essayTexts[qId].orEmpty(),
                             essayImage = essayImages[qId].orEmpty(),
@@ -630,6 +681,7 @@ private fun ExamRunnerFullContent(
                             },
                             onToggleFlag = { flaggedIds[qId] = !(flaggedIds[qId] ?: false) },
                             onPickEssayPhoto = {
+                                isPickingPhoto = true
                                 pendingEssayPhotoQId = qId
                                 essayImagePicker.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
@@ -713,6 +765,7 @@ private fun ExamQuestionRunnerCard(
     total: Int,
     question: ExamQuestion,
     qId: String,
+    optionOrder: List<Int> = question.options.indices.toList(),
     selectedOption: Int?,
     essayText: String,
     essayImage: String,
@@ -864,17 +917,18 @@ private fun ExamQuestionRunnerCard(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    question.options.forEachIndexed { optIdx, optText ->
-                        val chosen = selectedOption == optIdx
-                        val optImg = question.optionImages.getOrNull(optIdx).orEmpty()
-                        val letter = ARABIC_OPTION_LETTERS.getOrElse(optIdx) { "${optIdx + 1}" }
+                    optionOrder.forEachIndexed { displayIdx, origOptIdx ->
+                        val optText = question.options.getOrElse(origOptIdx) { "" }
+                        val chosen = selectedOption == origOptIdx
+                        val optImg = question.optionImages.getOrNull(origOptIdx).orEmpty()
+                        val letter = ARABIC_OPTION_LETTERS.getOrElse(displayIdx) { "${displayIdx + 1}" }
                         val containerColor by animateColorAsState(
                             targetValue = if (chosen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
                             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
                             label = "opt_bg",
                         )
                         Surface(
-                            onClick = { onSelectOption(optIdx) },
+                            onClick = { onSelectOption(origOptIdx) },
                             shape = RoundedCornerShape(16.dp),
                             color = containerColor,
                             border = BorderStroke(
@@ -956,8 +1010,10 @@ fun ExamAnswerReviewScreen(
         BackHandler { onDismiss() }
         var filter by remember { mutableStateOf("ALL") }
 
-        val indexedQuestions = remember(exam, filter, selectedOptions) {
+        val showAnswers = exam.showAnswersAfterSubmit
+        val indexedQuestions = remember(exam, filter, selectedOptions, showAnswers) {
             exam.questions.mapIndexed { idx, q -> idx to q }.filter { (idx, q) ->
+                if (!showAnswers) return@filter true
                 val qId = q.id.ifBlank { "q_${idx + 1}" }
                 when (filter) {
                     "CORRECT" -> !q.isEssay && selectedOptions[qId] == q.correctIndex
@@ -986,7 +1042,7 @@ fun ExamAnswerReviewScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "مراجعة الإجابات النموذجية",
+                            text = if (showAnswers) "مراجعة الإجابات النموذجية" else "ملخص تسليم الامتحان",
                             style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -1040,17 +1096,33 @@ fun ExamAnswerReviewScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(
-                                    "ALL" to "الكل (${exam.questions.size})",
-                                    "CORRECT" to "الصحيحة",
-                                    "WRONG" to "الخاطئة",
-                                    "ESSAY" to "المقالي",
-                                ).forEach { (key, label) ->
-                                    FilterChip(
-                                        selected = filter == key,
-                                        onClick = { filter = key },
-                                        label = { Text(label) },
+                            if (showAnswers) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    listOf(
+                                        "ALL" to "الكل (${exam.questions.size})",
+                                        "CORRECT" to "الصحيحة",
+                                        "WRONG" to "الخاطئة",
+                                        "ESSAY" to "المقالي",
+                                    ).forEach { (key, label) ->
+                                        FilterChip(
+                                            selected = filter == key,
+                                            onClick = { filter = key },
+                                            label = { Text(label) },
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFD97706).copy(alpha = 0.14f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = "تم إخفاء الإجابات النموذجية من قِبل المعلم حالياً. يمكنك الاطلاع على نتيجتك المسجلة أعلاه.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color(0xFF92400E),
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(10.dp),
                                     )
                                 }
                             }
@@ -1070,6 +1142,7 @@ fun ExamAnswerReviewScreen(
                         val chosen = selectedOptions[qId] ?: -1
                         val isRight = !q.isEssay && chosen == q.correctIndex
                         val borderColor = when {
+                            !showAnswers -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                             q.isEssay -> Color(0xFF7C3AED).copy(alpha = 0.35f)
                             isRight -> Color(0xFF059669).copy(alpha = 0.45f)
                             else -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
@@ -1089,9 +1162,9 @@ fun ExamAnswerReviewScreen(
                                         text = "سؤال ${idx + 1}",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (q.isEssay) Color(0xFF7C3AED) else if (isRight) Color(0xFF059669) else MaterialTheme.colorScheme.error,
+                                        color = if (!showAnswers) MaterialTheme.colorScheme.primary else if (q.isEssay) Color(0xFF7C3AED) else if (isRight) Color(0xFF059669) else MaterialTheme.colorScheme.error,
                                     )
-                                    if (!q.isEssay) {
+                                    if (showAnswers && !q.isEssay) {
                                         Icon(
                                             imageVector = if (isRight) Icons.Filled.CheckCircle else Icons.Filled.Cancel,
                                             contentDescription = null,
@@ -1116,7 +1189,7 @@ fun ExamAnswerReviewScreen(
                                     if (eImg.isNotBlank()) {
                                         QuestionHeaderImage(imageBase64 = eImg, maxHeight = 180.dp)
                                     }
-                                    if (q.modelAnswer.isNotBlank()) {
+                                    if (showAnswers && q.modelAnswer.isNotBlank()) {
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
                                             color = Color(0xFF059669).copy(alpha = 0.1f),
@@ -1139,13 +1212,13 @@ fun ExamAnswerReviewScreen(
                                     Text(
                                         text = "إجابتك: $chosenText",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (isRight) Color(0xFF047857) else MaterialTheme.colorScheme.error,
+                                        color = if (!showAnswers) MaterialTheme.colorScheme.onSurface else if (isRight) Color(0xFF047857) else MaterialTheme.colorScheme.error,
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     if (chosenImg.isNotBlank()) {
                                         QuestionHeaderImage(imageBase64 = chosenImg, maxHeight = 110.dp)
                                     }
-                                    if (!isRight && (rightText.isNotBlank() || rightImg.isNotBlank())) {
+                                    if (showAnswers && !isRight && (rightText.isNotBlank() || rightImg.isNotBlank())) {
                                         Text(
                                             text = "الإجابة الصحيحة: $rightText",
                                             style = MaterialTheme.typography.bodySmall,
@@ -1156,7 +1229,7 @@ fun ExamAnswerReviewScreen(
                                             QuestionHeaderImage(imageBase64 = rightImg, maxHeight = 110.dp)
                                         }
                                     }
-                                    if (q.explanation.isNotBlank()) {
+                                    if (showAnswers && q.explanation.isNotBlank()) {
                                         Text(
                                             text = "التفسير: ${q.explanation}",
                                             style = MaterialTheme.typography.labelMedium,

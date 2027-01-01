@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Grading
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -58,6 +61,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,6 +125,7 @@ fun ExamSubmissionsGradingScreen(
         }
 
         BackHandler { onDismiss() }
+        val context = LocalContext.current
         var statusFilter by remember { mutableStateOf("ALL") }
         var searchQuery by remember { mutableStateOf("") }
 
@@ -169,6 +175,35 @@ fun ExamSubmissionsGradingScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                    if (allSubs.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                val avg = allSubs.map { it.percentage }.average().toInt()
+                                val report = buildString {
+                                    appendLine("تقرير نتائج امتحان: ${exam.title}")
+                                    appendLine("المادة: ${exam.subject.ifBlank { "عام" }} • الدرجة العظمى: ${exam.totalPoints}")
+                                    appendLine("عدد الطلاب: ${allSubs.size} • المتوسط العام: $avg%")
+                                    appendLine("────────────────────────")
+                                    allSubs.sortedByDescending { it.percentage }.forEachIndexed { idx, s ->
+                                        val mins = s.elapsedSeconds / 60
+                                        val secs = s.elapsedSeconds % 60
+                                        append("${idx + 1}. ${s.userName.ifBlank { "طالب" }} — ${s.totalScore}/${s.maxScore} (${s.percentage}%) • %02d:%02d".format(mins, secs))
+                                        if (s.leaveCount > 0) append(" • غادر الامتحان ${s.leaveCount} مرة")
+                                        appendLine()
+                                    }
+                                }
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "تقرير امتحان: ${exam.title}")
+                                    putExtra(Intent.EXTRA_TEXT, report)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "مشاركة وتصدير التقرير"))
+                            },
+                            modifier = Modifier.testTag("exam_export_report_button"),
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = "تصدير ومشاركة التقرير", tint = Color.White)
+                        }
                     }
                     Icon(Icons.Filled.Grading, contentDescription = null, tint = Color.White, modifier = Modifier.padding(end = 12.dp))
                 }
@@ -291,6 +326,25 @@ fun ExamSubmissionsGradingScreen(
                                                 color = badgeColor,
                                                 fontWeight = FontWeight.SemiBold,
                                             )
+                                            if (sub.leaveCount > 0) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Warning,
+                                                        contentDescription = null,
+                                                        tint = Color(0xFFDC2626),
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                    Text(
+                                                        text = "غادر الامتحان ${sub.leaveCount} مرة",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color(0xFFDC2626),
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                }
+                                            }
                                         }
                                         FilledTonalButton(
                                             onClick = { activeSubmission = sub },

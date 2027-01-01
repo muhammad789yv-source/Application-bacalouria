@@ -495,7 +495,7 @@ fun ExamsScreen(
             isSubmitting = isSaving,
             isGradingAi = isGradingAi,
             onDismiss = { runningExam = null },
-            onSubmit = { selectedOpts, essays, essayImgs, elapsedSec, autoAi ->
+            onSubmit = { selectedOpts, essays, essayImgs, elapsedSec, autoAi, leaveCount ->
                 viewModel.submitExam(
                     exam = exam,
                     userName = currentUserName,
@@ -505,6 +505,7 @@ fun ExamsScreen(
                     essayImages = essayImgs,
                     elapsedSeconds = elapsedSec,
                     autoGradeEssaysWithAi = autoAi,
+                    leaveCount = leaveCount,
                     onSubmitted = { res ->
                         runningExam = null
                         reviewSnapshot = ExamReviewSnapshot(
@@ -577,7 +578,7 @@ fun ExamsScreen(
             courses = courses,
             isSaving = isSaving,
             onDismiss = { showCreateEditor = false },
-            onSave = { title, subject, desc, cId, cTitle, minutes, passPct, allowRetake, maxAttempts, published, isClosed, accessCode, startsAtMs, endsAtMs, coverBase64, qs ->
+            onSave = { title, subject, desc, cId, cTitle, minutes, passPct, allowRetake, maxAttempts, shuffleQ, shuffleOpts, showAns, published, isClosed, accessCode, startsAtMs, endsAtMs, coverBase64, qs ->
                 viewModel.saveExam(
                     examId = editingExam?.id,
                     title = title,
@@ -589,6 +590,9 @@ fun ExamsScreen(
                     passingPercent = passPct,
                     allowRetake = allowRetake,
                     maxAttempts = maxAttempts,
+                    shuffleQuestions = shuffleQ,
+                    shuffleOptions = shuffleOpts,
+                    showAnswersAfterSubmit = showAns,
                     published = published,
                     isClosed = isClosed,
                     accessCode = accessCode,

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
@@ -104,6 +105,7 @@ import com.example.data.FileBlobRepository
 import com.example.data.FriendRequest
 import com.example.data.MediaAttachment
 import com.example.data.PremiumThemePreset
+import com.example.data.SocialConstants
 import com.example.data.UiState
 import com.example.ui.components.AnimatedSoundStickerBubble
 import com.example.ui.components.AuthorAvatarCircle
@@ -194,6 +196,7 @@ fun DirectChatOverlay(
     friendRequest: FriendRequest? = null,
     onSendFriendRequest: (uid: String, name: String, track: String) -> Unit = { _, _, _ -> },
     onRespondFriendRequest: (requestId: String, accept: Boolean) -> Unit = { _, _ -> },
+    onOpenInviteCode: (String) -> Unit = {},
 ) {
     Dialog(
         onDismissRequest = onBack,
@@ -671,6 +674,42 @@ fun DirectChatOverlay(
                                                                     color = if (isMine) Color.White else MaterialTheme.colorScheme.onSurface,
                                                                     fontSize = if (msg.text.length <= 6 && !msg.text.any { it.isLetterOrDigit() }) 28.sp else 15.sp,
                                                                 )
+                                                                val embeddedInviteCode = remember(msg.text) {
+                                                                    SocialConstants.findInviteCodeInText(msg.text)
+                                                                }
+                                                                if (!embeddedInviteCode.isNullOrBlank()) {
+                                                                    Surface(
+                                                                        onClick = { onOpenInviteCode(embeddedInviteCode) },
+                                                                        shape = RoundedCornerShape(12.dp),
+                                                                        color = if (isMine) Color.White.copy(alpha = 0.22f) else DmHeaderStart.copy(alpha = 0.14f),
+                                                                        border = BorderStroke(
+                                                                            1.dp,
+                                                                            if (isMine) Color.White.copy(alpha = 0.65f) else DmHeaderStart.copy(alpha = 0.45f),
+                                                                        ),
+                                                                        modifier = Modifier
+                                                                            .padding(top = 4.dp)
+                                                                            .testTag("dm_invite_chip_$embeddedInviteCode"),
+                                                                    ) {
+                                                                        Row(
+                                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                                        ) {
+                                                                            Icon(
+                                                                                Icons.Filled.Groups,
+                                                                                contentDescription = null,
+                                                                                tint = if (isMine) Color.White else DmHeaderStart,
+                                                                                modifier = Modifier.size(16.dp),
+                                                                            )
+                                                                            Text(
+                                                                                text = "انضمام للجروب / القناة ($embeddedInviteCode)",
+                                                                                style = MaterialTheme.typography.labelMedium,
+                                                                                fontWeight = FontWeight.Bold,
+                                                                                color = if (isMine) Color.White else DmHeaderStart,
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                             Row(
                                                                 verticalAlignment = Alignment.CenterVertically,

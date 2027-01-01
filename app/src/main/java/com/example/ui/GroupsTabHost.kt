@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AccountStatus
 import com.example.data.FileBlobRepository
 import com.example.data.SocialConstants
 import com.example.data.UserRole
@@ -150,6 +151,20 @@ fun GroupsTabHost(
         onKickSpaceMember = { space, uid, name -> socialViewModel.kickMemberFromSpace(space, uid, name) },
         onBanSpaceMember = { space, uid, name -> socialViewModel.banMemberFromSpace(space, uid, name) },
         onUnbanSpaceMember = { space, uid -> socialViewModel.unbanMemberFromSpace(space, uid) },
+        onMuteSpaceMember = { space, uid, name -> socialViewModel.muteMemberInSpace(space, uid, name) },
+        onUnmuteSpaceMember = { space, uid, name -> socialViewModel.unmuteMemberInSpace(space, uid, name) },
+        onLockAccountGlobally = if (isAdmin) {
+            { uid, name, lock ->
+                mainViewModel.updateUserAccountStatus(
+                    uid,
+                    if (lock) AccountStatus.BANNED else AccountStatus.ACTIVE,
+                )
+                mainViewModel.showMessage(
+                    if (lock) "تم قفل حساب $name في الجروبات والتطبيق بالكامل 🔒"
+                    else "تم إعادة فتح حساب $name بنجاح ✅",
+                )
+            }
+        } else null,
         onToggleSpaceSuspended = { spaceId, suspended -> socialViewModel.setSpaceSuspended(spaceId, suspended) },
         onRegenerateInvite = { socialViewModel.regenerateInviteCode(it) },
         onDeleteSpace = { socialViewModel.deleteSpace(it) },

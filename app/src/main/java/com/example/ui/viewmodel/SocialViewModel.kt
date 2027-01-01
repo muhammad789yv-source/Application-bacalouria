@@ -661,6 +661,22 @@ class SocialViewModel(
         }
     }
 
+    fun muteMemberInSpace(space: SocialSpace, targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.muteMemberInSpace(space, targetUid, targetName)
+                .onSuccess { onNotify("تم قفل الإرسال عن $targetName داخل ${if (space.isChannel) "القناة" else "الجروب"}.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
+    fun unmuteMemberInSpace(space: SocialSpace, targetUid: String, targetName: String) {
+        viewModelScope.launch {
+            repository.unmuteMemberInSpace(space, targetUid)
+                .onSuccess { onNotify("تم فتح الإرسال مجدداً لـ $targetName.") }
+                .onFailure { onNotify(friendlyError(it)) }
+        }
+    }
+
     fun setSpaceSuspended(spaceId: String, suspended: Boolean) {
         viewModelScope.launch {
             repository.setSpaceSuspended(spaceId, suspended)

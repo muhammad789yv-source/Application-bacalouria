@@ -192,6 +192,9 @@ fun SocialHubTab(
     onKickSpaceMember: (SocialSpace, uid: String, name: String) -> Unit,
     onBanSpaceMember: (SocialSpace, uid: String, name: String) -> Unit,
     onUnbanSpaceMember: (SocialSpace, uid: String) -> Unit,
+    onMuteSpaceMember: (SocialSpace, uid: String, name: String) -> Unit = { _, _, _ -> },
+    onUnmuteSpaceMember: (SocialSpace, uid: String, name: String) -> Unit = { _, _, _ -> },
+    onLockAccountGlobally: ((uid: String, name: String, lock: Boolean) -> Unit)? = null,
     onToggleSpaceSuspended: (spaceId: String, suspended: Boolean) -> Unit,
     onRegenerateInvite: (SocialSpace) -> Unit,
     onDeleteSpace: (SocialSpace) -> Unit,
@@ -1456,6 +1459,12 @@ fun SocialHubTab(
             friendRequest = requestsByOtherUid[otherUid],
             onSendFriendRequest = onSendFriendRequest,
             onRespondFriendRequest = onRespondFriendRequest,
+            onOpenInviteCode = { code ->
+                onOpenDirectChat(null)
+                joinInput = code
+                showJoinDialog = true
+                onLookupInvite(code)
+            },
         )
     }
 
@@ -1524,6 +1533,19 @@ fun SocialHubTab(
             onRespondFriendRequest = onRespondFriendRequest,
             onRemoveFriendship = onRemoveFriendship,
             onUnblockUser = onUnblockUser,
+            onMuteMember = { uid, name -> onMuteSpaceMember(activeSpace, uid, name) },
+            onUnmuteMember = { uid, name -> onUnmuteSpaceMember(activeSpace, uid, name) },
+            onLockAccountGlobally = onLockAccountGlobally,
+            onOpenInviteCode = { code ->
+                onOpenSpace(null)
+                joinInput = code
+                showJoinDialog = true
+                onLookupInvite(code)
+            },
+            onOpenGlobalSpamBot = {
+                onOpenSpace(null)
+                onOpenGlobalSpamBot()
+            },
         )
     }
 
@@ -1561,6 +1583,13 @@ fun SocialHubTab(
                 if (block) onBlockUser(member.userId, name, dir?.username.orEmpty(), track) else onUnblockUser(member.userId, name)
             },
             onReport = { reportingProfileMember = member },
+            onLockAccountGlobally = onLockAccountGlobally?.let { cb ->
+                { lock ->
+                    val dir = directoryByUid[member.userId]
+                    val name = dir?.displayName?.ifBlank { member.displayName } ?: member.displayName
+                    cb(member.userId, name, lock)
+                }
+            },
         )
     }
 

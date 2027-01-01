@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
@@ -85,6 +88,13 @@ fun SocialMemberProfileDialog(
     onRemoveFriendship: (requestId: String) -> Unit,
     onToggleBlock: (block: Boolean) -> Unit,
     onReport: () -> Unit,
+    isSpaceModerationEnabled: Boolean = false,
+    isMemberMutedInSpace: Boolean = false,
+    isMemberBannedInSpace: Boolean = false,
+    isOwnerTarget: Boolean = false,
+    onToggleMuteInSpace: (() -> Unit)? = null,
+    onToggleBanInSpace: (() -> Unit)? = null,
+    onLockAccountGlobally: ((lock: Boolean) -> Unit)? = null,
 ) {
     val effectiveName = directoryUser?.displayName?.ifBlank { target.displayName } ?: target.displayName
     val effectiveTrack = directoryUser?.studentTrack?.ifBlank { target.studentTrack } ?: target.studentTrack.ifBlank { "طالب بكالوريا" }
@@ -376,6 +386,163 @@ fun SocialMemberProfileDialog(
                                     Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text("إرسال طلب صداقة للمراسلة", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Admin Moderation Panel (Mute / Ban in Space + Global Account Lock)
+                val showModPanel = !effectiveOwner && !isOwnerTarget && target.userId != currentUserId &&
+                    ((isSpaceModerationEnabled && (onToggleMuteInSpace != null || onToggleBanInSpace != null)) ||
+                        (isAppAdmin && onLockAccountGlobally != null))
+                if (showModPanel) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "إدارة الحساب وقفل الصلاحيات",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            if (isSpaceModerationEnabled && (onToggleMuteInSpace != null || onToggleBanInSpace != null)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (onToggleMuteInSpace != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                onToggleMuteInSpace()
+                                                onDismiss()
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isMemberMutedInSpace) Color(0xFF059669) else Color(0xFFD97706),
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("member_profile_mute_button"),
+                                        ) {
+                                            Icon(
+                                                if (isMemberMutedInSpace) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                                                contentDescription = null,
+                                                tint = if (isMemberMutedInSpace) Color(0xFF059669) else Color(0xFFD97706),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                if (isMemberMutedInSpace) "فتح الإرسال" else "كتم بالمساحة",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isMemberMutedInSpace) Color(0xFF059669) else Color(0xFFD97706),
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                    if (onToggleBanInSpace != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                onToggleBanInSpace()
+                                                onDismiss()
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isMemberBannedInSpace) Color(0xFF059669) else MaterialTheme.colorScheme.error,
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("member_profile_ban_button"),
+                                        ) {
+                                            Icon(
+                                                if (isMemberBannedInSpace) Icons.Filled.LockOpen else Icons.Filled.Block,
+                                                contentDescription = null,
+                                                tint = if (isMemberBannedInSpace) Color(0xFF059669) else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                if (isMemberBannedInSpace) "فك الحظر" else "حظر وطرد",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isMemberBannedInSpace) Color(0xFF059669) else MaterialTheme.colorScheme.error,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (isAppAdmin && onLockAccountGlobally != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            onLockAccountGlobally(true)
+                                            onDismiss()
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("member_profile_global_lock_button"),
+                                    ) {
+                                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "قفل الحساب",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            onLockAccountGlobally(false)
+                                            onDismiss()
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, Color(0xFF059669)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("member_profile_global_unlock_button"),
+                                    ) {
+                                        Icon(Icons.Filled.LockOpen, contentDescription = null, tint = Color(0xFF059669), modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "فتح الحساب",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF059669),
+                                            maxLines = 1,
+                                        )
+                                    }
                                 }
                             }
                         }

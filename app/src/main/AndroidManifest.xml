@@ -28,6 +28,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:label="@string/app_name"
             android:theme="@style/Theme.MyApplication">
             <intent-filter>
@@ -42,6 +43,19 @@
                 <data
                     android:scheme="baccalaureate"
                     android:host="join" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="baccalaureate.app"
+                    android:pathPrefix="/join" />
+                <data
+                    android:scheme="http"
+                    android:host="baccalaureate.app"
+                    android:pathPrefix="/join" />
             </intent-filter>
         </activity>
 

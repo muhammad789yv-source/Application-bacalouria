@@ -110,6 +110,9 @@ fun ExamEditorScreen(
         passingPercent: Int,
         allowRetake: Boolean,
         maxAttempts: Int,
+        shuffleQuestions: Boolean,
+        shuffleOptions: Boolean,
+        showAnswersAfterSubmit: Boolean,
         published: Boolean,
         isClosed: Boolean,
         accessCode: String,
@@ -147,6 +150,9 @@ fun ExamEditorScreen(
             )
         }
         val allowRetake = maxAttempts != 1
+        var shuffleQuestions by remember { mutableStateOf(existing?.shuffleQuestions ?: false) }
+        var shuffleOptions by remember { mutableStateOf(existing?.shuffleOptions ?: false) }
+        var showAnswersAfterSubmit by remember { mutableStateOf(existing?.showAnswersAfterSubmit ?: true) }
         var published by remember { mutableStateOf(existing?.published ?: true) }
         var isClosed by remember { mutableStateOf(existing?.isClosed ?: false) }
         var accessCode by remember { mutableStateOf(existing?.accessCode.orEmpty()) }
@@ -330,6 +336,9 @@ fun ExamEditorScreen(
                                     (passingText.toIntOrNull() ?: 50).coerceIn(1, 100),
                                     allowRetake,
                                     maxAttempts,
+                                    shuffleQuestions,
+                                    shuffleOptions,
+                                    showAnswersAfterSubmit,
                                     published,
                                     isClosed,
                                     accessCode.trim(),
@@ -484,6 +493,27 @@ fun ExamEditorScreen(
                                             modifier = Modifier.padding(10.dp),
                                         )
                                     }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("خلط ترتيب الأسئلة", style = MaterialTheme.typography.bodyMedium)
+                                        Text("يظهر الترتيب مختلفاً لكل طالب لمنع الغش.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(checked = shuffleQuestions, onCheckedChange = { shuffleQuestions = it })
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("خلط ترتيب الاختيارات", style = MaterialTheme.typography.bodyMedium)
+                                        Text("يعيد ترتيب (أ، ب، ج، د) عشوائياً لكل محاولة.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(checked = shuffleOptions, onCheckedChange = { shuffleOptions = it })
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("إظهار الإجابات الصحيحة بعد التسليم", style = MaterialTheme.typography.bodyMedium)
+                                        Text("أوقفه إذا كان الامتحان ما زال مستمراً لباقي الطلاب.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(checked = showAnswersAfterSubmit, onCheckedChange = { showAnswersAfterSubmit = it })
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text("منشور للطلاب", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))

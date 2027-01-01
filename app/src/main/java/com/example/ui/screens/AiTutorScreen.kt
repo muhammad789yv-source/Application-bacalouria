@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Refresh
@@ -51,6 +53,8 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Grading
 import androidx.compose.material.icons.filled.Summarize
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -152,6 +156,12 @@ fun AiTutorScreen(
     onNotify: (String) -> Unit,
     onSaveToVault: (title: String, body: String, subject: String) -> Unit = { _, _, _ -> },
     onOpenVault: () -> Unit = {},
+    websiteAiMessages: List<ChatMessage> = emptyList(),
+    isWebsiteAiLoading: Boolean = false,
+    websiteAiError: String? = null,
+    onSendWebsiteAiHelp: (userPrompt: String, pageTextSnippet: String?, screenshot: Bitmap?, siteHost: String) -> Unit = { _, _, _, _ -> },
+    onCancelWebsiteAiStreaming: () -> Unit = {},
+    onResetWebsiteAiChat: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val speechHelper = remember(context) { ArabicSpeechHelper(context) }
@@ -162,6 +172,7 @@ fun AiTutorScreen(
     var selectedTab by remember {
         mutableIntStateOf(if (!prefilledChatPrompt.isNullOrBlank()) 0 else if (!prefilledTopic.isNullOrBlank()) 3 else 0)
     }
+    var queuedWebsiteUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(prefilledChatPrompt) {
         if (!prefilledChatPrompt.isNullOrBlank()) {
             selectedTab = 0
@@ -169,6 +180,16 @@ fun AiTutorScreen(
     }
     var showHistoryDialog by remember { mutableStateOf(false) }
     val savedCount = (conversationsState as? UiState.Success)?.data?.size ?: 0
+    val openInMyWebsite: (String) -> Unit = { rawUrl ->
+        val normalized = AiWebsiteUrlHelper.normalizeWebsiteUrl(rawUrl)
+        if (normalized != null) {
+            queuedWebsiteUrl = normalized
+            selectedTab = 5
+            onNotify("جاري فتح الرابط في «موقعي» بدون تخزين...")
+        } else {
+            onNotify("الرابط غير صالح أو غير آمن للفتح داخل المعاينة.")
+        }
+    }
 
     if (!aiEnabled) {
         Box(
@@ -325,9 +346,11 @@ fun AiTutorScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
         ) {
+            val tabScrollState = rememberScrollState()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(tabScrollState)
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -337,6 +360,7 @@ fun AiTutorScreen(
                     Triple(2, "اختبار", Icons.Filled.Quiz),
                     Triple(3, "ملخص", Icons.Filled.Summarize),
                     Triple(4, "صحّح", Icons.Filled.Grading),
+                    Triple(5, "موقعي", Icons.Filled.Language),
                 )
                 aiTabs.forEach { (idx, label, icon) ->
                     val active = selectedTab == idx
@@ -345,10 +369,12 @@ fun AiTutorScreen(
                         shape = RoundedCornerShape(14.dp),
                         color = if (active) MaterialTheme.colorScheme.primary else Color.Transparent,
                         modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
+                            .widthIn(min = 66.dp)
+                            .height(48.dp)
+                            .testTag("ai_tab_$idx"),
                     ) {
                         Column(
+                            modifier = Modifier.padding(horizontal = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -384,6 +410,8 @@ fun AiTutorScreen(
                 onSelectStudyMode = onSelectStudyMode,
                 onToggleFastMode = onToggleFastMode,
                 onSend = onSendMessage,
+                onOpenWebsiteUrl = openInMyWebsite,
+                onOpenWebsiteTab = { selectedTab = 5 },
                 onCancelStreaming = onCancelStreaming,
                 onRetry = onRetryLastMessage,
                 onSpeak = {
@@ -425,7 +453,7 @@ fun AiTutorScreen(
                 onCopied = { onNotify("تم نسخ الملخص الذهبي") },
                 onSaveToVault = onSaveToVault,
             )
-            else -> AiGradeAnswerTab(
+            4 -> AiGradeAnswerTab(
                 initialSubject = prefilledSubject ?: BaccalaureateDefaults.subjects.first(),
                 gradeState = gradeState,
                 onGrade = onGradeAnswer,
@@ -435,6 +463,24 @@ fun AiTutorScreen(
                     speechHelper.speak(it)
                     onNotify("جاري قراءة تقرير التصحيح صوتياً...")
                 },
+            )
+            else -> AiWebsiteTab(
+                initialUrl = queuedWebsiteUrl,
+                onConsumeInitialUrl = { queuedWebsiteUrl = null },
+                solverMessages = websiteAiMessages,
+                isSolverLoading = isWebsiteAiLoading,
+                solverError = websiteAiError,
+                fastMode = fastMode,
+                onToggleFastMode = onToggleFastMode,
+                onSendSolverHelp = onSendWebsiteAiHelp,
+                onCancelSolverStreaming = onCancelWebsiteAiStreaming,
+                onResetSolverChat = onResetWebsiteAiChat,
+                onSpeak = {
+                    speechHelper.speak(it)
+                    onNotify("جاري قراءة الحل صوتياً...")
+                },
+                onSaveToVault = onSaveToVault,
+                onNotify = onNotify,
             )
         }
     }
@@ -468,6 +514,8 @@ private fun AiChatTab(
     onSelectStudyMode: (AiStudyMode) -> Unit,
     onToggleFastMode: (Boolean) -> Unit,
     onSend: (String, Bitmap?) -> Unit,
+    onOpenWebsiteUrl: (String) -> Unit = {},
+    onOpenWebsiteTab: () -> Unit = {},
     onCancelStreaming: () -> Unit,
     onRetry: () -> Unit,
     onSpeak: (String) -> Unit,
@@ -718,6 +766,44 @@ private fun AiChatTab(
                                 }
                             }
 
+                            val detectedUrl = remember(msg.text) {
+                                AiWebsiteUrlHelper.extractFirstUrl(msg.text)
+                            }
+                            if (detectedUrl != null) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(
+                                    onClick = { onOpenWebsiteUrl(detectedUrl) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (msg.isUser) {
+                                        Color.White.copy(alpha = 0.2f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
+                                    },
+                                    modifier = Modifier.testTag("ai_open_link_in_my_site_chip"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            tint = if (msg.isUser) Color.White else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "فتح في «موقعي» (${AiWebsiteUrlHelper.extractHostLabel(detectedUrl)})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (msg.isUser) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+
                             if (!msg.isUser && !msg.isStreaming && msg.text.isNotBlank()) {
                                 Row(
                                     modifier = Modifier.padding(top = 4.dp),
@@ -799,6 +885,35 @@ private fun AiChatTab(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .clickable { onOpenWebsiteTab() }
+                            .testTag("ai_quick_open_my_website"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Language,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "افتح موقعي الشخصي بدون تخزين",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                    }
+                }
                 items(quickPrompts) { prompt ->
                     Surface(
                         shape = RoundedCornerShape(50),
@@ -965,6 +1080,13 @@ private fun AiChatTab(
                                 val bmp = attachedBitmap
                                 input = ""
                                 attachedBitmap = null
+                                if (bmp == null && AiWebsiteUrlHelper.isExplicitOpenLinkCommand(toSend)) {
+                                    val url = AiWebsiteUrlHelper.extractFirstUrl(toSend)
+                                    if (url != null) {
+                                        onOpenWebsiteUrl(url)
+                                        return@clickable
+                                    }
+                                }
                                 onSend(toSend, bmp)
                             }
                             .testTag("ai_send_button"),

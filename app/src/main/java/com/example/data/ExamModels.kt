@@ -107,6 +107,9 @@ data class Exam(
     val passingPercent: Int = 50,
     val allowRetake: Boolean = true,
     val maxAttempts: Int = 0, // 0 = unlimited (when allowRetake=true), 1 = single attempt only, N = exact max
+    val shuffleQuestions: Boolean = false,
+    val shuffleOptions: Boolean = false,
+    val showAnswersAfterSubmit: Boolean = true,
     val published: Boolean = true,
     val isClosed: Boolean = false,
     val accessCode: String = "",
@@ -218,6 +221,7 @@ data class ExamSubmission(
     val gradingStatus: String = ExamGradingStatus.AUTO_GRADED.key,
     val overallFeedback: String = "",
     val elapsedSeconds: Int = 0,
+    val leaveCount: Int = 0,
     val submittedAt: Timestamp? = null,
     val gradedAt: Timestamp? = null,
 ) {

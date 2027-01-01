@@ -46,11 +46,28 @@ class MainActivity : ComponentActivity() {
     private val pendingJoinCodeState = mutableStateOf<String?>(null)
 
     private fun extractJoinCodeFromIntent(intent: Intent?): String? {
-        val data = intent?.data ?: return null
-        if (!data.scheme.equals(SocialConstants.INVITE_SCHEME, ignoreCase = true)) return null
-        if (!data.host.equals(SocialConstants.INVITE_HOST, ignoreCase = true)) return null
-        val code = SocialConstants.extractInviteCode(data.toString())
-        return code.takeIf { it.length >= 5 }
+        if (intent == null) return null
+        val data = intent.data
+        if (data != null) {
+            val scheme = data.scheme.orEmpty().lowercase()
+            val host = data.host.orEmpty().lowercase()
+            val isCustom = scheme == SocialConstants.INVITE_SCHEME.lowercase() && host == SocialConstants.INVITE_HOST.lowercase()
+            val isWeb = (scheme == "https" || scheme == "http") &&
+                (host == "baccalaureate.app" || host == "www.baccalaureate.app") &&
+                data.path.orEmpty().contains("/join", ignoreCase = true)
+            if (isCustom || isWeb) {
+                val code = SocialConstants.extractInviteCode(data.toString())
+                if (code.length >= 5) return code
+            }
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            if (shared.contains("join/", ignoreCase = true) || shared.contains("كود الدعوة", ignoreCase = true)) {
+                val code = SocialConstants.extractInviteCode(shared)
+                if (code.length >= 5) return code
+            }
+        }
+        return null
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -1218,21 +1218,22 @@ class SocialRepository(
             if (!currentSpace.inviteEnabled || currentSpace.inviteCode != invite.inviteCode) {
                 return Result.failure(IllegalArgumentException("انتهت صلاحية رابط الدعوة. اطلب رابطاً جديداً."))
             }
-            if (uid !in currentSpace.memberUids) {
-                val updatedNames = currentSpace.memberNames.toMutableMap().apply { put(uid, cleanName) }
-                spaceRef.update(
-                    mapOf(
-                        "memberUids" to FieldValue.arrayUnion(uid),
-                        "memberNames" to updatedNames,
-                        "memberCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    ),
-                ).await()
+            if (uid in currentSpace.memberUids) {
+                return Result.success(currentSpace)
             }
+            val updatedNames = currentSpace.memberNames.toMutableMap().apply { put(uid, cleanName) }
+            spaceRef.update(
+                mapOf(
+                    "memberUids" to FieldValue.arrayUnion(uid),
+                    "memberNames" to updatedNames,
+                    "memberCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
             val updated = currentSpace.copy(
                 memberUids = (currentSpace.memberUids + uid).distinct(),
                 memberNames = currentSpace.memberNames + (uid to cleanName),
-                memberCount = if (uid in currentSpace.memberUids) currentSpace.memberCount else currentSpace.memberCount + 1L,
+                memberCount = currentSpace.memberCount + 1L,
             )
             Result.success(updated)
         } catch (e: CancellationException) {
@@ -1460,6 +1461,7 @@ class SocialRepository(
             require(targetUid != space.ownerId) { "لا يمكن حظر المالك." }
             val updatedMembers = space.memberUids.filter { it != targetUid }
             val updatedAdmins = space.adminUids.filter { it != targetUid }
+            val updatedMuted = space.mutedUids.filter { it != targetUid }
             val updatedBanned = (space.bannedUids + targetUid).distinct()
             val updatedNames = space.memberNames.toMutableMap().apply {
                 put(targetUid, targetName.trim().ifBlank { get(targetUid) ?: "محظور" }.take(80))
@@ -1468,6 +1470,7 @@ class SocialRepository(
                 mapOf(
                     "memberUids" to updatedMembers,
                     "adminUids" to updatedAdmins,
+                    "mutedUids" to updatedMuted,
                     "bannedUids" to updatedBanned,
                     "memberNames" to updatedNames,
                     "memberCount" to updatedMembers.size.toLong().coerceAtLeast(1L),
@@ -1490,6 +1493,49 @@ class SocialRepository(
             db.collection("social_spaces").document(space.id).update(
                 mapOf(
                     "bannedUids" to FieldValue.arrayRemove(targetUid),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun muteMemberInSpace(space: SocialSpace, targetUid: String, targetName: String): Result<Unit> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            require(targetUid != space.ownerId) { "لا يمكن كتم أو قفل حساب المالك." }
+            val updatedNames = space.memberNames.toMutableMap().apply {
+                put(targetUid, targetName.trim().ifBlank { get(targetUid) ?: "عضو" }.take(80))
+            }
+            db.collection("social_spaces").document(space.id).update(
+                mapOf(
+                    "mutedUids" to FieldValue.arrayUnion(targetUid),
+                    "memberNames" to updatedNames,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                ),
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unmuteMemberInSpace(space: SocialSpace, targetUid: String): Result<Unit> {
+        val path = "social_spaces/${space.id}"
+        return try {
+            requireUserId()
+            db.collection("social_spaces").document(space.id).update(
+                mapOf(
+                    "mutedUids" to FieldValue.arrayRemove(targetUid),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ),
             ).await()

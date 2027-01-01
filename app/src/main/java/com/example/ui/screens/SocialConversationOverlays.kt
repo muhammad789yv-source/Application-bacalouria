@@ -173,6 +173,11 @@ fun SocialSpaceChatOverlay(
     onRespondFriendRequest: (requestId: String, accept: Boolean) -> Unit = { _, _ -> },
     onRemoveFriendship: (requestId: String) -> Unit = {},
     onUnblockUser: (uid: String, name: String) -> Unit = { _, _ -> },
+    onMuteMember: (uid: String, name: String) -> Unit = { _, _ -> },
+    onUnmuteMember: (uid: String, name: String) -> Unit = { _, _ -> },
+    onLockAccountGlobally: ((uid: String, name: String, lock: Boolean) -> Unit)? = null,
+    onOpenInviteCode: (String) -> Unit = {},
+    onOpenGlobalSpamBot: () -> Unit = {},
 ) {
     Dialog(
         onDismissRequest = onBack,
@@ -210,6 +215,7 @@ fun SocialSpaceChatOverlay(
         val isSpaceAdmin = space.isSpaceAdmin(currentUserId)
         val canManage = space.isOwner(currentUserId) || isAppAdmin
         val isBanned = space.isBanned(currentUserId) && !isAppAdmin
+        val isMuted = space.isMuted(currentUserId) && !isAppAdmin && !isSpaceAdmin
         val isExpired = space.isSubscriptionExpired()
         val canPost = space.canPost(currentUserId, isAppAdmin)
         val headerStart = when {
@@ -686,6 +692,40 @@ fun SocialSpaceChatOverlay(
                                                 }
                                             } else if (msg.text.isNotBlank()) {
                                                 Text(text = msg.text, style = MaterialTheme.typography.bodyMedium, color = onBubbleColor)
+                                                val embeddedInviteCode = remember(msg.text) { SocialConstants.findInviteCodeInText(msg.text) }
+                                                if (!embeddedInviteCode.isNullOrBlank()) {
+                                                    Surface(
+                                                        onClick = { onOpenInviteCode(embeddedInviteCode) },
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = if (isMine && !space.isChannel) Color.White.copy(alpha = 0.22f) else headerStart.copy(alpha = 0.14f),
+                                                        border = BorderStroke(
+                                                            1.dp,
+                                                            if (isMine && !space.isChannel) Color.White.copy(alpha = 0.65f) else headerStart.copy(alpha = 0.45f),
+                                                        ),
+                                                        modifier = Modifier
+                                                            .padding(top = 4.dp)
+                                                            .testTag("space_invite_chip_$embeddedInviteCode"),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Filled.Groups,
+                                                                contentDescription = null,
+                                                                tint = if (isMine && !space.isChannel) Color.White else headerStart,
+                                                                modifier = Modifier.size(16.dp),
+                                                            )
+                                                            Text(
+                                                                text = "انضمام للجروب / القناة ($embeddedInviteCode)",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isMine && !space.isChannel) Color.White else headerStart,
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
 
                                             // Emoji reaction picker bar
@@ -803,12 +843,40 @@ fun SocialSpaceChatOverlay(
             // Composer / Follow / Banned / Suspended / Read-only footer
             when {
                 isBanned -> Surface(color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f), modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "تم حظرك من هذه المساحة بواسطة الإدارة.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(14.dp),
-                    )
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "تم حظرك من هذه المساحة بواسطة الإدارة.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onOpenGlobalSpamBot) {
+                            Text("تقديم طلب لبوت سبام", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                isMuted -> Surface(color = Color(0xFFD97706).copy(alpha = 0.14f), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, tint = Color(0xFFB45309), modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "تم قفل الإرسال عن حسابك داخل هذا الجروب بواسطة الإدارة.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF92400E),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onOpenGlobalSpamBot) {
+                            Text("بوت سبام", fontWeight = FontWeight.Bold, color = Color(0xFFB45309))
+                        }
+                    }
                 }
                 !isMember -> Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
                     Button(
@@ -943,6 +1011,8 @@ fun SocialSpaceChatOverlay(
                 onKickMember = onKickMember,
                 onBanMember = onBanMember,
                 onUnbanMember = onUnbanMember,
+                onMuteMember = onMuteMember,
+                onUnmuteMember = onUnmuteMember,
                 onMessageMember = { uid, name, track ->
                     showInfoSheet = false
                     val roleLbl = when {
@@ -1084,6 +1154,33 @@ fun SocialSpaceChatOverlay(
                     if (block) onBlockUser(member.userId, name, track) else onUnblockUser(member.userId, name)
                 },
                 onReport = { reportingMember = member },
+                isSpaceModerationEnabled = (canManage || isSpaceAdmin) && !space.isOwner(member.userId),
+                isMemberMutedInSpace = space.isMuted(member.userId),
+                isMemberBannedInSpace = space.isBanned(member.userId),
+                isOwnerTarget = space.isOwner(member.userId),
+                onToggleMuteInSpace = if ((canManage || isSpaceAdmin) && !space.isOwner(member.userId)) {
+                    {
+                        val dir = directoryByUid[member.userId]
+                        val name = dir?.displayName?.ifBlank { member.displayName } ?: member.displayName
+                        if (space.isMuted(member.userId)) onUnmuteMember(member.userId, name)
+                        else onMuteMember(member.userId, name)
+                    }
+                } else null,
+                onToggleBanInSpace = if ((canManage || isSpaceAdmin) && !space.isOwner(member.userId)) {
+                    {
+                        val dir = directoryByUid[member.userId]
+                        val name = dir?.displayName?.ifBlank { member.displayName } ?: member.displayName
+                        if (space.isBanned(member.userId)) onUnbanMember(member.userId)
+                        else onBanMember(member.userId, name)
+                    }
+                } else null,
+                onLockAccountGlobally = onLockAccountGlobally?.let { cb ->
+                    { lock ->
+                        val dir = directoryByUid[member.userId]
+                        val name = dir?.displayName?.ifBlank { member.displayName } ?: member.displayName
+                        cb(member.userId, name, lock)
+                    }
+                },
             )
         }
 

@@ -195,17 +195,19 @@ object SocialConstants {
         }
     }
 
+    private val INVITE_LINK_REGEX = Regex("(?:join/|code=)([A-Za-z0-9]{5,16})", RegexOption.IGNORE_CASE)
+    private val INVITE_ARABIC_CODE_REGEX = Regex("(?:كود الدعوة|كود الانضمام|الكود)\\s*[:：]?\\s*([A-Za-z0-9]{5,16})", RegexOption.IGNORE_CASE)
+
     fun extractInviteCode(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
-        val afterJoin = when {
-            trimmed.contains("/join/", ignoreCase = true) ->
-                trimmed.substringAfterLast("/join/", "")
-            trimmed.contains("code=", ignoreCase = true) ->
-                trimmed.substringAfter("code=", "")
-            else -> trimmed
-        }
-        return afterJoin
+        INVITE_LINK_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it.uppercase() }
+        INVITE_ARABIC_CODE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.let { return it.uppercase() }
+        val firstToken = trimmed
+            .lineSequence()
+            .firstOrNull { it.isNotBlank() }
+            .orEmpty()
+            .trim()
             .substringBefore('?')
             .substringBefore('#')
             .substringBefore('/')
@@ -213,6 +215,19 @@ object SocialConstants {
             .uppercase()
             .filter { it in 'A'..'Z' || it in '0'..'9' }
             .take(16)
+        return firstToken
+    }
+
+    /** Detects a baccalaureate invite link or code inside a chat message so users can tap to join directly. */
+    fun findInviteCodeInText(text: String): String? {
+        if (text.isBlank()) return null
+        INVITE_LINK_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { code ->
+            if (code.length in 5..16) return code.uppercase()
+        }
+        INVITE_ARABIC_CODE_REGEX.find(text)?.groupValues?.getOrNull(1)?.let { code ->
+            if (code.length in 5..16) return code.uppercase()
+        }
+        return null
     }
 
     fun normalizeFriendCode(raw: String): String {
@@ -421,6 +436,7 @@ data class SocialSpace(
     val adminUids: List<String> = emptyList(),
     val memberUids: List<String> = emptyList(),
     val bannedUids: List<String> = emptyList(),
+    val mutedUids: List<String> = emptyList(),
     val memberNames: Map<String, String> = emptyMap(),
     val memberCount: Long = 1L,
     val lastMessageText: String = "",
@@ -435,6 +451,7 @@ data class SocialSpace(
     fun isSpaceAdmin(uid: String): Boolean = ownerId == uid || uid in adminUids
     fun isMember(uid: String): Boolean = ownerId == uid || uid in memberUids
     fun isBanned(uid: String): Boolean = uid in bannedUids
+    fun isMuted(uid: String): Boolean = uid in mutedUids
     fun isVerifiedActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         verified && !expiredSubscription && (verifiedUntilMs == 0L || verifiedUntilMs > nowMs)
     fun isSubscriptionExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
@@ -445,7 +462,7 @@ data class SocialSpace(
         memberNames[uid]?.takeIf { it.isNotBlank() }
             ?: if (uid == ownerId) ownerName.ifBlank { "المالك" } else "عضو (${uid.take(5)})"
     fun canPost(uid: String, isAppAdmin: Boolean, nowMs: Long = System.currentTimeMillis()): Boolean =
-        isAppAdmin || (!suspended && !isSubscriptionExpired(nowMs) && !isBanned(uid) && (isSpaceAdmin(uid) || (!onlyAdminsPost && isMember(uid))))
+        isAppAdmin || (!suspended && !isSubscriptionExpired(nowMs) && !isBanned(uid) && (isSpaceAdmin(uid) || (!isMuted(uid) && !onlyAdminsPost && isMember(uid))))
 }
 
 @Keep

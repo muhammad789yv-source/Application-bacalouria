@@ -181,6 +181,9 @@ class ExamRepository(private val db: FirebaseFirestore) {
                         passingPercent = (doc.getLong("passingPercent") ?: 50L).toInt(),
                         allowRetake = doc.getBoolean("allowRetake") ?: true,
                         maxAttempts = (doc.getLong("maxAttempts") ?: 0L).toInt().coerceIn(0, 100),
+                        shuffleQuestions = doc.getBoolean("shuffleQuestions") ?: false,
+                        shuffleOptions = doc.getBoolean("shuffleOptions") ?: false,
+                        showAnswersAfterSubmit = doc.getBoolean("showAnswersAfterSubmit") ?: true,
                         published = doc.getBoolean("published") ?: true,
                         isClosed = doc.getBoolean("isClosed") ?: false,
                         accessCode = doc.getString("accessCode").orEmpty(),
@@ -278,6 +281,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
                             gradingStatus = doc.getString("gradingStatus").orEmpty().ifBlank { ExamGradingStatus.AUTO_GRADED.key },
                             overallFeedback = doc.getString("overallFeedback").orEmpty(),
                             elapsedSeconds = (doc.getLong("elapsedSeconds") ?: 0L).toInt(),
+                            leaveCount = (doc.getLong("leaveCount") ?: 0L).toInt().coerceIn(0, 999),
                             submittedAt = doc.getTimestamp("submittedAt"),
                             gradedAt = doc.getTimestamp("gradedAt"),
                         )
@@ -300,6 +304,9 @@ class ExamRepository(private val db: FirebaseFirestore) {
         passingPercent: Int,
         allowRetake: Boolean,
         maxAttempts: Int = if (allowRetake) 0 else 1,
+        shuffleQuestions: Boolean = false,
+        shuffleOptions: Boolean = false,
+        showAnswersAfterSubmit: Boolean = true,
         published: Boolean,
         isClosed: Boolean = false,
         accessCode: String = "",
@@ -340,6 +347,9 @@ class ExamRepository(private val db: FirebaseFirestore) {
                     "passingPercent" to passingPercent.coerceIn(1, 100),
                     "allowRetake" to allowRetake,
                     "maxAttempts" to maxAttempts.coerceIn(0, 100),
+                    "shuffleQuestions" to shuffleQuestions,
+                    "shuffleOptions" to shuffleOptions,
+                    "showAnswersAfterSubmit" to showAnswersAfterSubmit,
                     "published" to published,
                     "isClosed" to isClosed,
                     "accessCode" to cleanCode,
@@ -368,6 +378,9 @@ class ExamRepository(private val db: FirebaseFirestore) {
                     "passingPercent" to passingPercent.coerceIn(1, 100),
                     "allowRetake" to allowRetake,
                     "maxAttempts" to maxAttempts.coerceIn(0, 100),
+                    "shuffleQuestions" to shuffleQuestions,
+                    "shuffleOptions" to shuffleOptions,
+                    "showAnswersAfterSubmit" to showAnswersAfterSubmit,
                     "published" to published,
                     "isClosed" to isClosed,
                     "accessCode" to cleanCode,
@@ -470,6 +483,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
         elapsedSeconds: Int,
         preGradedAiEssays: Map<String, EssayGrade> = emptyMap(),
         essayImages: Map<String, String> = emptyMap(),
+        leaveCount: Int = 0,
         isAdmin: Boolean = false,
     ): Result<StudentExamResult> = try {
         val uid = requireUid()
@@ -613,6 +627,7 @@ class ExamRepository(private val db: FirebaseFirestore) {
             "gradingStatus" to status,
             "overallFeedback" to "",
             "elapsedSeconds" to elapsedSeconds.coerceIn(0, 86400),
+            "leaveCount" to leaveCount.coerceIn(0, 999),
             "submittedAt" to FieldValue.serverTimestamp(),
         )
 
