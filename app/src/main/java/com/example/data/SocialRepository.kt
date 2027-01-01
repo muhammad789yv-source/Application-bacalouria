@@ -580,17 +580,50 @@ class SocialRepository(
         )
     }
 
+    private suspend fun checkCanDirectMessage(
+        senderUid: String,
+        targetUid: String,
+        isAdmin: Boolean,
+    ): Result<Unit> {
+        if (isAdmin || targetUid.isBlank() || targetUid == senderUid) return Result.success(Unit)
+        return try {
+            val targetDir = db.collection("user_directory").document(targetUid).get().await()
+            val allowsDm = targetDir.getBoolean("allowDirectMessages") ?: true
+            if (allowsDm) return Result.success(Unit)
+            val pairId = SocialConstants.deterministicPairId(senderUid, targetUid)
+            val reqSnap = db.collection("friend_requests").document(pairId).get().await()
+            val areFriends = reqSnap.exists() && reqSnap.getString("status") == SocialConstants.REQ_ACCEPTED
+            if (areFriends) {
+                Result.success(Unit)
+            } else {
+                Result.failure(
+                    IllegalStateException("هذا الحساب خاص ولا يستقبل رسائل إلا من الأصدقاء — أرسل طلب صداقة أولاً."),
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Let Firestore security rules be the final authoritative check if lookup fails transiently
+            Result.success(Unit)
+        }
+    }
+
     suspend fun openOrCreateDirectChat(
         myName: String,
         myTrack: String,
         otherUserId: String,
         otherName: String,
         otherTrack: String,
+        isAdmin: Boolean = false,
     ): Result<DirectChat> {
         var path = "direct_chats"
         return try {
             val uid = requireUserId()
             require(otherUserId.isNotBlank() && otherUserId != uid) { "اختر طالباً آخر لبدء المحادثة." }
+            val privacyCheck = checkCanDirectMessage(uid, otherUserId, isAdmin)
+            if (privacyCheck.isFailure) {
+                return Result.failure(privacyCheck.exceptionOrNull()!!)
+            }
             val chatId = SocialConstants.directChatId(uid, otherUserId)
             val ref = db.collection("direct_chats").document(chatId)
             path = ref.path
@@ -668,10 +701,16 @@ class SocialRepository(
         senderVerified: Boolean = false,
         senderEmoji: String = "",
         senderTheme: String = "",
+        isAdmin: Boolean = false,
     ): Result<Unit> {
         var path = "direct_chats/${chat.id}/messages"
         return try {
             val uid = requireUserId()
+            val otherUid = chat.otherUserId(uid)
+            val privacyCheck = checkCanDirectMessage(uid, otherUid, isAdmin)
+            if (privacyCheck.isFailure) {
+                return Result.failure(privacyCheck.exceptionOrNull()!!)
+            }
             val effectiveText = mediaPreviewText(text, attachment)
             require(effectiveText.isNotEmpty()) { "اكتب رسالتك أو أرفق ملفاً أولاً." }
             val msgRef = db.collection("direct_chats").document(chat.id)
@@ -735,10 +774,34 @@ class SocialRepository(
     suspend fun deleteDirectMessage(chatId: String, messageId: String): Result<Unit> {
         val path = "direct_chats/$chatId/messages/$messageId"
         return try {
-            requireUserId()
+            val uid = requireUserId()
             db.collection("direct_chats").document(chatId)
                 .collection("messages").document(messageId)
                 .delete().await()
+            runCatching {
+                val chatRef = db.collection("direct_chats").document(chatId)
+                val chatSnap = chatRef.get().await()
+                if (chatSnap.exists() && chatSnap.getString("lastMessageSenderId") == uid) {
+                    val remaining = chatRef.collection("messages")
+                        .whereArrayContains("participantUids", uid)
+                        .limit(50L)
+                        .get()
+                        .await()
+                        .toObjects(DirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .maxByOrNull { it.createdAt ?: Timestamp(0, 0) }
+                    val nextText = remaining?.text?.take(200) ?: ""
+                    val nextSender = remaining?.senderId?.takeIf { it.isNotBlank() } ?: uid
+                    val nextTime = remaining?.createdAt ?: FieldValue.serverTimestamp()
+                    chatRef.update(
+                        mapOf(
+                            "lastMessageText" to nextText,
+                            "lastMessageSenderId" to nextSender,
+                            "lastMessageAt" to nextTime,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

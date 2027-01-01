@@ -77,6 +77,22 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/user_blocks/$(ownerUid)/blocked/$(candidateUid));
     }
 
+    function friendPairId(uidA, uidB) {
+      return uidA <= uidB ? uidA + '_' + uidB : uidB + '_' + uidA;
+    }
+
+    function areFriends(uidA, uidB) {
+      return exists(/databases/$(database)/documents/friend_requests/$(friendPairId(uidA, uidB))) &&
+        get(/databases/$(database)/documents/friend_requests/$(friendPairId(uidA, uidB))).data.status == 'ACCEPTED';
+    }
+
+    function acceptsDirectMessagesFrom(senderUid, targetUid) {
+      return isAdmin() ||
+        !exists(/databases/$(database)/documents/user_directory/$(targetUid)) ||
+        get(/databases/$(database)/documents/user_directory/$(targetUid)).data.get('allowDirectMessages', true) == true ||
+        areFriends(senderUid, targetUid);
+    }
+
     // --- Validation Helpers ---
     function isValidLastWatched(lw) {
       return lw is map &&
@@ -2230,6 +2246,10 @@ service cloud.firestore {
         request.auth.uid in incoming().participantUids &&
         !isBlockedByUser(incoming().participantUids[0], incoming().participantUids[1]) &&
         !isBlockedByUser(incoming().participantUids[1], incoming().participantUids[0]) &&
+        acceptsDirectMessagesFrom(
+          request.auth.uid,
+          incoming().participantUids[0] == request.auth.uid ? incoming().participantUids[1] : incoming().participantUids[0]
+        ) &&
         incoming().participantNames is map && incoming().participantTracks is map &&
         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
@@ -2239,7 +2259,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageSenderId', 'lastMessageAt', 'updatedAt']) &&
         incoming().lastMessageText is string && incoming().lastMessageText.size() <= 200 &&
-        incoming().lastMessageSenderId == request.auth.uid &&
+        (incoming().lastMessageSenderId == request.auth.uid ||
+          (existing().lastMessageSenderId == request.auth.uid &&
+            incoming().lastMessageSenderId in existing().participantUids)) &&
         incoming().lastMessageAt is timestamp && incoming().lastMessageAt <= request.time &&
         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
       allow delete: if isAdmin() && isValidId(chatId);
@@ -2256,6 +2278,10 @@ service cloud.firestore {
           incoming().participantUids == get(/databases/$(database)/documents/direct_chats/$(chatId)).data.participantUids &&
           !isBlockedByUser(incoming().participantUids[0], incoming().participantUids[1]) &&
           !isBlockedByUser(incoming().participantUids[1], incoming().participantUids[0]) &&
+          acceptsDirectMessagesFrom(
+            request.auth.uid,
+            incoming().participantUids[0] == request.auth.uid ? incoming().participantUids[1] : incoming().participantUids[0]
+          ) &&
           incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
           incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1200 &&
           isValidMediaAttachment(incoming()) &&

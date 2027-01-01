@@ -3,8 +3,10 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +44,9 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Poll
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Share
@@ -51,6 +55,7 @@ import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -63,6 +68,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -87,7 +94,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.DirectChat
 import com.example.data.DirectMessage
+import com.example.data.DirectoryUser
 import com.example.data.FileBlobRepository
+import com.example.data.FriendRequest
 import com.example.data.MediaAttachment
 import com.example.data.PremiumThemePreset
 import com.example.data.SocialConstants
@@ -113,6 +122,7 @@ private val SentBubbleColor = Color(0xFF008F80)
 private val ChannelHeaderStart = Color(0xFF4338CA)
 private val ChannelHeaderEnd = Color(0xFF7C3AED)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DirectChatOverlay(
     chat: DirectChat,
@@ -131,6 +141,10 @@ fun DirectChatOverlay(
     onBlockToggle: (block: Boolean, uid: String, name: String, track: String) -> Unit,
     onReportUser: (uid: String, name: String, reason: String) -> Unit,
     onNotify: (String) -> Unit,
+    otherDirectoryUser: DirectoryUser? = null,
+    friendRequest: FriendRequest? = null,
+    onSendFriendRequest: (uid: String, name: String, track: String) -> Unit = { _, _, _ -> },
+    onRespondFriendRequest: (requestId: String, accept: Boolean) -> Unit = { _, _ -> },
 ) {
     Dialog(
         onDismissRequest = onBack,
@@ -144,13 +158,18 @@ fun DirectChatOverlay(
         DisposableEffect(Unit) { onDispose { audioPlayer.stop { playingAudioKey = null } } }
 
         val otherUid = chat.otherUserId(currentUserId)
-        val otherName = chat.otherName(currentUserId)
-        val otherTrack = chat.otherTrack(currentUserId)
+        val otherName = otherDirectoryUser?.displayName?.ifBlank { chat.otherName(currentUserId) } ?: chat.otherName(currentUserId)
+        val otherTrack = otherDirectoryUser?.studentTrack?.ifBlank { chat.otherTrack(currentUserId) } ?: chat.otherTrack(currentUserId)
+        val isFriend = friendRequest?.isAccepted == true
+        val isIncomingPending = friendRequest?.isPending == true && friendRequest.toUserId == currentUserId
+        val isOutgoingPending = friendRequest?.isPending == true && friendRequest.fromUserId == currentUserId
+        val isPrivacyLocked = !isAppAdmin && !isOtherBlocked && otherDirectoryUser?.allowDirectMessages == false && !isFriend
         var draft by remember { mutableStateOf("") }
         var pendingAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
         var replyTarget by remember { mutableStateOf<DirectMessage?>(null) }
         var headerMenuOpen by remember { mutableStateOf(false) }
         var editingMessage by remember { mutableStateOf<DirectMessage?>(null) }
+        var pendingDeleteMsg by remember { mutableStateOf<DirectMessage?>(null) }
         var showReportUser by remember { mutableStateOf(false) }
         val messages = (messagesState as? UiState.Success)?.data.orEmpty()
         val listState = rememberLazyListState()
@@ -180,11 +199,32 @@ fun DirectChatOverlay(
                 }
                 AuthorAvatarCircle(name = otherName, size = 40.dp)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(otherName, style = MaterialTheme.typography.titleMedium, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    PremiumNameRow(
+                        name = otherName,
+                        isOwner = otherDirectoryUser?.isOwnerAccount == true,
+                        isVerified = otherDirectoryUser?.isVerifiedActive() == true,
+                        statusEmoji = otherDirectoryUser?.effectiveStatusEmoji.orEmpty(),
+                        textColor = Color.White,
+                        badgeSize = 15.dp,
+                    )
                     Text(
-                        if (isOtherBlocked) "محظور • محادثة خاصة" else "محادثة خاصة • $otherTrack",
+                        buildString {
+                            when {
+                                isOtherBlocked -> append("محظور")
+                                isPrivacyLocked -> append("حساب خاص 🔒")
+                                isFriend -> append("صديق ✓")
+                                else -> append("محادثة خاصة")
+                            }
+                            if (!otherDirectoryUser?.username.isNullOrBlank()) {
+                                append(" • @${otherDirectoryUser?.username}")
+                            } else {
+                                append(" • $otherTrack")
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Box {
@@ -261,7 +301,12 @@ fun DirectChatOverlay(
                                             !isMine -> BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
                                             else -> null
                                         },
-                                        modifier = Modifier.widthIn(max = 312.dp),
+                                        modifier = Modifier
+                                            .widthIn(max = 312.dp)
+                                            .combinedClickable(
+                                                onClick = {},
+                                                onLongClick = { menuOpen = true },
+                                            ),
                                     ) {
                                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             if (dmVerified) {
@@ -316,9 +361,12 @@ fun DirectChatOverlay(
                                                 Box {
                                                     Icon(
                                                         Icons.Filled.MoreVert,
-                                                        contentDescription = "خيارات",
+                                                        contentDescription = "خيارات الرسالة",
                                                         tint = if (isMine) Color.White.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(16.dp).clickable { menuOpen = true },
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .size(18.dp)
+                                                            .clickable { menuOpen = true },
                                                     )
                                                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                                         if (!isOtherBlocked) {
@@ -358,9 +406,9 @@ fun DirectChatOverlay(
                                                         }
                                                         if (isMine || isAppAdmin) {
                                                             DropdownMenuItem(
-                                                                text = { Text("حذف", color = MaterialTheme.colorScheme.error) },
+                                                                text = { Text("حذف الرسالة", color = MaterialTheme.colorScheme.error) },
                                                                 leadingIcon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                                                onClick = { menuOpen = false; onDelete(msg.id) },
+                                                                onClick = { menuOpen = false; pendingDeleteMsg = msg },
                                                             )
                                                         }
                                                     }
@@ -393,7 +441,7 @@ fun DirectChatOverlay(
                 }
             }
 
-            // Composer or Blocked banner
+            // Composer or Blocked / Private-Account Lock banner
             if (isOtherBlocked) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f), modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -404,6 +452,62 @@ fun DirectChatOverlay(
                         Text("قمت بحظر $otherName. ألغِ الحظر للمراسلة.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                         Button(onClick = { onBlockToggle(false, otherUid, otherName, otherTrack) }) {
                             Text("فك الحظر")
+                        }
+                    }
+                }
+            } else if (isPrivacyLocked) {
+                Surface(
+                    color = Color(0xFFD97706).copy(alpha = 0.12f),
+                    modifier = Modifier.fillMaxWidth().testTag("dm_privacy_locked_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "حساب $otherName خاص — لا يستقبل رسائل إلا من الأصدقاء.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF92400E),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        when {
+                            isIncomingPending -> Button(
+                                onClick = { friendRequest?.id?.let { onRespondFriendRequest(it, true) } },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp),
+                            ) {
+                                Text("قبول طلب الصداقة وفتح المحادثة", fontWeight = FontWeight.Bold)
+                            }
+                            isOutgoingPending -> Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "تم إرسال طلب الصداقة — ستتمكن من المراسلة فور قبوله.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                            else -> Button(
+                                onClick = { onSendFriendRequest(otherUid, otherName, otherTrack) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dm_send_friend_request_button"),
+                            ) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("إرسال طلب صداقة للمراسلة", fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -481,6 +585,27 @@ fun DirectChatOverlay(
             )
         }
 
+        pendingDeleteMsg?.let { target ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteMsg = null },
+                title = { Text("حذف الرسالة؟", fontWeight = FontWeight.Bold) },
+                text = { Text("سيتم حذف هذه الرسالة نهائياً من المحادثة.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDelete(target.id)
+                            pendingDeleteMsg = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("dm_confirm_delete_message_button"),
+                    ) { Text("حذف نهائياً") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteMsg = null }) { Text("إلغاء") }
+                },
+            )
+        }
+
         if (showReportUser) {
             SocialReportDialog(
                 title = "إبلاغ عن $otherName",
@@ -494,6 +619,7 @@ fun DirectChatOverlay(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SocialSpaceChatOverlay(
     space: SocialSpace,
@@ -536,6 +662,13 @@ fun SocialSpaceChatOverlay(
     onResolveSpamBotAppeal: (appeal: SpamBotAppeal, approve: Boolean) -> Unit = { _, _ -> },
     onRestoreAllBanned: () -> Unit = {},
     onRequestVerification: () -> Unit = {},
+    directoryUsers: List<DirectoryUser> = emptyList(),
+    friendRequests: List<FriendRequest> = emptyList(),
+    blockedUidSet: Set<String> = emptySet(),
+    onSendFriendRequest: (uid: String, name: String, track: String) -> Unit = { _, _, _ -> },
+    onRespondFriendRequest: (requestId: String, accept: Boolean) -> Unit = { _, _ -> },
+    onRemoveFriendship: (requestId: String) -> Unit = {},
+    onUnblockUser: (uid: String, name: String) -> Unit = { _, _ -> },
 ) {
     Dialog(
         onDismissRequest = onBack,
@@ -548,14 +681,22 @@ fun SocialSpaceChatOverlay(
         var playingAudioKey by remember { mutableStateOf<String?>(null) }
         DisposableEffect(Unit) { onDispose { audioPlayer.stop { playingAudioKey = null } } }
 
+        val directoryByUid = remember(directoryUsers) { directoryUsers.associateBy { it.userId } }
+        val requestsByOtherUid = remember(friendRequests, currentUserId) {
+            friendRequests.associateBy { it.otherUserId(currentUserId) }
+        }
+
         var draft by remember { mutableStateOf("") }
         var pendingAttachment by remember { mutableStateOf<MediaAttachment?>(null) }
         var replyTarget by remember { mutableStateOf<SpaceMessage?>(null) }
         var showInfoSheet by remember { mutableStateOf(false) }
         var showPollDialog by remember { mutableStateOf(false) }
         var editingMessage by remember { mutableStateOf<SpaceMessage?>(null) }
+        var pendingDeleteMsg by remember { mutableStateOf<SpaceMessage?>(null) }
+        var selectedMemberTarget by remember { mutableStateOf<MemberProfileTarget?>(null) }
         var reportingSpace by remember { mutableStateOf(false) }
         var reportingMessage by remember { mutableStateOf<SpaceMessage?>(null) }
+        var reportingMember by remember { mutableStateOf<MemberProfileTarget?>(null) }
         var showSpamBotDialog by remember { mutableStateOf(false) }
         var slowRemainingSec by remember { mutableLongStateOf(0L) }
 
@@ -803,7 +944,12 @@ fun SocialSpaceChatOverlay(
                                         color = bubbleColor,
                                         shadowElevation = if (isBot) 4.dp else if (isOwnerOrVerified) 3.dp else 2.dp,
                                         border = bubbleBorder,
-                                        modifier = Modifier.widthIn(max = if (space.isChannel || isBot) 365.dp else 284.dp),
+                                        modifier = Modifier
+                                            .widthIn(max = if (space.isChannel || isBot) 365.dp else 284.dp)
+                                            .combinedClickable(
+                                                onClick = {},
+                                                onLongClick = { menuOpen = true },
+                                            ),
                                     ) {
                                         val onBubbleColor = if (isMine && !space.isChannel && !isBot) Color.White else MaterialTheme.colorScheme.onSurface
                                         val subtleColor = if (isMine && !space.isChannel && !isBot) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
@@ -821,15 +967,46 @@ fun SocialSpaceChatOverlay(
                                                         color = Color(0xFF0284C7),
                                                     )
                                                 } else {
-                                                    PremiumNameRow(
-                                                        name = if (isMine) "أنت" else msg.senderName,
-                                                        isOwner = msg.isOwnerMessage,
-                                                        isVerified = msg.senderVerified,
-                                                        statusEmoji = msg.senderEmoji,
-                                                        textColor = if (isMine && !space.isChannel) Color.White else if (msg.isOwnerMessage) Color(0xFFD97706) else headerStart,
-                                                        badgeSize = 15.dp,
-                                                        modifier = Modifier.weight(1f, fill = false),
-                                                    )
+                                                    val openSenderProfile: () -> Unit = {
+                                                        if (!isMine && msg.senderId.isNotBlank()) {
+                                                            val roleLbl = when {
+                                                                space.isOwner(msg.senderId) -> "مالك ${if (space.isChannel) "القناة" else "الجروب"}"
+                                                                msg.senderId in space.adminUids -> "مشرف"
+                                                                else -> "عضو"
+                                                            }
+                                                            selectedMemberTarget = MemberProfileTarget(
+                                                                userId = msg.senderId,
+                                                                displayName = msg.senderName,
+                                                                studentTrack = msg.senderTrack,
+                                                                spaceRoleLabel = roleLbl,
+                                                                isVerified = msg.senderVerified,
+                                                                isOwnerAccount = msg.isOwnerMessage,
+                                                                statusEmoji = msg.senderEmoji,
+                                                                premiumTheme = msg.senderTheme,
+                                                            )
+                                                        }
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .weight(1f, fill = false)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .clickable(enabled = !isMine && msg.senderId.isNotBlank(), onClick = openSenderProfile)
+                                                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        if (!isMine && !space.isChannel) {
+                                                            AuthorAvatarCircle(name = msg.senderName, size = 22.dp)
+                                                        }
+                                                        PremiumNameRow(
+                                                            name = if (isMine) "أنت" else msg.senderName,
+                                                            isOwner = msg.isOwnerMessage,
+                                                            isVerified = msg.senderVerified,
+                                                            statusEmoji = msg.senderEmoji,
+                                                            textColor = if (isMine && !space.isChannel) Color.White else if (msg.isOwnerMessage) Color(0xFFD97706) else headerStart,
+                                                            badgeSize = 15.dp,
+                                                        )
+                                                    }
                                                 }
                                                 if (msg.pinned) {
                                                     Icon(Icons.Filled.PushPin, contentDescription = "مثبتة", tint = if (isMine && !space.isChannel && !isBot) Color.White else headerStart, modifier = Modifier.size(13.dp))
@@ -838,9 +1015,12 @@ fun SocialSpaceChatOverlay(
                                                 Box {
                                                     Icon(
                                                         Icons.Filled.MoreVert,
-                                                        contentDescription = "خيارات",
+                                                        contentDescription = "خيارات الرسالة",
                                                         tint = subtleColor,
-                                                        modifier = Modifier.size(16.dp).clickable { menuOpen = true },
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .size(18.dp)
+                                                            .clickable { menuOpen = true },
                                                     )
                                                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                                         if (canPost) {
@@ -876,12 +1056,26 @@ fun SocialSpaceChatOverlay(
                                                                 context.startActivity(Intent.createChooser(intent, "مشاركة الرسالة"))
                                                             },
                                                         )
-                                                        if (!isMine) {
+                                                        if (!isMine && !isBot && msg.senderId.isNotBlank()) {
                                                             DropdownMenuItem(
-                                                                text = { Text("مراسلة خاصة") },
+                                                                text = { Text("عرض الحساب والمراسلة") },
                                                                 onClick = {
                                                                     menuOpen = false
-                                                                    onAddFriendOrMessage(msg.senderId, msg.senderName, msg.senderTrack)
+                                                                    val roleLbl = when {
+                                                                        space.isOwner(msg.senderId) -> "مالك ${if (space.isChannel) "القناة" else "الجروب"}"
+                                                                        msg.senderId in space.adminUids -> "مشرف"
+                                                                        else -> "عضو"
+                                                                    }
+                                                                    selectedMemberTarget = MemberProfileTarget(
+                                                                        userId = msg.senderId,
+                                                                        displayName = msg.senderName,
+                                                                        studentTrack = msg.senderTrack,
+                                                                        spaceRoleLabel = roleLbl,
+                                                                        isVerified = msg.senderVerified,
+                                                                        isOwnerAccount = msg.isOwnerMessage,
+                                                                        statusEmoji = msg.senderEmoji,
+                                                                        premiumTheme = msg.senderTheme,
+                                                                    )
                                                                 },
                                                             )
                                                             DropdownMenuItem(
@@ -917,9 +1111,9 @@ fun SocialSpaceChatOverlay(
                                                         }
                                                         if (isMine || canManage || isSpaceAdmin) {
                                                             DropdownMenuItem(
-                                                                text = { Text("حذف", color = MaterialTheme.colorScheme.error) },
+                                                                text = { Text("حذف الرسالة", color = MaterialTheme.colorScheme.error) },
                                                                 leadingIcon = { Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                                                                onClick = { menuOpen = false; onDeleteMessage(msg.id) },
+                                                                onClick = { menuOpen = false; pendingDeleteMsg = msg },
                                                             )
                                                         }
                                                     }
@@ -1247,7 +1441,17 @@ fun SocialSpaceChatOverlay(
                 onUnbanMember = onUnbanMember,
                 onMessageMember = { uid, name, track ->
                     showInfoSheet = false
-                    onAddFriendOrMessage(uid, name, track)
+                    val roleLbl = when {
+                        space.isOwner(uid) -> "مالك ${if (space.isChannel) "القناة" else "الجروب"}"
+                        uid in space.adminUids -> "مشرف"
+                        else -> "عضو"
+                    }
+                    selectedMemberTarget = MemberProfileTarget(
+                        userId = uid,
+                        displayName = name,
+                        studentTrack = track,
+                        spaceRoleLabel = roleLbl,
+                    )
                 },
                 onToggleSuspended = { suspended ->
                     onToggleSuspended(suspended)
@@ -1318,6 +1522,75 @@ fun SocialSpaceChatOverlay(
                 },
                 onUnbanMember = onUnbanMember,
                 onCheckSpamText = SocialConstants::analyzeSpamMessage,
+            )
+        }
+
+        pendingDeleteMsg?.let { target ->
+            AlertDialog(
+                onDismissRequest = { pendingDeleteMsg = null },
+                title = { Text("حذف الرسالة؟", fontWeight = FontWeight.Bold) },
+                text = { Text("سيتم حذف هذه الرسالة نهائياً للجميع.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDeleteMessage(target.id)
+                            pendingDeleteMsg = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("space_confirm_delete_message_button"),
+                    ) { Text("حذف نهائياً") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDeleteMsg = null }) { Text("إلغاء") }
+                },
+            )
+        }
+
+        selectedMemberTarget?.let { member ->
+            SocialMemberProfileDialog(
+                target = member,
+                directoryUser = directoryByUid[member.userId],
+                friendRequest = requestsByOtherUid[member.userId],
+                currentUserId = currentUserId,
+                isAppAdmin = isAppAdmin,
+                isBlocked = member.userId in blockedUidSet,
+                onDismiss = { selectedMemberTarget = null },
+                onStartDirectChat = {
+                    val dir = directoryByUid[member.userId]
+                    onAddFriendOrMessage(
+                        member.userId,
+                        dir?.displayName?.ifBlank { member.displayName } ?: member.displayName,
+                        dir?.studentTrack?.ifBlank { member.studentTrack } ?: member.studentTrack,
+                    )
+                },
+                onSendFriendRequest = {
+                    val dir = directoryByUid[member.userId]
+                    onSendFriendRequest(
+                        member.userId,
+                        dir?.displayName?.ifBlank { member.displayName } ?: member.displayName,
+                        dir?.studentTrack?.ifBlank { member.studentTrack } ?: member.studentTrack,
+                    )
+                },
+                onRespondFriendRequest = onRespondFriendRequest,
+                onRemoveFriendship = onRemoveFriendship,
+                onToggleBlock = { block ->
+                    val dir = directoryByUid[member.userId]
+                    val name = dir?.displayName?.ifBlank { member.displayName } ?: member.displayName
+                    val track = dir?.studentTrack?.ifBlank { member.studentTrack } ?: member.studentTrack
+                    if (block) onBlockUser(member.userId, name, track) else onUnblockUser(member.userId, name)
+                },
+                onReport = { reportingMember = member },
+            )
+        }
+
+        reportingMember?.let { member ->
+            SocialReportDialog(
+                title = "إبلاغ عن ${member.displayName}",
+                onDismiss = { reportingMember = null },
+                onSubmit = { reason ->
+                    onReport("USER", member.userId, space.id, member.userId, member.displayName, "بلاغ من داخل ${space.name}", reason)
+                    reportingMember = null
+                },
             )
         }
 

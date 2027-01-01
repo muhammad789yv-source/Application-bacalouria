@@ -631,8 +631,15 @@ fun UsernameAndPrivacyDialog(
                             Switch(checked = allowSearch, onCheckedChange = { allowSearch = it })
                         }
                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Text("استقبال الرسائل الخاصة", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Switch(checked = allowDm, onCheckedChange = { allowDm = it })
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("حساب خاص (الأصدقاء فقط)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "لا يستطيع أي شخص مراسلتك خاص إلا بعد قبول طلب الصداقة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(checked = !allowDm, onCheckedChange = { allowDm = !it })
                         }
                     }
 

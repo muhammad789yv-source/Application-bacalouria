@@ -1884,6 +1884,7 @@ fun AppRoot(
                     val myTrack = profile?.studentTrack?.ifBlank { "علمي علوم" } ?: "علمي علوم"
                     socialViewModel.claimUsername(handle, myName, myTrack, onDone)
                 },
+                onSavePrivacy = socialViewModel::updatePrivacy,
                 onSubmitVerification = { targetType, targetId, targetName, plan, method, ref, receipt, notes ->
                     val myName = profile?.displayName?.ifBlank { defaultDisplayName } ?: defaultDisplayName
                     socialViewModel.submitVerificationRequest(myName, targetType, targetId, targetName, plan, method, ref, receipt, notes)

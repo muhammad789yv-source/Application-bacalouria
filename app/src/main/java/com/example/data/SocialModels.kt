@@ -252,6 +252,7 @@ data class DirectoryUser(
     val effectiveTheme: PremiumThemePreset get() = PremiumThemePreset.fromKey(premiumTheme)
     val effectiveStatusEmoji: String
         get() = statusEmoji.ifBlank { if (isOwnerAccount) "👑" else if (verified) "⭐" else "" }
+    val isPrivateAccount: Boolean get() = !allowDirectMessages
 }
 
 @Keep

@@ -412,7 +412,14 @@ class SocialViewModel(
     ) {
         viewModelScope.launch {
             _busy.value = true
-            repository.openOrCreateDirectChat(myName, myTrack, otherUserId, otherName, otherTrack)
+            repository.openOrCreateDirectChat(
+                myName = myName,
+                myTrack = myTrack,
+                otherUserId = otherUserId,
+                otherName = otherName,
+                otherTrack = otherTrack,
+                isAdmin = _isAdminAccess.value,
+            )
                 .onSuccess { chat -> _activeDirectChat.value = chat }
                 .onFailure { onNotify(friendlyError(it)) }
             _busy.value = false
@@ -440,6 +447,7 @@ class SocialViewModel(
                 senderVerified = verified,
                 senderEmoji = emoji,
                 senderTheme = theme,
+                isAdmin = _isAdminAccess.value,
             ).onFailure { onNotify(friendlyError(it)) }
         }
     }

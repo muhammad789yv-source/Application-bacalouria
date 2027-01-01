@@ -52,6 +52,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -199,6 +200,7 @@ fun UserProfileScreen(
     paymentInstructions: String = SocialConstants.DEFAULT_PAYMENT_INFO,
     onSavePremiumStyle: (themeKey: String, statusEmoji: String) -> Unit = { _, _ -> },
     onClaimUsername: (handle: String, onDone: (Boolean, String?) -> Unit) -> Unit = { _, _ -> },
+    onSavePrivacy: (allowSearch: Boolean, allowDm: Boolean, bio: String) -> Unit = { _, _, _ -> },
     onSubmitVerification: (
         targetType: String,
         targetId: String,
@@ -847,6 +849,143 @@ fun UserProfileScreen(
                             TextButton(onClick = { showConfirmLock = false }) { Text("مراجعة") }
                         },
                     )
+                }
+            }
+
+            // Account Privacy & Friends-Only Direct Messages Card
+            item(key = "account_privacy_card") {
+                var isPrivateAccount by remember(myDirectory?.allowDirectMessages) {
+                    mutableStateOf(myDirectory?.allowDirectMessages == false)
+                }
+                var allowSearchByHandle by remember(myDirectory?.allowSearchByUsername) {
+                    mutableStateOf(myDirectory?.allowSearchByUsername ?: true)
+                }
+                var bioDraft by remember(myDirectory?.bio) {
+                    mutableStateOf(myDirectory?.bio.orEmpty())
+                }
+                val accent = if (isPrivateAccount) Color(0xFFD97706) else Color(0xFF059669)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("profile_privacy_card"),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = cardBg),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = accent.copy(alpha = 0.14f),
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPrivateAccount) Icons.Filled.Lock else Icons.Filled.LockOpen,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "خصوصية الحساب والرسائل",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (isPrivateAccount) {
+                                        "حساب خاص — الأصدقاء فقط يمكنهم مراسلتك خاص"
+                                    } else {
+                                        "حساب مفتوح — يمكن لأي طالب مراسلتك خاص"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent,
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "حساب خاص (الأصدقاء فقط)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "يمنع أي شخص من إرسال رسائل خاصة لك قبل قبول طلب الصداقة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = isPrivateAccount,
+                                onCheckedChange = { isPrivateAccount = it },
+                                modifier = Modifier.testTag("profile_private_account_switch"),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "الظهور في البحث والاقتراحات",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "السماح للطلاب بإيجادك عبر @username ومقترحات الأصدقاء",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = allowSearchByHandle,
+                                onCheckedChange = { allowSearchByHandle = it },
+                                modifier = Modifier.testTag("profile_allow_search_switch"),
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = bioDraft,
+                            onValueChange = { if (it.length <= 160) bioDraft = it },
+                            label = { Text("نبذة قصيرة تظهر عند الضغط على حسابك") },
+                            maxLines = 2,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("profile_bio_input"),
+                        )
+
+                        Button(
+                            onClick = {
+                                onSavePrivacy(allowSearchByHandle, !isPrivateAccount, bioDraft)
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("profile_save_privacy_button"),
+                        ) {
+                            Icon(Icons.Filled.PrivacyTip, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("حفظ إعدادات الخصوصية", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 

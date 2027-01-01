@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonRemove
@@ -250,6 +252,8 @@ fun SocialHubTab(
     var hubSearchQuery by remember { mutableStateOf("") }
     var adminSearchQuery by remember { mutableStateOf("") }
     var pendingDeleteSpace by remember { mutableStateOf<SocialSpace?>(null) }
+    var selectedFriendProfileTarget by remember { mutableStateOf<MemberProfileTarget?>(null) }
+    var reportingProfileMember by remember { mutableStateOf<MemberProfileTarget?>(null) }
 
     LaunchedEffect(initialJoinCode) {
         if (!initialJoinCode.isNullOrBlank()) {
@@ -290,6 +294,30 @@ fun SocialHubTab(
         publicSpaces.filter { it.id !in joinedIds }
     }
     val directoryUsers = (directoryState as? UiState.Success)?.data.orEmpty()
+    val directoryByUid = remember(directoryUsers) { directoryUsers.associateBy { it.userId } }
+    val requestsByOtherUid = remember(requests, currentUserId) {
+        requests.associateBy { it.otherUserId(currentUserId) }
+    }
+    val suggestedFriends = remember(directoryUsers, currentUserId, friendUidSet, pendingUidSet, blockedUidSet, myTrack) {
+        directoryUsers
+            .asSequence()
+            .filter {
+                it.userId.isNotBlank() &&
+                    it.userId != currentUserId &&
+                    it.allowSearchByUsername &&
+                    it.userId !in friendUidSet &&
+                    it.userId !in pendingUidSet &&
+                    it.userId !in blockedUidSet
+            }
+            .sortedWith(
+                compareByDescending<DirectoryUser> { it.studentTrack.equals(myTrack, ignoreCase = true) }
+                    .thenByDescending { it.isVerifiedActive() }
+                    .thenByDescending { it.allowDirectMessages }
+                    .thenBy { it.displayName },
+            )
+            .take(15)
+            .toList()
+    }
 
     val myFriendCode = myDirectory?.friendCode?.ifBlank {
         SocialConstants.generateFriendCode(currentUserId)
@@ -1118,7 +1146,7 @@ fun SocialHubTab(
 
             // Friends tab
             if (subFilter == 4) {
-                if (acceptedFriends.isEmpty() && incomingPending.isEmpty() && outgoingPending.isEmpty()) {
+                if (acceptedFriends.isEmpty() && incomingPending.isEmpty() && outgoingPending.isEmpty() && suggestedFriends.isEmpty()) {
                     item(key = "friends_empty") {
                         SocialEmptyCard(
                             icon = Icons.Filled.PersonAdd,
@@ -1141,13 +1169,29 @@ fun SocialHubTab(
                     }
                     items(acceptedFriends, key = { "friend_${it.id}" }) { req ->
                         val otherUid = req.otherUserId(currentUserId)
-                        val otherName = req.otherName(currentUserId)
-                        val otherTrack = req.otherTrack(currentUserId)
+                        val dir = directoryByUid[otherUid]
+                        val otherName = dir?.displayName?.ifBlank { req.otherName(currentUserId) } ?: req.otherName(currentUserId)
+                        val otherTrack = dir?.studentTrack?.ifBlank { req.otherTrack(currentUserId) } ?: req.otherTrack(currentUserId)
+                        val otherHandle = dir?.username.orEmpty()
+                        val isPrivate = dir?.allowDirectMessages == false
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedFriendProfileTarget = MemberProfileTarget(
+                                        userId = otherUid,
+                                        displayName = otherName,
+                                        studentTrack = otherTrack,
+                                        username = otherHandle,
+                                        isVerified = dir?.isVerifiedActive() == true,
+                                        isOwnerAccount = dir?.isOwnerAccount == true,
+                                        statusEmoji = dir?.effectiveStatusEmoji.orEmpty(),
+                                        premiumTheme = dir?.premiumTheme.orEmpty(),
+                                    )
+                                },
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -1156,8 +1200,30 @@ fun SocialHubTab(
                             ) {
                                 AuthorAvatarCircle(name = otherName, size = 44.dp)
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(otherName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text(otherTrack.ifBlank { "طالب بكالوريا" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    PremiumNameRow(
+                                        name = otherName,
+                                        isOwner = dir?.isOwnerAccount == true,
+                                        isVerified = dir?.isVerifiedActive() == true,
+                                        statusEmoji = dir?.effectiveStatusEmoji.orEmpty(),
+                                        textColor = MaterialTheme.colorScheme.onSurface,
+                                        badgeSize = 15.dp,
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Text(
+                                            text = if (otherHandle.isNotBlank()) "@$otherHandle • ${otherTrack.ifBlank { "بكالوريا" }}" else otherTrack.ifBlank { "طالب بكالوريا" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (isPrivate) {
+                                            Icon(Icons.Filled.Lock, contentDescription = "حساب خاص", tint = Color(0xFFD97706), modifier = Modifier.size(12.dp))
+                                        }
+                                    }
                                 }
                                 Button(
                                     onClick = { onStartDirectChat(otherUid, otherName, otherTrack) },
@@ -1169,7 +1235,7 @@ fun SocialHubTab(
                                     Spacer(Modifier.width(4.dp))
                                     Text("راسل", fontWeight = FontWeight.Bold)
                                 }
-                                IconButton(onClick = { onBlockUser(otherUid, otherName, "", otherTrack) }) {
+                                IconButton(onClick = { onBlockUser(otherUid, otherName, otherHandle, otherTrack) }) {
                                     Icon(Icons.Filled.Block, contentDescription = "حظر", tint = Color(0xFFB45309), modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(onClick = { onRemoveFriendship(req.id) }) {
@@ -1203,6 +1269,107 @@ fun SocialHubTab(
                                 Text(req.toName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 TextButton(onClick = { onRemoveFriendship(req.id) }) {
                                     Text("إلغاء", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (suggestedFriends.isNotEmpty()) {
+                    item(key = "friend_suggestions_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "مقترحات الأصدقاء (${suggestedFriends.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = ChannelViolet,
+                                modifier = Modifier.testTag("friend_suggestions_header"),
+                            )
+                            TextButton(onClick = { showAddFriendDialog = true }) {
+                                Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("بحث")
+                            }
+                        }
+                    }
+                    items(suggestedFriends, key = { "sug_${it.userId}" }) { user ->
+                        val isPrivate = !user.allowDirectMessages
+                        val sameTrack = user.studentTrack.equals(myTrack, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (sameTrack) ChannelViolet.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("suggested_friend_card_${user.userId}")
+                                .clickable {
+                                    selectedFriendProfileTarget = MemberProfileTarget(
+                                        userId = user.userId,
+                                        displayName = user.displayName,
+                                        studentTrack = user.studentTrack,
+                                        username = user.username,
+                                        isVerified = user.isVerifiedActive(),
+                                        isOwnerAccount = user.isOwnerAccount,
+                                        statusEmoji = user.effectiveStatusEmoji,
+                                        premiumTheme = user.premiumTheme,
+                                    )
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AuthorAvatarCircle(name = user.displayName, size = 44.dp)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    PremiumNameRow(
+                                        name = user.displayName,
+                                        isOwner = user.isOwnerAccount,
+                                        isVerified = user.isVerifiedActive(),
+                                        statusEmoji = user.effectiveStatusEmoji,
+                                        textColor = MaterialTheme.colorScheme.onSurface,
+                                        badgeSize = 15.dp,
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            if (user.username.isNotBlank()) append("@${user.username} • ")
+                                            append(user.studentTrack.ifBlank { "طالب بكالوريا" })
+                                            if (sameTrack) append(" • نفس شعبتك")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (isPrivate) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Lock, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(12.dp))
+                                            Text(
+                                                "حساب خاص • الأصدقاء فقط",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFFD97706),
+                                            )
+                                        }
+                                    }
+                                }
+                                Button(
+                                    onClick = { onSendFriendRequest(user.userId, user.displayName, user.studentTrack) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = ChannelViolet),
+                                    modifier = Modifier.height(48.dp),
+                                ) {
+                                    Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("إضافة", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -1267,6 +1434,10 @@ fun SocialHubTab(
                 onReport("USER", uid, null, uid, name, "بلاغ من محادثة خاصة", reason)
             },
             onNotify = onNotify,
+            otherDirectoryUser = directoryByUid[otherUid],
+            friendRequest = requestsByOtherUid[otherUid],
+            onSendFriendRequest = onSendFriendRequest,
+            onRespondFriendRequest = onRespondFriendRequest,
         )
     }
 
@@ -1327,6 +1498,61 @@ fun SocialHubTab(
             onRequestVerification = {
                 verifyInitialSpace = activeSpace
                 showVerificationDialog = true
+            },
+            directoryUsers = directoryUsers,
+            friendRequests = requests,
+            blockedUidSet = blockedUidSet,
+            onSendFriendRequest = onSendFriendRequest,
+            onRespondFriendRequest = onRespondFriendRequest,
+            onRemoveFriendship = onRemoveFriendship,
+            onUnblockUser = onUnblockUser,
+        )
+    }
+
+    selectedFriendProfileTarget?.let { member ->
+        SocialMemberProfileDialog(
+            target = member,
+            directoryUser = directoryByUid[member.userId],
+            friendRequest = requestsByOtherUid[member.userId],
+            currentUserId = currentUserId,
+            isAppAdmin = isAdmin,
+            isBlocked = member.userId in blockedUidSet,
+            onDismiss = { selectedFriendProfileTarget = null },
+            onStartDirectChat = {
+                val dir = directoryByUid[member.userId]
+                onStartDirectChat(
+                    member.userId,
+                    dir?.displayName?.ifBlank { member.displayName } ?: member.displayName,
+                    dir?.studentTrack?.ifBlank { member.studentTrack } ?: member.studentTrack,
+                )
+            },
+            onSendFriendRequest = {
+                val dir = directoryByUid[member.userId]
+                onSendFriendRequest(
+                    member.userId,
+                    dir?.displayName?.ifBlank { member.displayName } ?: member.displayName,
+                    dir?.studentTrack?.ifBlank { member.studentTrack } ?: member.studentTrack,
+                )
+            },
+            onRespondFriendRequest = onRespondFriendRequest,
+            onRemoveFriendship = onRemoveFriendship,
+            onToggleBlock = { block ->
+                val dir = directoryByUid[member.userId]
+                val name = dir?.displayName?.ifBlank { member.displayName } ?: member.displayName
+                val track = dir?.studentTrack?.ifBlank { member.studentTrack } ?: member.studentTrack
+                if (block) onBlockUser(member.userId, name, dir?.username.orEmpty(), track) else onUnblockUser(member.userId, name)
+            },
+            onReport = { reportingProfileMember = member },
+        )
+    }
+
+    reportingProfileMember?.let { member ->
+        SocialReportDialog(
+            title = "إبلاغ عن ${member.displayName}",
+            onDismiss = { reportingProfileMember = null },
+            onSubmit = { reason ->
+                onReport("USER", member.userId, null, member.userId, member.displayName, "بلاغ من صفحة الأصدقاء", reason)
+                reportingProfileMember = null
             },
         )
     }
