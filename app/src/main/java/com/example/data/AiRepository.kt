@@ -696,10 +696,13 @@ class AiRepository {
                 appendLine(safeText)
                 appendLine("--- نهاية المحتوى ---")
             }
+            if (!preferHighAccuracy && safeImages.isEmpty()) {
+                appendLine("[وضع السرعة الفائقة: أعطِ الإجابة النهائية والكود الكامل مباشرة لكل سؤال مرقّماً وبأقل حشو ممكن، مع سبب/خطوة واحدة مختصرة لكل إجابة.]")
+            }
             if (userMessage.isNotBlank()) {
                 append(userMessage.trim())
             } else if (safeQuestions.isNotEmpty()) {
-                append("حل جميع الأسئلة المكتشفة تلقائياً (${safeQuestions.size}) بالترتيب الكامل وبدقة عالية مع شرح واضح ومراجعة كل إجابة نهائية.")
+                append("حل جميع الأسئلة المكتشفة تلقائياً (${safeQuestions.size}) بالترتيب الكامل وبدقة عالية مع مراجعة كل إجابة نهائية.")
             } else if (taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER) {
                 append("حل جميع الأسئلة والمهام في هذا الفصل بالترتيب وبدقة عالية وتحقق من كل إجابة.")
             } else if (taskMode == AiWebsiteTaskMode.DEBUG_CODE) {
@@ -710,10 +713,10 @@ class AiRepository {
         }
 
         val safeHistory = normalizeChatHistory(history, MAX_HISTORY_TURNS)
-        val usePrimaryFirst = preferHighAccuracy || safeImages.isNotEmpty() || taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER || taskMode == AiWebsiteTaskMode.DEBUG_CODE
+        val usePrimaryFirst = preferHighAccuracy || safeImages.isNotEmpty()
         val firstModel = if (usePrimaryFirst) primaryWebsiteSolverModel else fallbackWebsiteSolverModel
         val secondModel = if (usePrimaryFirst) fallbackWebsiteSolverModel else primaryWebsiteSolverModel
-        val firstTimeout = if (usePrimaryFirst) 25_000L else 18_000L
+        val firstTimeout = if (usePrimaryFirst) 25_000L else 14_000L
         val secondTimeout = 35_000L
 
         var emittedAny = false

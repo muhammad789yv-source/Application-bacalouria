@@ -48,12 +48,16 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VerticalSplit
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -66,6 +70,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -122,6 +127,8 @@ fun AiWebsiteSolverSheet(
     onSpeak: (String) -> Unit,
     onSaveToVault: (String) -> Unit,
     onNotify: (String) -> Unit,
+    onFinishAndWipeSession: (() -> Unit)? = null,
+    onSwitchToSplitView: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -130,6 +137,7 @@ fun AiWebsiteSolverSheet(
     val listState = rememberLazyListState()
     var input by remember { mutableStateOf("") }
     var showDetectedPreview by remember { mutableStateOf(false) }
+    val reviewedQuestionIndices = remember(detectedInfo?.signature) { mutableStateListOf<Int>() }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -172,6 +180,15 @@ fun AiWebsiteSolverSheet(
     val usableDetected = detectedInfo?.takeIf { !it.isLoginPage }
     val detectedCount = usableDetected?.questionCount ?: 0
     val hasReadable = usableDetected != null && (usableDetected.questions.isNotEmpty() || usableDetected.content.isNotBlank())
+    val lastCompletedReply = remember(messages, isLoading) {
+        if (isLoading) null
+        else messages.lastOrNull {
+            !it.isUser && !it.isStreaming && it.id != "website_welcome" && it.text.isNotBlank()
+        }
+    }
+    val extractedCodes = remember(lastCompletedReply?.id, lastCompletedReply?.text) {
+        lastCompletedReply?.text?.let(::extractWebsiteCodeBlocks).orEmpty()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -243,6 +260,18 @@ fun AiWebsiteSolverSheet(
                 IconButton(onClick = onRefreshScan) {
                     Icon(Icons.Filled.Refresh, contentDescription = "إعادة فحص أسئلة الصفحة")
                 }
+                if (onSwitchToSplitView != null) {
+                    IconButton(
+                        onClick = onSwitchToSplitView,
+                        modifier = Modifier.testTag("ai_website_split_view_toggle"),
+                    ) {
+                        Icon(
+                            Icons.Filled.VerticalSplit,
+                            contentDescription = "عرض مقسّم مع الموقع",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
                 IconButton(onClick = onResetChat) {
                     Icon(Icons.Filled.DeleteSweep, contentDescription = "مسح المحادثة المؤقتة")
                 }
@@ -291,14 +320,51 @@ fun AiWebsiteSolverSheet(
                         }
                         if (showDetectedPreview && usableDetected?.questions?.isNotEmpty() == true) {
                             Spacer(Modifier.height(6.dp))
-                            usableDetected.questions.take(4).forEachIndexed { idx, q ->
-                                Text(
-                                    text = "${idx + 1}. $q",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                            val qList = usableDetected.questions.take(12)
+                            val reviewedCount = reviewedQuestionIndices.count { it in qList.indices }
+                            Text(
+                                text = "قائمة المراجعة: تم إنجاز $reviewedCount من ${qList.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { if (qList.isNotEmpty()) reviewedCount.toFloat() / qList.size.toFloat() else 0f },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            qList.forEachIndexed { idx, q ->
+                                val isChecked = idx in reviewedQuestionIndices
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (isChecked) reviewedQuestionIndices.remove(idx)
+                                            else reviewedQuestionIndices.add(idx)
+                                        },
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            if (checked && idx !in reviewedQuestionIndices) {
+                                                reviewedQuestionIndices.add(idx)
+                                            } else if (!checked) {
+                                                reviewedQuestionIndices.remove(idx)
+                                            }
+                                        },
+                                    )
+                                    Text(
+                                        text = "${idx + 1}. $q",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer.copy(
+                                            alpha = if (isChecked) 0.55f else 0.95f,
+                                        ),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(6.dp))
@@ -485,6 +551,110 @@ fun AiWebsiteSolverSheet(
                             }
                         }
                     }
+                }
+
+                if (lastCompletedReply != null) {
+                    item(key = "completion_summary_${lastCompletedReply.id}") {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ai_website_completion_card"),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Text(
+                                            text = if (detectedCount > 1) {
+                                                "خلصت حل أسئلة الصفحة ($detectedCount)!"
+                                            } else {
+                                                "خلصت الحل!"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    }
+                                    Text(
+                                        text = "راجع الإجابات وتأكد منها قبل إرسالها بنفسك — ولما تخلص تقدر تنهي وتمسح الجلسة بضغطة واحدة.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        item {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    clipboard.setText(
+                                                        AnnotatedString(cleanAiTextForCopyOrSpeech(lastCompletedReply.text)),
+                                                    )
+                                                    onNotify("تم نسخ كل الحلول دفعة واحدة")
+                                                },
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("ai_website_copy_all_button"),
+                                            ) {
+                                                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("نسخ كل الحل", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                        if (extractedCodes.isNotEmpty()) {
+                                            item {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        clipboard.setText(AnnotatedString(extractedCodes.joinToString("\n\n")))
+                                                        onNotify(
+                                                            if (extractedCodes.size > 1) {
+                                                                "تم نسخ ${extractedCodes.size} أكواد جاهزة للتشغيل"
+                                                            } else {
+                                                                "تم نسخ الكود جاهزاً للتشغيل"
+                                                            },
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("ai_website_copy_codes_button"),
+                                                ) {
+                                                    Icon(Icons.Filled.Code, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        if (extractedCodes.size > 1) "نسخ الأكواد (${extractedCodes.size})" else "نسخ الكود",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        item {
+                                            Button(
+                                                onClick = { (onFinishAndWipeSession ?: onDismiss)() },
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .testTag("ai_website_finish_wipe_button"),
+                                            ) {
+                                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("إنهاء ومسح الجلسة", style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                 }
 
                 if (!error.isNullOrBlank()) {

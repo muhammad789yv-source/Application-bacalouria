@@ -153,6 +153,7 @@ fun AiWebsitePreviewOverlay(
     var loadError by remember { mutableStateOf<String?>(null) }
     var sslError by remember { mutableStateOf(false) }
     var showSolverSheet by remember { mutableStateOf(false) }
+    var isSplitView by remember { mutableStateOf(false) }
     var autoDetected by remember { mutableStateOf<AutoDetectedPageInfo?>(null) }
     var lastScanSignature by remember { mutableStateOf("") }
     val capturedSnapshots = remember { mutableStateListOf<Bitmap>() }
@@ -366,6 +367,7 @@ fun AiWebsitePreviewOverlay(
         BackHandler(enabled = true) {
             when {
                 showSolverSheet -> showSolverSheet = false
+                isSplitView -> isSplitView = false
                 webView?.canGoBack() == true -> webView?.goBack()
                 else -> onClose()
             }
@@ -763,7 +765,7 @@ fun AiWebsitePreviewOverlay(
                             .padding(end = 16.dp, bottom = 18.dp),
                     ) {
                         AnimatedVisibility(
-                            visible = autoDetectEnabled && hasAutoDetected && loadError == null,
+                            visible = !isSplitView && autoDetectEnabled && hasAutoDetected && loadError == null,
                             enter = fadeIn() + slideInVertically { it / 2 },
                             exit = fadeOut() + slideOutVertically { it / 2 },
                         ) {
@@ -801,33 +803,58 @@ fun AiWebsitePreviewOverlay(
                             }
                         }
 
-                        ExtendedFloatingActionButton(
-                            onClick = {
-                                scanPageQuestions(forceUpdate = true) {
-                                    showSolverSheet = true
-                                }
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = "حل كل الأسئلة تلقائياً بالذكاء الاصطناعي",
-                                )
-                            },
-                            text = {
-                                Text(
-                                    text = if (hasAutoDetected && (liveDetected?.questionCount ?: 0) > 0) {
-                                        "حل تلقائي (${liveDetected?.questionCount})"
-                                    } else {
-                                        "حل تلقائي بالـ AI"
-                                    },
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            },
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.testTag("ai_website_open_solver_fab"),
-                        )
+                        if (!isSplitView) {
+                            ExtendedFloatingActionButton(
+                                onClick = {
+                                    scanPageQuestions(forceUpdate = true) {
+                                        showSolverSheet = true
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = "حل كل الأسئلة تلقائياً بالذكاء الاصطناعي",
+                                    )
+                                },
+                                text = {
+                                    Text(
+                                        text = if (hasAutoDetected && (liveDetected?.questionCount ?: 0) > 0) {
+                                            "حل تلقائي (${liveDetected?.questionCount})"
+                                        } else {
+                                            "حل تلقائي بالـ AI"
+                                        },
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                },
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.testTag("ai_website_open_solver_fab"),
+                            )
+                        }
                     }
+                }
+
+                if (isSplitView && !showSolverSheet) {
+                    AiWebsiteSplitPanel(
+                        messages = solverMessages,
+                        isLoading = isSolverLoading,
+                        detectedCount = autoDetected?.takeIf { !it.isLoginPage }?.questionCount ?: 0,
+                        onSolveAll = { triggerAutoSolve(resetPreviousContext = false) },
+                        onExpandFull = {
+                            isSplitView = false
+                            showSolverSheet = true
+                        },
+                        onFinishAndWipeSession = {
+                            isSplitView = false
+                            showSolverSheet = false
+                            wipeSession(webView, reloadInitial = false)
+                            onNotify("تم إنهاء الجلسة ومسح البيانات المؤقتة بنجاح")
+                            onClose()
+                        },
+                        onNotify = onNotify,
+                        onClose = { isSplitView = false },
+                        modifier = Modifier.weight(0.85f),
+                    )
                 }
             }
         }
@@ -921,6 +948,17 @@ fun AiWebsitePreviewOverlay(
                     onSaveToVault(title, clean, "مسائل موقعي")
                 },
                 onNotify = onNotify,
+                onFinishAndWipeSession = {
+                    isSplitView = false
+                    showSolverSheet = false
+                    wipeSession(webView, reloadInitial = false)
+                    onNotify("تم إنهاء الجلسة ومسح البيانات المؤقتة بنجاح")
+                    onClose()
+                },
+                onSwitchToSplitView = {
+                    showSolverSheet = false
+                    isSplitView = true
+                },
                 onDismiss = { showSolverSheet = false },
             )
         }

@@ -647,11 +647,7 @@ class AiViewModel(
         _websiteAiMessages.value = _websiteAiMessages.value + userMsg + placeholderMsg
 
         val safeHistory = normalizeChatHistory(websiteAiHistory.toList())
-        val preferHighAccuracy = !_fastMode.value ||
-            cleanQuestions.isNotEmpty() ||
-            safeShots.isNotEmpty() ||
-            taskMode == AiWebsiteTaskMode.SOLVE_CHAPTER ||
-            taskMode == AiWebsiteTaskMode.DEBUG_CODE
+        val preferHighAccuracy = !_fastMode.value || safeShots.isNotEmpty()
 
         websiteAiJob = viewModelScope.launch {
             var finalReply = ""
