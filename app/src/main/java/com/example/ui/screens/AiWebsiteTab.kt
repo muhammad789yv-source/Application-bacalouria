@@ -244,7 +244,6 @@ fun AiWebsiteTab(
         siteHost: String,
         mode: AiWebsiteTaskMode,
         detectedLanguage: String?,
-        formMapJson: String?,
     ) -> Unit,
     onRetrySolverHelp: () -> Unit = {},
     onCancelSolverStreaming: () -> Unit,
