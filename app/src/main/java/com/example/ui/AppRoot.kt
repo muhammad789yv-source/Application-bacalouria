@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayCircleOutline
@@ -204,6 +206,7 @@ enum class AppTab(
     COMPETITIONS("competitions", "المسابقات", Icons.Filled.EmojiEvents, Icons.Outlined.EmojiEvents, "nav_competitions"),
     AI("ai", "الذكي", Icons.Filled.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_ai"),
     FOCUS("focus", "التركيز", Icons.Filled.Timer, Icons.Outlined.Timer, "nav_focus"),
+    CAMP("camp", "المعسكر", Icons.Filled.LocalFireDepartment, Icons.Outlined.LocalFireDepartment, "nav_camp"),
     USER("user", "مستخدم", Icons.Filled.Person, Icons.Outlined.Person, "nav_user"),
     CONTROL("control", "التحكم", Icons.Filled.Dashboard, Icons.Outlined.Dashboard, "nav_control"),
     SETTINGS("settings", "الإعدادات", Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings"),
@@ -1033,6 +1036,7 @@ fun AppRoot(
             AppTab.COMPETITIONS,
             AppTab.AI,
             AppTab.FOCUS,
+            AppTab.CAMP,
             AppTab.USER,
             AppTab.CONTROL,
             AppTab.SETTINGS,
@@ -1602,6 +1606,27 @@ fun AppRoot(
                 },
             )
 
+            AppTab.CAMP -> com.example.ui.screens.CampScreen(
+                currentUserId = currentUserId,
+                userTrack = profile?.studentTrack.orEmpty(),
+                backlogLessons = (lessonsState as? UiState.Success)?.data.orEmpty(),
+                sessions = (sessionsState as? UiState.Success)?.data.orEmpty(),
+                latestVideo = (videosState as? UiState.Success)?.data?.firstOrNull(),
+                onOpenExams = {
+                    examsCourseFilterId = null
+                    showExams = true
+                },
+                onOpenFocus = { subj, title ->
+                    if (subj.isNotBlank()) prefilledSubject = subj
+                    prefilledTopic = title
+                    currentTab = AppTab.FOCUS
+                },
+                onOpenBacklog = { currentTab = AppTab.BACKLOG },
+                onOpenVideos = { currentTab = AppTab.VIDEOS },
+                onOpenLibrary = { currentTab = AppTab.LIBRARY },
+                onNotify = { msg -> mainViewModel.showMessage(msg) },
+            )
+
             AppTab.CONTROL -> ControlPanelScreen(
                 profileState = profileState,
                 videoUnits = videoUnits,
@@ -1992,7 +2017,7 @@ fun AppRoot(
                     val compactTabs = listOf(AppTab.HOME, AppTab.GROUPS, AppTab.FORUM, AppTab.AI, AppTab.USER)
                     val navItems = compactTabs.map { tab ->
                         val selected = currentTab == tab ||
-                            ((currentTab == AppTab.BACKLOG || currentTab == AppTab.FOCUS || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY || currentTab == AppTab.VIDEOS) && tab == AppTab.HOME) ||
+                            ((currentTab == AppTab.BACKLOG || currentTab == AppTab.FOCUS || currentTab == AppTab.CAMP || currentTab == AppTab.SCHEDULE || currentTab == AppTab.LIBRARY || currentTab == AppTab.VIDEOS) && tab == AppTab.HOME) ||
                             (currentTab == AppTab.COMPETITIONS && tab == AppTab.FORUM) ||
                             ((currentTab == AppTab.CONTROL || currentTab == AppTab.SETTINGS) && tab == AppTab.USER)
                         FloatingNavItem(
@@ -2029,6 +2054,7 @@ fun AppRoot(
     if (showQuickToolsMenu) {
         val scheme = MaterialTheme.colorScheme
         val quickEntries = buildList {
+            add(QuickToolEntry("camp", "المعسكر", "جولات وسلسلة", Icons.Filled.LocalFireDepartment, androidx.compose.ui.graphics.Color(0xFF0D9488), testTag = "quick_camp") { currentTab = AppTab.CAMP })
             add(QuickToolEntry("spambot", "بوت سبام 🤖", "أمان واسترجاع", Icons.Filled.SmartToy, androidx.compose.ui.graphics.Color(0xFF0284C7), testTag = "quick_spambot") { showGlobalSpamBot = true })
             add(QuickToolEntry("backlog", "المتراكم", "مهام ودروس", Icons.Filled.Book, androidx.compose.ui.graphics.Color(0xFF6366F1), testTag = "quick_backlog") { currentTab = AppTab.BACKLOG })
             add(QuickToolEntry("videos", "الفيديوهات", "كورسات وشرح", Icons.Filled.PlayCircle, androidx.compose.ui.graphics.Color(0xFF3B82F6), testTag = "quick_videos") { currentTab = AppTab.VIDEOS })

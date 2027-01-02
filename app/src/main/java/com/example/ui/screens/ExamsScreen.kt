@@ -144,7 +144,26 @@ fun ExamsScreen(
 
     val myResults = (myResultsState as? UiState.Success)?.data.orEmpty()
     val allExams = (examsState as? UiState.Success)?.data.orEmpty()
-    val filteredExams = remember(allExams, kindFilter, courseFilterId, searchQuery) {
+    val latestResultByExam = remember(myResults) {
+        myResults.groupBy { it.examId }.mapValues { (_, list) ->
+            list.maxByOrNull { it.submittedAt?.seconds ?: 0L }
+        }
+    }
+    val attemptsCountByExam = remember(myResults) {
+        myResults.groupingBy { it.examId }.eachCount()
+    }
+    val solvedExamIds = remember(myResults) { myResults.map { it.examId }.toSet() }
+    val avgScorePct = remember(myResults) {
+        if (myResults.isEmpty()) 0 else myResults.map { it.percentage }.average().toInt()
+    }
+    val bestScorePct = remember(myResults) {
+        myResults.maxOfOrNull { it.percentage } ?: 0
+    }
+    val remainingOpenCount = remember(allExams, solvedExamIds, nowMs) {
+        allExams.count { it.accessStatus(nowMs) == ExamAccessStatus.OPEN && it.id !in solvedExamIds }
+    }
+
+    val filteredExams = remember(allExams, kindFilter, courseFilterId, searchQuery, solvedExamIds) {
         val q = searchQuery.trim().lowercase()
         allExams.filter { exam ->
             val matchesKind = when (kindFilter) {
@@ -152,6 +171,8 @@ fun ExamsScreen(
                 "ESSAY" -> exam.kindEnum == ExamKind.ESSAY_ONLY
                 "MIXED" -> exam.kindEnum == ExamKind.MIXED
                 "COURSE" -> exam.courseId.isNotBlank()
+                "UNSOLVED" -> exam.id !in solvedExamIds
+                "SOLVED" -> exam.id in solvedExamIds
                 else -> true
             }
             val matchesCourse = courseFilterId.isNullOrBlank() || exam.courseId == courseFilterId
@@ -161,15 +182,6 @@ fun ExamsScreen(
                 exam.courseTitle.lowercase().contains(q)
             matchesKind && matchesCourse && matchesSearch
         }
-    }
-
-    val latestResultByExam = remember(myResults) {
-        myResults.groupBy { it.examId }.mapValues { (_, list) ->
-            list.maxByOrNull { it.submittedAt?.seconds ?: 0L }
-        }
-    }
-    val attemptsCountByExam = remember(myResults) {
-        myResults.groupingBy { it.examId }.eachCount()
     }
 
     Box(
@@ -267,7 +279,17 @@ fun ExamsScreen(
                         ) {
                             HeroStatPill("${allExams.size}", "إجمالي", Modifier.weight(1f))
                             HeroStatPill("$openCount", "مفتوح الآن", Modifier.weight(1f))
-                            HeroStatPill("${myResults.size}", "محاولاتي", Modifier.weight(1f))
+                            HeroStatPill("$remainingOpenCount", "لم يُحل", Modifier.weight(1f))
+                        }
+                        if (myResults.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HeroStatPill("${myResults.size}", "محاولاتي", Modifier.weight(1f))
+                                HeroStatPill("$avgScorePct%", "متوسطي", Modifier.weight(1f))
+                                HeroStatPill("$bestScorePct%", "أعلى درجة", Modifier.weight(1f))
+                            }
                         }
                         Button(
                             onClick = {
@@ -340,6 +362,8 @@ fun ExamsScreen(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             "ALL" to "الكل",
+                            "UNSOLVED" to "لم تُحل بعد",
+                            "SOLVED" to "المكتملة",
                             "MCQ" to "اختياري",
                             "ESSAY" to "مقالي",
                             "MIXED" to "مختلط",

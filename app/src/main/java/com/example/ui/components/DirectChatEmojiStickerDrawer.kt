@@ -335,8 +335,10 @@ fun EmojiStickerPickerDrawer(
         else EmojiCatalog.search(searchQuery, selectedCategory, recentEmojis)
     }
 
-    val displayedStickers = remember(selectedStickerCat) {
-        SoundStickerCatalog.inCategory(selectedStickerCat)
+    var stickerSearch by remember { mutableStateOf("") }
+    val totalStickerCount = remember { SoundStickerCatalog.ALL_STICKERS.size }
+    val displayedStickers = remember(selectedStickerCat, stickerSearch) {
+        SoundStickerCatalog.search(stickerSearch, selectedStickerCat)
     }
 
     Surface(
@@ -403,7 +405,7 @@ fun EmojiStickerPickerDrawer(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "ملصقات بصوت",
+                            text = "ملصقات (+$totalStickerCount)",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = if (activeTab == 1) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -533,6 +535,33 @@ fun EmojiStickerPickerDrawer(
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = stickerSearch,
+                                onValueChange = { stickerSearch = it },
+                                placeholder = { Text("ابحث في $totalStickerCount ملصق صوتي...", style = MaterialTheme.typography.labelSmall) },
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                trailingIcon = if (stickerSearch.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { stickerSearch = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "مسح البحث", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                } else null,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("sticker_search_input"),
                             )
                         }
                         LazyRow(
