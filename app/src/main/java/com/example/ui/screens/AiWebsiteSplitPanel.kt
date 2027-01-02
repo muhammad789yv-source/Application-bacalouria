@@ -23,7 +23,9 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInFull
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +62,8 @@ fun AiWebsiteSplitPanel(
     isLoading: Boolean,
     detectedCount: Int,
     onSolveAll: () -> Unit,
+    onSolveNewLesson: () -> Unit = onSolveAll,
+    onCancelStreaming: () -> Unit = {},
     onExpandFull: () -> Unit,
     onFinishAndWipeSession: () -> Unit,
     onNotify: (String) -> Unit,
@@ -118,16 +122,28 @@ fun AiWebsiteSplitPanel(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(
-                    onClick = onSolveAll,
-                    enabled = !isLoading,
-                    modifier = Modifier.testTag("ai_website_split_solve_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoFixHigh,
-                        contentDescription = "حل كل الأسئلة تلقائياً",
-                        tint = if (!isLoading) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                if (isLoading) {
+                    IconButton(
+                        onClick = onCancelStreaming,
+                        modifier = Modifier.testTag("ai_website_split_stop_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Stop,
+                            contentDescription = "إيقاف الرد",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = onSolveAll,
+                        modifier = Modifier.testTag("ai_website_split_solve_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoFixHigh,
+                            contentDescription = "حل كل الأسئلة تلقائياً",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onExpandFull,
@@ -183,6 +199,27 @@ fun AiWebsiteSplitPanel(
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             }
+                        }
+                    }
+                    item {
+                        OutlinedButton(
+                            onClick = onSolveNewLesson,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("ai_website_split_next_lesson_button"),
+                        ) {
+                            Icon(
+                                Icons.Filled.MenuBook,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "درس جديد (حل)",
+                                style = MaterialTheme.typography.labelSmall,
+                            )
                         }
                     }
                     item {
