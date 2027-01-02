@@ -80,7 +80,7 @@ const val QUREO_EG_TELEGRAM_BOT_URL = "https://t.me/QureoegBOT"
 enum class AiPlatformKind(val badgeAr: String, val helperHintAr: String) {
     QUREO(
         badgeAr = "كيريو • برمجة",
-        helperHintAr = "مساعدك يكتب الكود الكامل ويشرحه لتنسخه وتشغّله بنفسك ثم تنتقل للفصل التالي.",
+        helperHintAr = "مساعدك يحل الفصل ويكتب الكود الكامل ويطبّقه تلقائياً داخل الصفحة ويشرحه، ثم تنتقل للفصل التالي.",
     ),
     SPRIX_FINANCIAL(
         badgeAr = "سبركس • ثقافة مالية",
@@ -88,7 +88,7 @@ enum class AiPlatformKind(val badgeAr: String, val helperHintAr: String) {
     ),
     CODING_GENERIC(
         badgeAr = "منصة برمجية",
-        helperHintAr = "مساعدك يجهز الكود والمنطق وتتبع التنفيذ لتنسخه وتختبره بنفسك.",
+        helperHintAr = "مساعدك يجهز الكود والمنطق وتتبع التنفيذ ويطبّق الحل تلقائياً داخل الصفحة.",
     ),
     GENERAL(
         badgeAr = "معاينة خاصة",
@@ -244,6 +244,7 @@ fun AiWebsiteTab(
         siteHost: String,
         mode: AiWebsiteTaskMode,
         detectedLanguage: String?,
+        formMapJson: String?,
     ) -> Unit,
     onRetrySolverHelp: () -> Unit = {},
     onCancelSolverStreaming: () -> Unit,

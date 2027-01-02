@@ -515,7 +515,7 @@ fun AiWebsiteSolverSheet(
                                 } else {
                                     SelectionContainer {
                                         MarkdownText(
-                                            text = msg.text,
+                                            text = ZkActions.strip(msg.text),
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
@@ -524,13 +524,13 @@ fun AiWebsiteSolverSheet(
                                     Row(modifier = Modifier.padding(top = 4.dp)) {
                                         IconButton(
                                             onClick = {
-                                                clipboard.setText(AnnotatedString(cleanAiTextForCopyOrSpeech(msg.text)))
+                                                clipboard.setText(AnnotatedString(cleanAiTextForCopyOrSpeech(ZkActions.strip(msg.text))))
                                                 onNotify("تم نسخ الحل")
                                             },
                                         ) {
                                             Icon(Icons.Filled.ContentCopy, contentDescription = "نسخ الحل", modifier = Modifier.size(18.dp))
                                         }
-                                        IconButton(onClick = { onSpeak(cleanAiTextForCopyOrSpeech(msg.text)) }) {
+                                        IconButton(onClick = { onSpeak(cleanAiTextForCopyOrSpeech(ZkActions.strip(msg.text))) }) {
                                             Icon(
                                                 Icons.AutoMirrored.Filled.VolumeUp,
                                                 contentDescription = "قراءة الحل صوتياً",

@@ -105,6 +105,7 @@ class AiViewModel(
     private var lastWebsiteScreenshots: List<Bitmap> = emptyList()
     private var lastWebsiteHost: String = ""
     private var lastWebsiteLang: String? = null
+    private var lastWebsiteFormMap: String? = null
     private val _websiteAiTaskMode = MutableStateFlow(AiWebsiteTaskMode.SOLVE_PROBLEM)
     val websiteAiTaskMode: StateFlow<AiWebsiteTaskMode> = _websiteAiTaskMode.asStateFlow()
     private val _websiteAiMessages = MutableStateFlow(listOf(websiteWelcomeMessage()))
@@ -575,6 +576,7 @@ class AiViewModel(
         lastWebsiteScreenshots = emptyList()
         lastWebsiteHost = ""
         lastWebsiteLang = null
+        lastWebsiteFormMap = null
         _websiteAiError.value = null
         _websiteAiMessages.value = listOf(websiteWelcomeMessage())
     }
@@ -595,6 +597,7 @@ class AiViewModel(
             siteHost = lastWebsiteHost,
             taskMode = _websiteAiTaskMode.value,
             detectedLanguage = lastWebsiteLang,
+            formMapJson = lastWebsiteFormMap,
         )
     }
 
@@ -606,6 +609,7 @@ class AiViewModel(
         siteHost: String = "",
         taskMode: AiWebsiteTaskMode = _websiteAiTaskMode.value,
         detectedLanguage: String? = null,
+        formMapJson: String? = null,
     ) {
         val cleanPrompt = userPrompt.trim()
         val cleanPageText = pageTextSnippet?.trim().orEmpty().take(12_000)
@@ -621,6 +625,7 @@ class AiViewModel(
         lastWebsiteScreenshots = safeShots
         lastWebsiteHost = siteHost
         lastWebsiteLang = detectedLanguage
+        lastWebsiteFormMap = formMapJson?.trim()?.takeIf { it.length > 2 }
 
         val displayUserText = when {
             cleanPrompt.isNotEmpty() -> cleanPrompt
@@ -663,6 +668,7 @@ class AiViewModel(
                     detectedLanguage = detectedLanguage,
                     screenshots = safeShots,
                     preferHighAccuracy = preferHighAccuracy,
+                    formMapJson = formMapJson,
                 ).collect { partial ->
                     finalReply = partial
                     val now = android.os.SystemClock.elapsedRealtime()
@@ -714,7 +720,7 @@ class AiViewModel(
         fun websiteWelcomeMessage() = ChatMessage(
             id = "website_welcome",
             isUser = false,
-            text = "المساعد التلقائي جاهز — من غير تصوير!\n• أول ما تفتح أي فصل أو مسألة، التطبيق بيتعرّف على كل الأسئلة تلقائياً (مع تجاهل حقول الإدخال وكلمات المرور).\n• اضغط «حل كل الأسئلة تلقائياً» أو اكتب «حل» وهحلهم لك كلهم بالترتيب وبدقة عالية.",
+            text = "المساعد التلقائي جاهز — من غير تصوير!\n• أول ما تفتح أي فصل أو مسألة، التطبيق بيتعرّف على كل الأسئلة تلقائياً (مع تجاهل حقول الإدخال وكلمات المرور).\n• اضغط «حل كل الأسئلة تلقائياً» أو اكتب «حل» وهحلهم لك كلهم بالترتيب وبدقة عالية، وهيكتب الإجابات والكود جوه الصفحة تلقائياً بدل النسخ واللصق.",
         )
     }
 }

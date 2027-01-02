@@ -251,7 +251,7 @@ fun AiWebsiteSplitPanel(
                                 } else {
                                     SelectionContainer {
                                         MarkdownText(
-                                            text = msg.text,
+                                            text = ZkActions.strip(msg.text),
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }

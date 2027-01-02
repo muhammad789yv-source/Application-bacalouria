@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,13 +87,55 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.data.AiWebsiteTaskMode
 import com.example.data.ChatMessage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val MAX_CAPTURED_SHOTS = 3
+private const val MAX_AUTO_VERIFY_ROUNDS = 3
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+/**
+ * بروتوكول «التنفيذ التلقائي داخل الصفحة»:
+ * المساعد الذكي يضيف في آخر رده كتلة JSON بين علامتَي ZK_ACTIONS، والتطبيق يستخرجها
+ * ويطبّقها مباشرة على عناصر الصفحة المفتوحة (كتابة الإجابات والكود + الضغط على زر التحقق)
+ * بدل النسخ واللصق.
+ */
+internal object ZkActions {
+    private val BLOCK_REGEX = Regex("<<ZK_ACTIONS>>([\\s\\S]*?)(?:<</ZK_ACTIONS>>|$)")
+    private val FENCE_REGEX = Regex("```(?:json)?\\s*([\\s\\S]*?)\\s*```")
+
+    fun extract(text: String): String? {
+        val match = BLOCK_REGEX.find(text) ?: return null
+        var body = match.groupValues[1].trim()
+        if (body.isEmpty()) return null
+        if (!body.startsWith("[")) {
+            body = FENCE_REGEX.find(body)?.groupValues?.get(1)?.trim() ?: body
+        }
+        if (!body.startsWith("[")) {
+            val start = body.indexOf('[')
+            val end = body.lastIndexOf(']')
+            if (start >= 0 && end > start) body = body.substring(start, end + 1)
+        }
+        if (!body.startsWith("[")) {
+            val obj = runCatching { JSONObject(body) }.getOrNull()
+            val arr = obj?.optJSONArray("actions") ?: obj?.optJSONArray("steps")
+            if (arr != null) body = arr.toString()
+        }
+        return body.takeIf { it.startsWith("[") }
+    }
+
+    fun strip(text: String): String {
+        var out = BLOCK_REGEX.replace(text, "").trim()
+        val dangling = out.indexOf("<<ZK_ACTIONS>>")
+        if (dangling >= 0) out = out.substring(0, dangling).trim()
+        out = out.replace(Regex("```(?:json)?\\s*\\[\\s*\\]\\s*```"), "").trim()
+        return out
+    }
+}
 
 data class AutoDetectedPageInfo(
     val pageType: String,
@@ -130,6 +173,7 @@ fun AiWebsitePreviewOverlay(
         siteHost: String,
         mode: AiWebsiteTaskMode,
         detectedLanguage: String?,
+        formMapJson: String?,
     ) -> Unit,
     onRetrySolverHelp: () -> Unit,
     onCancelSolverStreaming: () -> Unit,
@@ -217,6 +261,114 @@ fun AiWebsitePreviewOverlay(
         }
     }
 
+    val autoScope = rememberCoroutineScope()
+    var autoApplyInPage by remember { mutableStateOf(true) }
+    var autoVerifyRounds by remember { mutableIntStateOf(0) }
+    val appliedMessageIds = remember { mutableStateListOf<String>() }
+
+    fun buildFormMapThen(onReady: (String?) -> Unit) {
+        val view = webView
+        if (view == null) {
+            onReady(null)
+            return
+        }
+        view.evaluateJavascript(PAGE_FORM_MAP_JS) { raw ->
+            val map = runCatching {
+                (JSONTokener(raw.orEmpty()).nextValue() as? String)?.takeIf { it.length > 2 }
+            }.getOrNull()
+            onReady(map)
+        }
+    }
+
+    fun submitSolverRequest(
+        prompt: String,
+        pageText: String?,
+        questions: List<String>,
+        shots: List<Bitmap>,
+        mode: AiWebsiteTaskMode,
+        language: String?,
+    ) {
+        val host = AiWebsiteUrlHelper.extractHostLabel(currentUrl)
+        buildFormMapThen { formMap ->
+            onSendSolverHelp(prompt, pageText, questions, shots, host, mode, language, formMap)
+        }
+    }
+
+    fun scheduleAutoVerify() {
+        if (!autoApplyInPage) return
+        if (autoVerifyRounds >= MAX_AUTO_VERIFY_ROUNDS) return
+        autoVerifyRounds += 1
+        autoScope.launch {
+            delay(2800L)
+            scanPageQuestions(forceUpdate = true) { info ->
+                if (info == null || info.isLoginPage) return@scanPageQuestions
+                if (info.content.isBlank() && info.questions.isEmpty()) return@scanPageQuestions
+                val followUp = buildString {
+                    appendLine("تم تطبيق الحل تلقائياً في الصفحة. ده محتوى الصفحة الحالي بعد التطبيق:")
+                    appendLine(info.content.take(6000))
+                    if (info.questions.isNotEmpty()) {
+                        appendLine("الأسئلة الظاهرة الآن:")
+                        info.questions.take(12).forEachIndexed { index, q ->
+                            appendLine("${index + 1}) ${q.take(300)}")
+                        }
+                    }
+                    append("راجع النتيجة: لو فيه إجابات ناقصة أو غلط أو سؤال جديد، صحّح وحلّ وطبّق تلقائياً بكتلة ZK_ACTIONS جديدة. لو كل حاجة صح، اكتب «تم» فقط بدون أي كتلة.")
+                }
+                submitSolverRequest(
+                    prompt = followUp,
+                    pageText = info.content.ifBlank { null },
+                    questions = info.questions,
+                    shots = emptyList(),
+                    mode = taskMode,
+                    language = info.detectedLanguage,
+                )
+            }
+        }
+    }
+
+    fun applyPlanToPage(planJson: String) {
+        val view = webView ?: return
+        val normalized = runCatching { JSONArray(planJson).toString() }.getOrNull()
+        if (normalized == null) {
+            onNotify("تعذّر تجهيز خطة الحل للتطبيق.")
+            return
+        }
+        view.evaluateJavascript("($PAGE_APPLY_LIB_JS)($normalized)") { raw ->
+            val obj = runCatching {
+                val s = JSONTokener(raw.orEmpty()).nextValue() as? String
+                if (s.isNullOrBlank()) null else JSONObject(s)
+            }.getOrNull()
+            val applied = obj?.optInt("applied", 0) ?: 0
+            val failed = obj?.optJSONArray("failed")?.length() ?: 0
+            val clicked = obj?.optInt("clicked", 0) ?: 0
+            if (applied > 0) {
+                onNotify(
+                    if (failed > 0) {
+                        "تم تطبيق الحل في الصفحة ($applied) — $failed عنصر محتاج مراجعة"
+                    } else {
+                        "تم تطبيق الحل في الصفحة تلقائياً ($applied) ✅"
+                    },
+                )
+            } else {
+                onNotify("مقدرتش أطبّق الحل تلقائياً — جرّب «حل تلقائي» مرة تانية.")
+            }
+            if (applied > 0 || clicked > 0) {
+                scheduleAutoVerify()
+            }
+        }
+    }
+
+    // أول ما يخلص رد المساعد ويحتوي على خطة تنفيذ: نطبّقها فوراً على الصفحة (بدون نسخ ولصق)
+    LaunchedEffect(solverMessages, isSolverLoading) {
+        val last = solverMessages.lastOrNull() ?: return@LaunchedEffect
+        if (isSolverLoading || last.isUser || last.isStreaming) return@LaunchedEffect
+        if (!autoApplyInPage) return@LaunchedEffect
+        if (last.id in appliedMessageIds) return@LaunchedEffect
+        val plan = ZkActions.extract(last.text) ?: return@LaunchedEffect
+        appliedMessageIds.add(last.id)
+        applyPlanToPage(plan)
+    }
+
     // Automatic background SPA-aware question detection (read-only, skips login screens)
     LaunchedEffect(webView, currentUrl, isLoading, autoDetectEnabled, showSolverSheet) {
         val view = webView ?: return@LaunchedEffect
@@ -296,6 +448,7 @@ fun AiWebsitePreviewOverlay(
     }
 
     fun triggerAutoSolve(resetPreviousContext: Boolean = false, openSheetOnlyIfEmpty: Boolean = false) {
+        autoVerifyRounds = 0
         if (resetPreviousContext) {
             onResetSolverChat()
         }
@@ -334,14 +487,13 @@ fun AiWebsitePreviewOverlay(
                     else ->
                         "تعرّف على كل الأسئلة والمهام في هذه الصفحة وحلها جميعاً بالترتيب وبدقة عالية."
                 }
-                onSendSolverHelp(
-                    prompt,
-                    info.content.ifBlank { null },
-                    info.questions,
-                    capturedSnapshots.toList(),
-                    AiWebsiteUrlHelper.extractHostLabel(currentUrl),
-                    chosenMode,
-                    info.detectedLanguage,
+                submitSolverRequest(
+                    prompt = prompt,
+                    pageText = info.content.ifBlank { null },
+                    questions = info.questions,
+                    shots = capturedSnapshots.toList(),
+                    mode = chosenMode,
+                    language = info.detectedLanguage,
                 )
                 capturedSnapshots.clear()
             } else {
@@ -904,29 +1056,28 @@ fun AiWebsitePreviewOverlay(
                 },
                 onSend = { prompt, shots, mode ->
                     // Always grab latest read-only page scan automatically if no manual shots were attached
+                    autoVerifyRounds = 0
                     val activeInfo = autoDetected
                     if (activeInfo != null && !activeInfo.isLoginPage && (activeInfo.questions.isNotEmpty() || activeInfo.content.isNotBlank())) {
-                        onSendSolverHelp(
-                            prompt,
-                            activeInfo.content.ifBlank { null },
-                            activeInfo.questions,
-                            shots,
-                            AiWebsiteUrlHelper.extractHostLabel(currentUrl),
-                            mode,
-                            activeInfo.detectedLanguage,
+                        submitSolverRequest(
+                            prompt = prompt,
+                            pageText = activeInfo.content.ifBlank { null },
+                            questions = activeInfo.questions,
+                            shots = shots,
+                            mode = mode,
+                            language = activeInfo.detectedLanguage,
                         )
                         capturedSnapshots.clear()
                     } else {
                         scanPageQuestions(forceUpdate = true) { fresh ->
                             val usable = fresh?.takeIf { !it.isLoginPage }
-                            onSendSolverHelp(
-                                prompt,
-                                usable?.content?.ifBlank { null },
-                                usable?.questions.orEmpty(),
-                                shots,
-                                AiWebsiteUrlHelper.extractHostLabel(currentUrl),
-                                mode,
-                                usable?.detectedLanguage,
+                            submitSolverRequest(
+                                prompt = prompt,
+                                pageText = usable?.content?.ifBlank { null },
+                                questions = usable?.questions.orEmpty(),
+                                shots = shots,
+                                mode = mode,
+                                language = usable?.detectedLanguage,
                             )
                             capturedSnapshots.clear()
                         }
@@ -1135,6 +1286,433 @@ private val AUTO_QUESTION_SCANNER_JS = """
             return JSON.stringify({ pageType: 'error', isLoginPage: false, questionCount: 0, lang: '', signature: 'err', content: '', questions: [] });
         }
     })();
+""".trimIndent()
+
+/**
+ * Read-only form map: enumerates the visible inputs / choices / editors / buttons of the page
+ * and tags each with a stable data-zk-id so the AI can emit fill actions for the right element.
+ * Never returns anything for pages that show a visible password field.
+ */
+private val PAGE_FORM_MAP_JS = """
+(function() {
+        try {
+            function docList() {
+                var arr = [document];
+                var frames = document.querySelectorAll('iframe');
+                for (var f = 0; f < frames.length; f++) {
+                    try {
+                        var d = frames[f].contentDocument;
+                        if (d && arr.indexOf(d) === -1) arr.push(d);
+                    } catch (e) {}
+                }
+                return arr;
+            }
+            var docs = docList();
+            for (var pj = 0; pj < docs.length; pj++) {
+                try {
+                    var pws = docs[pj].querySelectorAll('input[type="password"]');
+                    for (var pi = 0; pi < pws.length; pi++) {
+                        var pr = pws[pi].getBoundingClientRect();
+                        if (pr.width > 0 && pr.height > 0) return '';
+                    }
+                } catch (e) {}
+            }
+            function qAll(selector) {
+                var res = [];
+                for (var i = 0; i < docs.length; i++) {
+                    try {
+                        var list = docs[i].querySelectorAll(selector);
+                        for (var j = 0; j < list.length; j++) res.push(list[j]);
+                    } catch (e) {}
+                }
+                return res;
+            }
+            var out = { url: location.href, title: (document.title || '').slice(0, 120), fields: [], choices: [], buttons: [] };
+            var index = {};
+            var seq = 0;
+            function oneLine(s, max) { return String(s || '').replace(/\s+/g, ' ').trim().slice(0, max || 160); }
+            function visible(el) {
+                if (!el || !el.getBoundingClientRect) return false;
+                var r = el.getBoundingClientRect();
+                if (r.width <= 1 || r.height <= 1) return false;
+                try {
+                    var w = el.ownerDocument && el.ownerDocument.defaultView ? el.ownerDocument.defaultView : window;
+                    var st = w.getComputedStyle(el);
+                    if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false;
+                } catch (e) {}
+                return true;
+            }
+            function labelOf(el) {
+                var t = '';
+                try {
+                    var doc = el.ownerDocument || document;
+                    var id = el.getAttribute('id');
+                    if (id) {
+                        var l = doc.querySelector('label[for="' + id.replace(/"/g, '') + '"]');
+                        if (l) t = l.innerText || l.textContent || '';
+                    }
+                    if (!t && el.closest) {
+                        var wrap = el.closest('label');
+                        if (wrap) t = wrap.innerText || wrap.textContent || '';
+                    }
+                    if (!t) t = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title') || '';
+                    if (!t && el.parentElement && el.parentElement.childElementCount < 4) t = el.parentElement.innerText || '';
+                } catch (e) {}
+                return oneLine(t, 130);
+            }
+            function contextOf(el) {
+                var node = el;
+                var steps = 0;
+                while (node && steps < 6) {
+                    var txt = oneLine(node.innerText || node.textContent || '', 260);
+                    if (txt.length >= 14) return txt;
+                    node = node.parentElement;
+                    steps += 1;
+                }
+                return '';
+            }
+            function prefixFor(kind) {
+                if (kind === 'choice') return 'o';
+                if (kind === 'check') return 'c';
+                if (kind === 'code') return 'e';
+                if (kind === 'button') return 'b';
+                return 'f';
+            }
+            function register(el, kind) {
+                var id = prefixFor(kind) + (seq + 1);
+                seq += 1;
+                try { el.setAttribute('data-zk-id', id); } catch (e) { return null; }
+                index[id] = { kind: kind, label: labelOf(el), context: contextOf(el) };
+                return id;
+            }
+
+            var inputs = qAll('input:not([type="hidden"]):not([type="password"]):not([type="email"]):not([type="submit"]):not([type="button"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]):not([type="image"]):not([type="reset"]), textarea');
+            for (var i = 0; i < inputs.length && out.fields.length < 50; i++) {
+                var el = inputs[i];
+                if (!visible(el)) continue;
+                var kind = el.tagName === 'TEXTAREA' ? 'textarea' : 'text';
+                var cls = (el.className || '') + ' ' + (el.getAttribute('name') || '');
+                if (/code|editor|ace|monaco|cm/i.test(cls)) kind = 'code';
+                var fid = register(el, kind);
+                if (!fid) continue;
+                var entry = { id: fid, kind: kind, label: index[fid].label, context: index[fid].context };
+                var ph = el.getAttribute('placeholder') || '';
+                if (ph) entry.placeholder = oneLine(ph, 80);
+                var val = '';
+                try { val = el.value || ''; } catch (e) {}
+                if (val) entry.currentValue = oneLine(val, 200);
+                out.fields.push(entry);
+            }
+
+            var selects = qAll('select');
+            for (var s = 0; s < selects.length && out.fields.length < 60; s++) {
+                var sel = selects[s];
+                if (!visible(sel)) continue;
+                var sid = register(sel, 'select');
+                if (!sid) continue;
+                var opts = [];
+                for (var o = 0; o < sel.options.length && opts.length < 12; o++) {
+                    opts.push(oneLine(sel.options[o].text || sel.options[o].value, 60));
+                }
+                out.fields.push({ id: sid, kind: 'select', label: index[sid].label, context: index[sid].context, options: opts });
+            }
+
+            var radios = qAll('input[type="radio"], [role="radio"]');
+            var groupMap = {};
+            for (var r = 0; r < radios.length && out.choices.length < 24; r++) {
+                var radio = radios[r];
+                if (!visible(radio)) continue;
+                var gkey = '';
+                try {
+                    if (radio.name) gkey = 'n:' + radio.name;
+                    else {
+                        var holder = radio.closest ? radio.closest('fieldset, [role="radiogroup"], [class*="question"], [class*="quiz"], li, div') : null;
+                        if (!holder) holder = radio.parentElement;
+                        if (holder) {
+                            if (!holder.getAttribute('data-zk-group')) {
+                                seq += 1;
+                                holder.setAttribute('data-zk-group', 'g' + seq);
+                            }
+                            gkey = 'd:' + holder.getAttribute('data-zk-group');
+                        }
+                    }
+                } catch (e) {}
+                if (!gkey) gkey = 'solo:' + r;
+                if (!groupMap[gkey]) {
+                    groupMap[gkey] = { context: contextOf(radio), options: [] };
+                    out.choices.push(groupMap[gkey]);
+                }
+                var oid = register(radio, 'choice');
+                if (!oid) continue;
+                groupMap[gkey].options.push({ id: oid, label: oneLine(labelOf(radio) || radio.value || '', 110) });
+            }
+
+            var checks = qAll('input[type="checkbox"], [role="checkbox"]');
+            for (var c = 0; c < checks.length && out.fields.length < 70; c++) {
+                var cb = checks[c];
+                if (!visible(cb)) continue;
+                var cid = register(cb, 'check');
+                if (!cid) continue;
+                var cEntry = { id: cid, kind: 'check', label: index[cid].label, context: index[cid].context };
+                try { cEntry.checked = !!cb.checked; } catch (e) {}
+                out.fields.push(cEntry);
+            }
+
+            var editors = qAll('.CodeMirror, .cm-editor, .ace_editor, .monaco-editor');
+            for (var ed = 0; ed < editors.length && out.fields.length < 80; ed++) {
+                var host = editors[ed];
+                if (!visible(host)) continue;
+                var eid = register(host, 'code');
+                if (!eid) continue;
+                var edKind = 'code-editor';
+                if (host.classList.contains('CodeMirror')) edKind = 'codemirror5';
+                else if (host.classList.contains('cm-editor')) edKind = 'codemirror6';
+                else if (host.classList.contains('ace_editor')) edKind = 'ace';
+                else if (host.classList.contains('monaco-editor')) edKind = 'monaco';
+                out.fields.push({ id: eid, kind: 'code', editor: edKind, label: index[eid].label, context: index[eid].context });
+            }
+
+            var btns = qAll('button, [role="button"], input[type="submit"], input[type="button"], a[class*="btn"], a[class*="button"]');
+            for (var b = 0; b < btns.length && out.buttons.length < 40; b++) {
+                var btn = btns[b];
+                if (!visible(btn)) continue;
+                var btxt = oneLine(btn.innerText || btn.value || btn.getAttribute('aria-label') || btn.getAttribute('title') || '', 60);
+                if (!btxt) continue;
+                var bid = register(btn, 'button');
+                if (!bid) continue;
+                out.buttons.push({ id: bid, text: btxt });
+            }
+
+            try { window.__zkFormIndex = index; } catch (e) {}
+            var json = JSON.stringify(out);
+            if (json.length > 7000) {
+                out.fields = out.fields.slice(0, 40);
+                out.buttons = out.buttons.slice(0, 25);
+                json = JSON.stringify(out);
+            }
+            return json;
+        } catch (err) {
+            return '';
+        }
+    })();
+""".trimIndent()
+
+/**
+ * Applies a JSON array of AI-generated actions onto the live page (fills inputs, writes code
+ * into editors, picks choices, ticks checkboxes, clicks buttons) using React/Vue-friendly
+ * native value setters + input/change events.
+ */
+private val PAGE_APPLY_LIB_JS = """
+function(actions) {
+        var applied = 0;
+        var failed = 0;
+        var clicked = 0;
+        function docsList() {
+            var arr = [document];
+            var frames = document.querySelectorAll('iframe');
+            for (var f = 0; f < frames.length; f++) {
+                try {
+                    var d = frames[f].contentDocument;
+                    if (d && arr.indexOf(d) === -1) arr.push(d);
+                } catch (e) {}
+            }
+            return arr;
+        }
+        var docs = docsList();
+        function asText(v) { return (v === null || v === undefined) ? '' : String(v); }
+        function qSel(selector) {
+            for (var i = 0; i < docs.length; i++) {
+                try {
+                    var el = docs[i].querySelector(selector);
+                    if (el) return el;
+                } catch (e) {}
+            }
+            return null;
+        }
+        function findEl(id) {
+            if (!id) return null;
+            var safe = asText(id).replace(/"/g, '').replace(/\\/g, '');
+            var el = qSel('[data-zk-id="' + safe + '"]');
+            if (el) return el;
+            var alt = safe.replace(/^[a-zA-Z]+/, '');
+            if (alt) el = qSel('[data-zk-id="' + alt + '"]');
+            return el;
+        }
+        function lookupByText(hint) {
+            try {
+                var index = window.__zkFormIndex || {};
+                var h = asText(hint).toLowerCase();
+                if (h.length < 2) return null;
+                var keys = Object.keys(index);
+                for (var i = 0; i < keys.length; i++) {
+                    var meta = index[keys[i]] || {};
+                    var lab = (meta.label || '').toLowerCase();
+                    var ctx = (meta.context || '').toLowerCase();
+                    if ((lab && lab.indexOf(h) !== -1) || (ctx && ctx.indexOf(h) !== -1)) return findEl(keys[i]);
+                }
+            } catch (e) {}
+            return null;
+        }
+        function setNativeValue(el, value) {
+            try {
+                var w = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+                if (el.tagName === 'TEXTAREA') {
+                    var taDesc = Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value');
+                    if (taDesc && taDesc.set) taDesc.set.call(el, value); else el.value = value;
+                } else if (el.tagName === 'INPUT') {
+                    var inDesc = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value');
+                    if (inDesc && inDesc.set) inDesc.set.call(el, value); else el.value = value;
+                } else {
+                    el.value = value;
+                }
+            } catch (e) { try { el.value = value; } catch (e2) {} }
+        }
+        function fire(el, name) {
+            try {
+                var w = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+                el.dispatchEvent(new w.Event(name, { bubbles: true, cancelable: true }));
+            } catch (e) {
+                try { var ev2 = document.createEvent('Event'); ev2.initEvent(name, true, true); el.dispatchEvent(ev2); } catch (e2) {}
+            }
+        }
+        function typeInto(el, text) {
+            try { el.focus(); } catch (e) {}
+            setNativeValue(el, text);
+            fire(el, 'input');
+            fire(el, 'change');
+            fire(el, 'keyup');
+            fire(el, 'blur');
+        }
+        function fillCodeEditor(el, text) {
+            try {
+                if (el.classList && el.classList.contains('CodeMirror') && el.CodeMirror) {
+                    el.CodeMirror.setValue(text);
+                    if (el.CodeMirror.save) { try { el.CodeMirror.save(); } catch (e) {} }
+                    try { el.CodeMirror.focus(); } catch (e) {}
+                    return true;
+                }
+            } catch (e) {}
+            try {
+                if (el.classList && el.classList.contains('ace_editor')) {
+                    if (window.ace && window.ace.edit) { window.ace.edit(el).setValue(text, -1); return true; }
+                    if (el.env && el.env.editor) { el.env.editor.setValue(text, -1); return true; }
+                }
+            } catch (e) {}
+            try {
+                var cm6 = el.querySelector ? el.querySelector('.cm-content') : null;
+                if (cm6) {
+                    try { cm6.focus(); } catch (e) {}
+                    var doc = cm6.ownerDocument || document;
+                    var w = doc.defaultView || window;
+                    var range = doc.createRange();
+                    range.selectNodeContents(cm6);
+                    var sel = w.getSelection();
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                    var ok = false;
+                    try { ok = doc.execCommand('insertText', false, text); } catch (e) { ok = false; }
+                    if (!ok) {
+                        cm6.textContent = text;
+                        fire(cm6, 'input');
+                    }
+                    return true;
+                }
+            } catch (e) {}
+            try {
+                var mona = el.querySelector ? el.querySelector('textarea') : null;
+                if (mona) {
+                    try { mona.focus(); } catch (e) {}
+                    setNativeValue(mona, text);
+                    fire(mona, 'input');
+                    return true;
+                }
+            } catch (e) {}
+            var ta = el.querySelector ? el.querySelector('textarea') : null;
+            if (ta) { typeInto(ta, text); return true; }
+            if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') { typeInto(el, text); return true; }
+            return false;
+        }
+        function chooseOption(el) {
+            try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+            try { el.click(); } catch (e) {}
+            try {
+                if (el.tagName === 'INPUT') {
+                    if (!el.checked) { el.checked = true; fire(el, 'change'); }
+                    if (!el.checked) {
+                        var lab = el.closest ? el.closest('label') : null;
+                        if (lab) lab.click();
+                    }
+                } else {
+                    el.setAttribute('aria-checked', 'true');
+                }
+            } catch (e) {}
+            return true;
+        }
+        function chooseSelect(el, wanted) {
+            var want = asText(wanted).trim();
+            var found = false;
+            try {
+                var options = el.options || [];
+                for (var i = 0; i < options.length; i++) {
+                    var ot = asText(options[i].text || '').trim();
+                    var ov = asText(options[i].value || '').trim();
+                    if (!want || ot === want || ov === want || (want && (ot.indexOf(want) !== -1 || want.indexOf(ot) !== -1))) {
+                        el.selectedIndex = i;
+                        found = true;
+                        break;
+                    }
+                }
+            } catch (e) {}
+            fire(el, 'input');
+            fire(el, 'change');
+            return found || want === '';
+        }
+
+        var list = [];
+        try { list = (actions && actions.length !== undefined) ? actions : []; } catch (e) { list = []; }
+        for (var i = 0; i < list.length; i++) {
+            var act = list[i] || {};
+            var type = asText(act.type || act.action || '').toLowerCase();
+            var el = findEl(act.id || act.field || act.target);
+            if (!el && (act.label || act.question || act.context)) {
+                el = lookupByText(act.label || act.question || act.context);
+            }
+            if (!el) { failed += 1; continue; }
+            var ok = false;
+            try {
+                if (type === 'click' || type === 'press' || type === 'submit' || type === 'tap') {
+                    try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
+                    el.click();
+                    clicked += 1;
+                    ok = true;
+                } else if (type === 'choose' || type === 'select' || type === 'pick' || type === 'radio' || type === 'option') {
+                    if (el.tagName === 'SELECT') ok = chooseSelect(el, act.text || act.value || act.answer);
+                    else ok = chooseOption(el);
+                } else if (type === 'check' || type === 'checkbox' || type === 'toggle') {
+                    var shouldCheck = act.checked !== false;
+                    if (el.tagName === 'INPUT') {
+                        if (el.checked !== shouldCheck) el.click();
+                        if (el.checked !== shouldCheck) { el.checked = shouldCheck; fire(el, 'change'); }
+                    } else {
+                        el.click();
+                    }
+                    ok = true;
+                } else if (type === 'code' || type === 'editor' || type === 'python' || type === 'javascript' || type === 'cpp' || type === 'html' || type === 'sql' || type === 'css' || type === 'java') {
+                    var codeVal = act.text !== undefined ? act.text : (act.code !== undefined ? act.code : act.value);
+                    ok = fillCodeEditor(el, asText(codeVal));
+                } else {
+                    var txt = act.text !== undefined ? act.text : (act.value !== undefined ? act.value : (act.answer !== undefined ? act.answer : ''));
+                    if (el.tagName === 'SELECT') ok = chooseSelect(el, txt);
+                    else if (el.classList && (el.classList.contains('CodeMirror') || el.classList.contains('cm-editor') || el.classList.contains('ace_editor') || el.classList.contains('monaco-editor'))) ok = fillCodeEditor(el, asText(txt));
+                    else if (el.getAttribute && el.getAttribute('contenteditable') === 'true') {
+                        try { el.focus(); el.textContent = asText(txt); fire(el, 'input'); ok = true; } catch (e) { ok = false; }
+                    } else { typeInto(el, asText(txt)); ok = true; }
+                }
+            } catch (e) { ok = false; }
+            if (ok) applied += 1; else failed += 1;
+        }
+        return JSON.stringify({ applied: applied, failed: failed, clicked: clicked });
+    }
 """.trimIndent()
 
 private fun scaleBitmapForAi(source: Bitmap, maxDimension: Int): Bitmap {
